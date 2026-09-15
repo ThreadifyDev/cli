@@ -1,0 +1,231 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+)
+
+func setup(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(t.TempDir(), "cli.yaml"))
+	t.Setenv("THREADIFY_ENGINE_URL", server.URL+"/proxy")
+	t.Setenv("THREADIFY_API_KEY", "test-private-key")
+	return server.URL
+}
+func invoke(t *testing.T, input string, args ...string) (string, error) {
+	t.Helper()
+	var output, stderr bytes.Buffer
+	err := Run(context.Background(), args, strings.NewReader(input), &output, &stderr)
+	return output.String(), err
+}
+
+func TestContractsAndProfileWrites(t *testing.T) {
+	var method, path, content string
+	var data []byte
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "test-private-key", r.Header.Get("X-API-Key"))
+		method, path, content = r.Method, r.URL.Path, r.Header.Get("Content-Type")
+		data, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, `{"id":"created"}`)
+	})
+	for _, action := range []string{"create", "preview", "update"} {
+		args := []string{"contracts", action, "--file", "-"}
+		if action == "update" {
+			args = append(args, "--id", "contract-123")
+		}
+		_, err := invoke(t, "name: example\n", args...)
+		require.NoError(t, err)
+		require.Equal(t, "application/yaml", content)
+		require.Equal(t, "name: example\n", string(data))
+		if action == "update" {
+			require.Equal(t, "PUT", method)
+			require.Equal(t, "/proxy/v1/contracts/contract-123", path)
+		} else {
+			require.Equal(t, "POST", method)
+		}
+	}
+	_, err := invoke(t, "name: Customers\ntype: [customer_id]\n", "profile-types", "create", "--file", "-")
+	require.NoError(t, err)
+	require.Equal(t, "/proxy/v1/entity-profile-types", path)
+	require.JSONEq(t, `{"name":"Customers","type":["customer_id"]}`, string(data))
+}
+
+func TestGraphQLVariablesAndVerificationExit(t *testing.T) {
+	var body struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/proxy/graphql", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		fmt.Fprint(w, `{"data":{"verifyThreadIntegrity":{"verified":false,"error":"broken"}}}`)
+	})
+	_, err := invoke(t, "", "threads", "find", "--ref-key", "order_id", "--ref-value", `quote"value`)
+	require.NoError(t, err)
+	require.Equal(t, `quote"value`, body.Variables["value"])
+	require.NotContains(t, body.Query, `quote"value`)
+	output, err := invoke(t, "", "threads", "verify", "--id", "123")
+	require.ErrorContains(t, err, "integrity verification failed")
+	require.Contains(t, output, `"verified": false`)
+}
+
+func TestRequestFailuresAndRedirectProtection(t *testing.T) {
+	hits := 0
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer destination.Close()
+	response := "redirect"
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch response {
+		case "redirect":
+			http.Redirect(w, r, destination.URL, 307)
+		case "graphql":
+			fmt.Fprint(w, `{"errors":[{"message":"test-private-key denied"}]}`)
+		case "http":
+			http.Error(w, "test-private-key denied", 403)
+		default:
+			fmt.Fprint(w, "not JSON")
+		}
+	})
+	for _, mode := range []string{"redirect", "graphql", "http", "invalid"} {
+		response = mode
+		_, err := invoke(t, "", "profile-types", "list")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "test-private-key")
+	}
+	require.Zero(t, hits)
+}
+
+func TestConfigPermissionsAndEndpointCredentialIsolation(t *testing.T) {
+	server := setup(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"entityProfileTypes":[]}}`) })
+	t.Setenv("THREADIFY_ENGINE_URL", "")
+	t.Setenv("THREADIFY_API_KEY", "")
+	output, err := invoke(t, "secret-from-stdin\n", "config", "set", "--engine-url", server+"/proxy/", "--api-key-stdin")
+	require.NoError(t, err)
+	require.NotContains(t, output, "secret-from-stdin")
+	info, err := os.Stat(configPath())
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	_, err = invoke(t, "", "profile-types", "list")
+	require.NoError(t, err)
+	_, err = invoke(t, "", "profile-types", "list", "--engine-url", "https://another.example")
+	require.ErrorContains(t, err, "API_KEY")
+	_, err = invoke(t, "", "config", "set", "--engine-url", "https://another.example")
+	require.NoError(t, err)
+	cfg, err := readConfig()
+	require.NoError(t, err)
+	require.Empty(t, cfg.APIKey)
+}
+
+func TestBadArgumentsMakeNoRequests(t *testing.T) {
+	hits := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
+	for _, args := range [][]string{
+		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"unknown", "list"},
+	} {
+		_, err := invoke(t, "", args...)
+		require.Error(t, err, args)
+	}
+	require.Zero(t, hits)
+}
+
+func TestWebSocketAuthenticationAndNotificationFiltering(t *testing.T) {
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/proxy/threads", r.URL.Path)
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		require.NoError(t, err)
+		defer conn.Close()
+		var connect map[string]any
+		require.NoError(t, conn.ReadJSON(&connect))
+		require.Equal(t, "test-private-key", connect["apiKey"])
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
+		var command map[string]any
+		require.NoError(t, conn.ReadJSON(&command))
+		require.Equal(t, "startThread", command["action"])
+		require.Equal(t, "ORD-1001", command["refs"].(map[string]any)["order_id"])
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "notification"}))
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "startThread", "status": "success", "threadId": "123"}))
+	})
+	output, err := invoke(t, "", "threads", "start", "--refs", `{"order_id":"ORD-1001"}`)
+	require.NoError(t, err)
+	require.Contains(t, output, `"threadId": "123"`)
+}
+
+func TestWebSocketTimeoutAndFailure(t *testing.T) {
+	for _, mode := range []string{"error", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			setup(t, func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				require.NoError(t, err)
+				defer conn.Close()
+				var message any
+				_ = conn.ReadJSON(&message)
+				if mode == "error" {
+					_ = conn.WriteJSON(map[string]any{"action": "connect", "status": "error", "message": "denied"})
+				} else {
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
+			_, err := invoke(t, "", "threads", "start", "--timeout", "50ms")
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestBrowserLoginAndLogout(t *testing.T) {
+	pollCount := 0
+	revoked := 0
+	var hash string
+	server := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proxy/auth/cli/start":
+			require.Empty(t, r.Header.Get("X-API-Key"))
+			var body map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			hash = body["credential_hash"]
+			require.Len(t, hash, 64)
+			json.NewEncoder(w).Encode(map[string]any{"transaction_id": "transaction", "poll_token": "poll", "verification_url": "https://ui.example/login#browser-token", "expires_at": time.Now().Add(time.Minute)})
+		case "/proxy/auth/cli/poll":
+			require.Empty(t, r.Header.Get("X-API-Key"))
+			pollCount++
+			json.NewEncoder(w).Encode(map[string]any{"status": "authenticated", "credential_id": "credential", "expires_at": time.Now().Add(time.Hour)})
+		case "/proxy/auth/cli/revoke":
+			require.True(t, strings.HasPrefix(r.Header.Get("X-API-Key"), "tfcli_"))
+			revoked++
+			fmt.Fprint(w, `{"revoked":true}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	output, err := invoke(t, "", "--api-url", server+"/proxy", "login", "--no-browser")
+	require.NoError(t, err)
+	require.Contains(t, output, "Signed in")
+	require.Equal(t, 1, pollCount)
+	cfg, err := readConfig()
+	require.NoError(t, err)
+	require.Equal(t, "credential", cfg.CredentialID)
+	require.NotContains(t, output, cfg.APIKey)
+	// Logout ignores an unrelated ambient URL/key and revokes the saved login.
+	t.Setenv("THREADIFY_API_URL", "https://unrelated.example")
+	_, err = invoke(t, "", "logout")
+	require.NoError(t, err)
+	require.Equal(t, 1, revoked)
+	cfg, err = readConfig()
+	require.NoError(t, err)
+	require.Empty(t, cfg.APIKey)
+	require.Equal(t, server+"/proxy", cfg.EngineURL)
+}

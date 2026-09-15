@@ -1,0 +1,12 @@
+.PHONY: build test clean
+
+build:
+	@mkdir -p bin
+	GOMAXPROCS=2 CGO_ENABLED=0 go build -p=2 -trimpath -ldflags="-s -w" -o bin/threadify-cli ./cmd/threadify-cli
+
+test:
+	GOMAXPROCS=2 go test -race -p=2 ./... -count=1
+	python3 .github/scripts/test_cli_packaging.py
+
+clean:
+	rm -f bin/threadify-cli bin/threadify-cli.exe

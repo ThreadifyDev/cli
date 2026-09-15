@@ -1,0 +1,16 @@
+contract_name: checkout
+version: 1
+description: Checkout workflow managed with the Threadify CLI
+parties: [worker]
+steps:
+  - id: received
+    owner: worker
+    type: managed
+  - id: completed
+    owner: worker
+    type: managed
+transitions:
+  - from: received
+    to: [completed]
+entry_points: [received]
+terminal_steps: [completed]

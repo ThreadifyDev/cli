@@ -1,0 +1,189 @@
+name: CLI CI and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: threadify-cli-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  GOMAXPROCS: '2'
+  GOFLAGS: '-p=2'
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select CLI version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          version="0.0.0-dev.${commit:0:12}"
+          if [[ "$REF_TYPE" == tag ]]; then
+            [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            version="${REF_NAME#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Standalone CLI tests
+        run: go test -race ./... -count=1
+      - name: Test archive validation
+        run: python3 .github/scripts/test_cli_packaging.py
+      - name: Build and bundle client-only binaries
+        env:
+          CLI_VERSION: ${{ steps.version.outputs.version }}
+          CLI_COMMIT: ${{ steps.version.outputs.commit }}
+        run: python3 .github/scripts/build_cli.py --version "$CLI_VERSION" --commit "$CLI_COMMIT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: threadify-cli-bundles
+          path: dist-cli/*
+          if-no-files-found: error
+          retention-days: 14
+
+  native-smoke:
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux_amd64
+            extension: tar.gz
+          - runner: macos-14
+            platform: darwin_arm64
+            extension: tar.gz
+          - runner: windows-latest
+            platform: windows_amd64
+            extension: zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: threadify-cli-bundles
+          path: dist-cli
+      - name: Verify checksum and exercise native binary
+        env:
+          CLI_VERSION: ${{ needs.bundle.outputs.version }}
+          CLI_COMMIT: ${{ needs.bundle.outputs.commit }}
+          CLI_PLATFORM: ${{ matrix.platform }}
+          CLI_EXTENSION: ${{ matrix.extension }}
+        shell: bash
+        run: python .github/scripts/smoke_cli.py --archive "dist-cli/threadify-cli_${CLI_VERSION}_${CLI_PLATFORM}.${CLI_EXTENSION}" --version "$CLI_VERSION" --commit "$CLI_COMMIT"
+
+  test:
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: threadify_cli_test
+          POSTGRES_PASSWORD: threadify_cli_test
+          POSTGRES_DB: threadify_cli_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U threadify_cli_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out compatible Engine for integration tests
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.THREADIFY_ENGINE_REPOSITORY || 'creativeJoe007/ThreadifyEngine' }}
+          ref: ${{ vars.THREADIFY_ENGINE_REF || 'main' }}
+          token: ${{ secrets.THREADIFY_ENGINE_READ_TOKEN || github.token }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            engine/threadify-go/go.sum
+            engine/threadify-go/shared/go.sum
+            engine/threadify-go/tests/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: threadify-cli-bundles
+          path: dist-cli
+      - name: Login, revocation and user-state tests with PostgreSQL
+        working-directory: engine/threadify-go/shared
+        env:
+          THREADIFY_AUTH_TEST_DATABASE_URL: postgres://threadify_cli_test:threadify_cli_test@127.0.0.1:5432/threadify_cli_test?sslmode=disable
+        run: go test -race ./auth -count=1
+      - name: Build Engine fixture and unpack released CLI
+        env:
+          CLI_VERSION: ${{ needs.bundle.outputs.version }}
+        run: |
+          mkdir -p cli-under-test
+          (cd dist-cli && sha256sum --check checksums.txt)
+          tar -xzf "dist-cli/threadify-cli_${CLI_VERSION}_linux_amd64.tar.gz" -C cli-under-test
+          cd engine/threadify-go
+          CGO_ENABLED=0 go build -o bin/threadify-e2e ./cmd/server
+      - name: Test the packaged CLI against a real Engine
+        working-directory: engine/threadify-go/tests
+        env:
+          THREADIFY_LIVE_DIR: ''
+          THREADIFY_E2E_BINARY: ${{ github.workspace }}/engine/threadify-go/bin/threadify-e2e
+          THREADIFY_E2E_CLI_BINARY: ${{ github.workspace }}/cli-under-test/threadify-cli
+        run: go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1 -timeout=5m
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [bundle, native-smoke, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: threadify-cli-bundles
+          path: dist-cli
+      - name: Publish CLI release independently of Engine releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          CLI_TAG: ${{ github.ref_name }}
+          CLI_VERSION: ${{ needs.bundle.outputs.version }}
+          CLI_COMMIT: ${{ needs.bundle.outputs.commit }}
+        run: |
+          set -euo pipefail
+          (cd dist-cli && sha256sum --check checksums.txt)
+          printf 'Threadify CLI %s\n\nSource commit: %s\n\nClient-only binaries for Apple Silicon macOS, x86-64 Linux and x86-64 Windows. Archives include the CLI guide and examples.\n' "$CLI_VERSION" "$CLI_COMMIT" > "$RUNNER_TEMP/cli-notes.md"
+          if gh release view "$CLI_TAG" >/dev/null 2>&1; then
+            gh release upload "$CLI_TAG" dist-cli/* --clobber
+          else
+            gh release create "$CLI_TAG" dist-cli/* --verify-tag --title "Threadify CLI $CLI_VERSION" --notes-file "$RUNNER_TEMP/cli-notes.md"
+          fi

@@ -1,0 +1,515 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const help = `Threadify management CLI
+
+  threadify-cli config set api-url URL
+  threadify-cli login [--api-url URL] [--no-browser]
+  threadify-cli whoami
+  threadify-cli logout
+  threadify-cli config set --api-url URL [--api-key-stdin]
+  threadify-cli config get api-url
+  threadify-cli config show                     Show config with the key redacted
+  threadify-cli contracts list [--search TEXT] [--limit 50] [--offset 0]
+  threadify-cli contracts create --file contract.yaml
+  threadify-cli contracts preview --file contract.yaml
+  threadify-cli contracts get --id ID [--version N]
+  threadify-cli contracts update --id ID --file contract.yaml
+  threadify-cli contracts versions --id ID
+  threadify-cli contracts delete --id ID --yes
+  threadify-cli profile-types create --file customers.yaml
+  threadify-cli profile-types list
+  threadify-cli profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
+  threadify-cli profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
+  threadify-cli profiles get --id ID
+  threadify-cli profiles get --type Customers --ref-value CUST-001
+  threadify-cli profiles history --id ID [--limit 50] [--offset 0]
+  threadify-cli threads start --label LABEL [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
+  threadify-cli threads get --id ID
+  threadify-cli threads list [--status STATUS] [--limit 50] [--offset 0]
+  threadify-cli threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
+  threadify-cli threads verify --id ID
+  threadify-cli threads close --id ID --status completed|cancelled
+  threadify-cli threads add-refs --id ID --refs JSON
+  threadify-cli graphql --file query.graphql [--variables JSON]
+
+All client commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
+API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
+Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
+CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
+(default $HOME/.config/threadify/cli.yaml; separate from server config.yaml).
+Use --file - to read stdin. Output is JSON; failures exit nonzero.
+Contracts accept YAML or Gherkin. Profile types accept YAML or JSON:
+  name: Customers
+  type: [customer_id]
+  description: Customer workflows
+Profiles can be created explicitly; repeated type/ref pairs update the name and retain their ID.
+Profiles also appear automatically from matching refs on threads.
+Custom metric definitions remain managed through the Web API.
+`
+
+// Run executes client commands. Neither configuration loading nor --help starts
+// the Engine or connects to PostgreSQL, Valkey, NATS or Registry directly.
+func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
+	var normalizeErr error
+	args, normalizeErr = clientArguments(args)
+	if normalizeErr != nil {
+		return normalizeErr
+	}
+	if len(args) == 0 || args[0] == "help" {
+		_, err := io.WriteString(out, help)
+		return err
+	}
+	group := args[0]
+	action := ""
+	rest := args[1:]
+	if group != "graphql" && group != "login" && group != "logout" && group != "whoami" {
+		if len(rest) == 0 || rest[0] == "--help" {
+			_, err := io.WriteString(out, help)
+			return err
+		}
+		action = rest[0]
+		rest = rest[1:]
+	}
+	if group == "config" && action == "list" {
+		action = "show"
+	}
+	configField := ""
+	if group == "config" && action == "get" && len(rest) > 0 {
+		configField = rest[0]
+		rest = rest[1:]
+	}
+	if group == "config" && action == "set" && len(rest) >= 2 && rest[0] == "api-key" {
+		in = strings.NewReader(rest[1])
+		rest = append([]string{"--api-key-stdin"}, rest[2:]...)
+	}
+	if group == "config" && action == "set" && len(rest) >= 2 && (rest[0] == "api-url" || rest[0] == "engine-url") {
+		rest = append([]string{"--api-url", rest[1]}, rest[2:]...)
+	}
+	f := flag.NewFlagSet("threadify-cli "+group+" "+action, flag.ContinueOnError)
+	f.SetOutput(stderr)
+	endpoint := f.String("engine-url", "", "Engine base URL")
+	f.StringVar(endpoint, "api-url", "", "Engine base URL")
+	explicitKey := f.String("key", "", "API key override (prefer stdin or environment to avoid shell history)")
+	noInput := f.Bool("no-input", false, "require an explicit or configured URL instead of prompting")
+	noBrowser := f.Bool("no-browser", false, "print the login URL without opening a browser")
+	timeout := f.Duration("timeout", 30*time.Second, "request timeout")
+	file := f.String("file", "", "input file or - for stdin")
+	id := f.String("id", "", "resource ID")
+	name := f.String("name", "", "entity display name")
+	typeID := f.String("type-id", "", "entity profile type ID")
+	typ := f.String("type", "", "profile type name")
+	search := f.String("search", "", "search text")
+	limit := f.Int("limit", 50, "page size (1–100)")
+	offset := f.Int("offset", 0, "page offset")
+	version := f.Int("version", 0, "contract version")
+	refKey := f.String("ref-key", "", "reference key")
+	refValue := f.String("ref-value", "", "reference value")
+	status := f.String("status", "", "thread status")
+	label := f.String("label", "", "thread label")
+	contract := f.String("contract", "", "contract name")
+	role := f.String("role", "", "contract role")
+	refs := f.String("refs", "{}", "reference object JSON")
+	tags := f.String("tags", "[]", "tag array JSON")
+	variables := f.String("variables", "{}", "GraphQL variables JSON")
+	yes := f.Bool("yes", false, "confirm deletion")
+	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
+	f.Usage = func() { fmt.Fprint(stderr, help) }
+	if err := f.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if f.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
+	}
+	allowed := map[string]string{
+		"login ": "no-browser no-input", "logout ": "", "whoami ": "",
+		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
+		"contracts list": "search limit offset", "contracts create": "file", "contracts preview": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
+		"profiles create": "type-id ref-value name", "threads close": "id status",
+		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
+		"threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
+	}
+	command := group + " " + action
+	flags, known := allowed[command]
+	if !known {
+		return fmt.Errorf("unknown command %q; run threadify-cli help", command)
+	}
+	var flagErr error
+	f.Visit(func(v *flag.Flag) {
+		if !strings.Contains(" "+flags+" engine-url api-url key timeout ", " "+v.Name+" ") {
+			flagErr = fmt.Errorf("--%s is not supported by %s", v.Name, command)
+		}
+	})
+	if flagErr != nil {
+		return flagErr
+	}
+	if *timeout <= 0 || *limit < 1 || *limit > 100 || *offset < 0 || *version < 0 {
+		return fmt.Errorf("timeout must be positive; limit 1–100, offset and version nonnegative")
+	}
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	printJSON := func(data any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(data) }
+	if group == "config" {
+		if action == "get" {
+			switch configField {
+			case "api-url", "engine-url":
+				_, err := fmt.Fprintln(out, cfg.EngineURL)
+				return err
+			case "api-key":
+				if cfg.APIKey != "" {
+					fmt.Fprintln(out, "[redacted]")
+				}
+				return nil
+			default:
+				return fmt.Errorf("config get expects api-url or api-key")
+			}
+		}
+		if action == "set" {
+			if *endpoint == "" && !*keyStdin {
+				return fmt.Errorf("specify --engine-url or --api-key-stdin")
+			}
+			if *endpoint != "" {
+				normalized, e := engineURL(*endpoint)
+				if e != nil {
+					return e
+				}
+				if normalized != cfg.EngineURL {
+					cfg.APIKey = ""
+					cfg.CredentialID = ""
+					cfg.ExpiresAt = time.Time{}
+				}
+				cfg.EngineURL = normalized
+			}
+			if *keyStdin {
+				data, e := io.ReadAll(io.LimitReader(in, 8193))
+				if e != nil {
+					return e
+				}
+				key := strings.TrimSpace(string(data))
+				if len(data) > 8192 || key == "" || strings.ContainsAny(key, "\r\n") {
+					return fmt.Errorf("expected one API key on stdin")
+				}
+				cfg.APIKey = key
+				cfg.CredentialID = ""
+				cfg.ExpiresAt = time.Time{}
+			}
+			if err := saveConfig(cfg); err != nil {
+				return err
+			}
+		}
+		if cfg.APIKey != "" {
+			cfg.APIKey = "[redacted]"
+		}
+		return printJSON(cfg)
+	}
+	if group == "logout" {
+		return logout(ctx, cfg, *timeout, out)
+	}
+	base := cfg.EngineURL
+	if env := os.Getenv("THREADIFY_ENGINE_URL"); env != "" {
+		base = env
+	}
+	if env := os.Getenv("THREADIFY_API_URL"); env != "" {
+		base = env
+	}
+	if *endpoint != "" {
+		base = *endpoint
+	}
+	if base == "" && group == "login" && !*noInput && os.Getenv("CI") == "" {
+		fmt.Fprint(out, "Engine API URL: ")
+		line, e := bufio.NewReader(in).ReadString('\n')
+		if e != nil && e != io.EOF {
+			return e
+		}
+		base = strings.TrimSpace(line)
+	}
+	if base == "" {
+		return fmt.Errorf("set an Engine URL with threadify-cli config set api-url URL or threadify-cli login --api-url URL")
+	}
+	base, err = engineURL(base)
+	if err != nil {
+		return err
+	}
+	if group == "login" {
+		return login(ctx, client{base: base, timeout: *timeout}, *noBrowser, out)
+	}
+	keySource := "flag"
+	key := *explicitKey
+	if key == "" && base == cfg.EngineURL {
+		key = cfg.APIKey
+		keySource = "saved_api_key"
+		if cfg.CredentialID != "" {
+			keySource = "managed_cli_login"
+		}
+	}
+	if key == "" {
+		key = os.Getenv("THREADIFY_API_KEY")
+		keySource = "THREADIFY_API_KEY"
+	}
+	if key == "" {
+		return fmt.Errorf("set THREADIFY_API_KEY or use threadify-cli config set --api-key-stdin for this Engine")
+	}
+	c := client{base: base, key: key, timeout: *timeout}
+	require := func(value, name string) error {
+		if value == "" {
+			return fmt.Errorf("--%s is required", name)
+		}
+		return nil
+	}
+	readFile := func() ([]byte, error) {
+		if err := require(*file, "file"); err != nil {
+			return nil, err
+		}
+		var reader io.Reader = in
+		if *file != "-" {
+			handle, e := os.Open(*file)
+			if e != nil {
+				return nil, e
+			}
+			defer handle.Close()
+			reader = handle
+		}
+		data, e := io.ReadAll(io.LimitReader(reader, 4<<20+1))
+		if e != nil {
+			return nil, e
+		}
+		if len(data) > 4<<20 {
+			return nil, fmt.Errorf("input exceeds 4 MiB")
+		}
+		return data, nil
+	}
+	var result json.RawMessage
+	switch group {
+	case "whoami":
+		result, err = c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
+		if err == nil {
+			var identity map[string]any
+			if err = json.Unmarshal(result, &identity); err == nil {
+				identity["local_credential_source"] = keySource
+				identity["api_url"] = base
+				result, err = json.Marshal(identity)
+			}
+		}
+	case "contracts":
+		path := "/v1/contracts"
+		method := "GET"
+		var body []byte
+		switch action {
+		case "get", "update", "versions", "delete":
+			if err := require(*id, "id"); err != nil {
+				return err
+			}
+			path += "/" + url.PathEscape(*id)
+		}
+		switch action {
+		case "list":
+			path += "?" + url.Values{"search": {*search}, "limit": {fmt.Sprint(*limit)}, "offset": {fmt.Sprint(*offset)}}.Encode()
+		case "get":
+			if *version > 0 {
+				path += "?version=" + fmt.Sprint(*version)
+			}
+		case "versions":
+			path += "/versions"
+		case "create", "preview", "update":
+			body, err = readFile()
+			if err != nil {
+				return err
+			}
+			method = "POST"
+			if action == "update" {
+				method = "PUT"
+			}
+			if action == "preview" {
+				path += "/preview"
+			}
+		case "delete":
+			if !*yes {
+				return fmt.Errorf("deletion requires --yes")
+			}
+			method = "DELETE"
+		}
+		result, err = c.request(ctx, method, path, "application/yaml", body)
+	case "profile-types":
+		if action == "list" {
+			result, err = c.graphql(ctx, `query { entityProfileTypes { id name type description createdAt } }`, nil)
+		} else {
+			data, e := readFile()
+			if e != nil {
+				return e
+			}
+			var value any
+			// YAML decoder rejects malformed documents; JSON encoding rejects non-string map keys.
+			dec := yaml.NewDecoder(strings.NewReader(string(data)))
+			if e = dec.Decode(&value); e != nil {
+				return fmt.Errorf("invalid profile type YAML/JSON: %w", e)
+			}
+			if e = dec.Decode(new(any)); e != io.EOF {
+				return fmt.Errorf("expected one profile type document")
+			}
+			body, e := json.Marshal(value)
+			if e != nil {
+				return fmt.Errorf("profile type must use string keys: %w", e)
+			}
+			result, err = c.request(ctx, "POST", "/v1/entity-profile-types", "application/json", body)
+		}
+	case "profiles":
+		if action == "create" {
+			if e := require(*typeID, "type-id"); e != nil {
+				return e
+			}
+			if e := require(*refValue, "ref-value"); e != nil {
+				return e
+			}
+			if e := require(*name, "name"); e != nil {
+				return e
+			}
+			body, _ := json.Marshal(map[string]string{"type_id": *typeID, "ref_value": *refValue, "name": *name})
+			result, err = c.request(ctx, "PUT", "/v1/entity-profiles", "application/json", body)
+			break
+		}
+		fields := `id refKey name profileTypeId createdAt lastActiveAt`
+		switch action {
+		case "get":
+			vars := map[string]any{}
+			if *id != "" {
+				if *typ != "" || *refValue != "" {
+					return fmt.Errorf("use --id or --type with --ref-value")
+				}
+				vars["id"] = *id
+			} else {
+				if e := require(*typ, "type"); e != nil {
+					return e
+				}
+				if e := require(*refValue, "ref-value"); e != nil {
+					return e
+				}
+				vars["type"] = *typ
+				vars["ref"] = *refValue
+			}
+			result, err = c.graphql(ctx, `query($id:String,$type:String,$ref:String){entityProfile(id:$id,type:$type,refKey:$ref){`+fields+`}}`, vars)
+		case "list":
+			if e := require(*typ, "type"); e != nil {
+				return e
+			}
+			result, err = c.graphql(ctx, `query($type:String!,$search:String,$limit:Int,$offset:Int){entityProfilesByType(type:$type,search:$search,limit:$limit,offset:$offset){totalCount items{`+fields+`}}}`, map[string]any{"type": *typ, "search": *search, "limit": *limit, "offset": *offset})
+		case "history":
+			if e := require(*id, "id"); e != nil {
+				return e
+			}
+			result, err = c.graphql(ctx, `query($id:ID!,$limit:Int,$offset:Int){entityProfileHistory(profileID:$id,limit:$limit,offset:$offset){totalCount threads{id label status}}}`, map[string]any{"id": *id, "limit": *limit, "offset": *offset})
+		}
+	case "threads":
+		switch action {
+		case "close":
+			if e := require(*id, "id"); e != nil {
+				return e
+			}
+			if *status != "completed" && *status != "cancelled" {
+				return fmt.Errorf("--status must be completed or cancelled")
+			}
+			result, err = c.websocket(ctx, map[string]any{"action": "threadEnd", "threadId": *id, "status": *status})
+		case "start", "add-refs":
+			var references map[string]string
+			var tagList []string
+			if e := json.Unmarshal([]byte(*refs), &references); e != nil || references == nil {
+				return fmt.Errorf("--refs must be a JSON object of string values")
+			}
+			if action == "add-refs" {
+				if e := require(*id, "id"); e != nil {
+					return e
+				}
+				if len(references) == 0 {
+					return fmt.Errorf("--refs must contain at least one reference")
+				}
+				result, err = c.websocket(ctx, map[string]any{"action": "addRefs", "threadId": *id, "refs": references})
+			} else {
+				if e := json.Unmarshal([]byte(*tags), &tagList); e != nil || tagList == nil {
+					return fmt.Errorf("--tags must be a JSON array of strings")
+				}
+				result, err = c.websocket(ctx, map[string]any{"action": "startThread", "label": *label, "contractName": *contract, "role": *role, "refs": references, "tags": tagList})
+			}
+		case "get", "verify":
+			if e := require(*id, "id"); e != nil {
+				return e
+			}
+			if action == "get" {
+				result, err = c.graphql(ctx, `query($id:ID!){thread(id:$id){id label status refs tags startedAt completedAt}}`, map[string]any{"id": *id})
+			} else {
+				result, err = c.graphql(ctx, `query($id:String!){verifyThreadIntegrity(threadId:$id){verified totalEvents brokenAt error}}`, map[string]any{"id": *id})
+			}
+		case "list":
+			vars := map[string]any{"limit": *limit, "offset": *offset}
+			if *status != "" {
+				vars["status"] = *status
+			}
+			result, err = c.graphql(ctx, `query($status:String,$limit:Int,$offset:Int){threads(status:$status,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
+		case "find":
+			if e := require(*refValue, "ref-value"); e != nil {
+				return e
+			}
+			vars := map[string]any{"value": *refValue, "limit": *limit, "offset": *offset}
+			if *refKey != "" {
+				vars["key"] = *refKey
+			}
+			result, err = c.graphql(ctx, `query($key:String,$value:String!,$limit:Int,$offset:Int){threadsByRef(refKey:$key,refValue:$value,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
+		}
+	case "graphql":
+		data, e := readFile()
+		if e != nil {
+			return e
+		}
+		var vars map[string]any
+		if e = json.Unmarshal([]byte(*variables), &vars); e != nil || vars == nil {
+			return fmt.Errorf("--variables must be a JSON object")
+		}
+		result, err = c.graphql(ctx, string(data), vars)
+	}
+	if err != nil {
+		return err
+	}
+	if err = printJSON(result); err != nil {
+		return err
+	}
+	if group == "contracts" && action == "preview" {
+		var preview struct {
+			Valid *bool `json:"valid"`
+		}
+		if e := json.Unmarshal(result, &preview); e == nil && preview.Valid != nil && !*preview.Valid {
+			return fmt.Errorf("contract preview failed validation")
+		}
+	}
+	if group == "threads" && action == "verify" {
+		var check struct {
+			Integrity struct {
+				Verified bool `json:"verified"`
+			} `json:"verifyThreadIntegrity"`
+		}
+		if e := json.Unmarshal(result, &check); e != nil {
+			return e
+		}
+		if !check.Integrity.Verified {
+			return fmt.Errorf("thread integrity verification failed")
+		}
+	}
+	return nil
+}
