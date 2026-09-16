@@ -108,6 +108,9 @@ Contract validation and permissions are enforced by the Engine.
 
 ## Entity profile types and profiles
 
+Profiles bring together the workflows associated with a customer, order or other
+entity. Choose the reference key your services use to identify it.
+
 Define `customers.yaml`:
 
 ```yaml
@@ -126,15 +129,17 @@ threadify-cli profiles get --id PROFILE_ID
 threadify-cli profiles history --id PROFILE_ID
 ```
 
-A profile type maps one to five reference keys to an entity category. This first
-CLI version creates basic definitions; custom metric definitions, profile-type
-updates and archiving remain in the Web API/UI. Unsupported fields are rejected.
+Use the ID returned by `profile-types create` for `TYPE_ID`. A profile type can
+match one to five reference keys. With this definition, threads carrying a
+`customer_id` reference contribute to that customer's profile.
 
-Explicit profile creation uses an upsert: the same type/ref pair keeps its ID
-and updates the name. It requires `entity_profile_type.update`; creating types
-requires `entity_profile_type.create`. Engine quotas apply. Profiles also appear
-automatically when thread references match a configured type; persistence is
-asynchronous, so allow a short delay before querying newly derived profiles.
+Create a named profile before activity arrives, or let Threadify create it from
+matching references. Repeating `profiles create` for the same type and reference
+updates its name while keeping its ID. New activity may take a moment to appear.
+Configure metrics and edit profile types under **Entity Profiles** in the dashboard.
+
+Creating types requires `entity_profile_type.create`; creating or naming profiles
+requires `entity_profile_type.update`. Your installation's profile limits apply.
 
 ## Threads and references
 
