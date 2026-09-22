@@ -219,3 +219,27 @@ THREADIFY_E2E_BINARY=/absolute/path/to/threadify-engine \
 THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify-cli \
   go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1
 ```
+
+## Trace ingestion rules
+
+Engine administrators can exclude span names from OTLP/HTTP ingestion:
+
+```sh
+threadify-cli ingestion-rules get > rules.json
+# Edit filters, preserving revision. [] disables filtering.
+threadify-cli ingestion-rules set --file rules.json
+threadify-cli ingestion-rules preview --file preview.yaml
+```
+
+`preview.yaml`:
+
+```yaml
+filters: [healthcheck, "internal.*"]
+span_names: [healthcheck, internal.cache, refund]
+```
+
+Matching is case-sensitive: exact names or a trailing `*` prefix. Rules affect
+future `/v1/traces` batches only; SDK WebSocket events are unaffected. Preview
+does not save or count spans. Concurrent edits return 409; reload before retrying.
+Rules and diagnostic counters persist in the Engine's shared Valkey. Filtered
+traffic still counts toward input bandwidth. Field redaction is not supported.

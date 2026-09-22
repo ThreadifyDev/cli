@@ -25,6 +25,9 @@ const help = `Threadify management CLI
   threadify-cli config set --api-url URL [--api-key-stdin]
   threadify-cli config get api-url
   threadify-cli config show                     Show config with the key redacted
+  threadify-cli ingestion-rules get
+  threadify-cli ingestion-rules set --file rules.json
+  threadify-cli ingestion-rules preview --file preview.yaml
   threadify-cli contracts list [--search TEXT] [--limit 50] [--offset 0]
   threadify-cli contracts create --file contract.yaml
   threadify-cli contracts preview --file contract.yaml
@@ -142,6 +145,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	allowed := map[string]string{
 		"login ": "no-browser no-input", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
+		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts preview": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status",
 		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
@@ -300,6 +304,8 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	var result json.RawMessage
 	switch group {
+	case "ingestion-rules":
+		result, err = c.ingestionRules(ctx, action, readFile)
 	case "whoami":
 		result, err = c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
 		if err == nil {
