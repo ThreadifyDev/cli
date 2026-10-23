@@ -26,12 +26,12 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Select CLI version
@@ -58,7 +58,7 @@ jobs:
           CLI_VERSION: ${{ steps.version.outputs.version }}
           CLI_COMMIT: ${{ steps.version.outputs.commit }}
         run: python3 .github/scripts/build_cli.py --version "$CLI_VERSION" --commit "$CLI_COMMIT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: threadify-cli-bundles
           path: dist-cli/*
@@ -83,11 +83,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: threadify-cli-bundles
           path: dist-cli
@@ -116,9 +116,9 @@ jobs:
           --health-cmd "pg_isready -U threadify_cli_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check out compatible Engine for integration tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ vars.THREADIFY_ENGINE_REPOSITORY || 'creativeJoe007/ThreadifyEngine' }}
           ref: ${{ vars.THREADIFY_ENGINE_REF || 'main' }}
@@ -133,7 +133,7 @@ jobs:
             engine/threadify-go/go.sum
             engine/threadify-go/shared/go.sum
             engine/threadify-go/tests/go.sum
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: threadify-cli-bundles
           path: dist-cli
@@ -167,7 +167,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: threadify-cli-bundles
           path: dist-cli
@@ -181,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist-cli && sha256sum --check checksums.txt)
-          printf 'Threadify CLI %s\n\nSource commit: %s\n\nClient-only binaries for Apple Silicon macOS, x86-64 Linux and x86-64 Windows. Archives include the CLI guide and examples.\n' "$CLI_VERSION" "$CLI_COMMIT" > "$RUNNER_TEMP/cli-notes.md"
+          printf 'Threadify CLI %s\n\nSource commit: %s\n\nClient-only binaries for Apple Silicon macOS, x86-64 Linux and x86-64 Windows. Archives include the CLI guide, examples, and the portable Threadify CLI Agent Skill.\n' "$CLI_VERSION" "$CLI_COMMIT" > "$RUNNER_TEMP/cli-notes.md"
           if gh release view "$CLI_TAG" >/dev/null 2>&1; then
             gh release upload "$CLI_TAG" dist-cli/* --clobber
           else

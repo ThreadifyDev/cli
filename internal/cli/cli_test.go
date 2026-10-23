@@ -131,11 +131,81 @@ func TestConfigPermissionsAndEndpointCredentialIsolation(t *testing.T) {
 	require.Empty(t, cfg.APIKey)
 }
 
+func TestSkillInstallCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "custom-codex"))
+	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(t.TempDir(), "invalid.yaml"))
+	require.NoError(t, os.WriteFile(os.Getenv("THREADIFY_CLI_CONFIG"), []byte("not: [valid"), 0600))
+
+	output, err := invoke(t, "", "skills", "install", "--agent", "codex")
+	require.NoError(t, err, "local skill installation must not load Engine configuration")
+	var result skillInstallResult
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	require.Equal(t, "user", result.Scope)
+	require.Equal(t, "installed", result.Installations[0].Status)
+	require.FileExists(t, filepath.Join(home, "custom-codex", "skills", "threadify-cli", "SKILL.md"))
+}
+
+func TestInstallBundledSkillForAllAgents(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
+
+	result, err := installBundledSkillAt("all", false, false, home, project)
+	require.NoError(t, err)
+	require.Len(t, result.Installations, 4)
+	for _, installation := range result.Installations {
+		require.Equal(t, "installed", installation.Status)
+		data, readErr := os.ReadFile(filepath.Join(installation.Path, "SKILL.md"))
+		require.NoError(t, readErr)
+		require.Contains(t, string(data), "name: threadify-cli")
+		require.FileExists(t, filepath.Join(installation.Path, "references", "contracts.md"))
+		require.FileExists(t, filepath.Join(installation.Path, "references", "entity-profiles.md"))
+	}
+
+	result, err = installBundledSkillAt("all", false, false, home, project)
+	require.NoError(t, err)
+	for _, installation := range result.Installations {
+		require.Equal(t, "unchanged", installation.Status)
+	}
+
+	claudeSkill := filepath.Join(home, ".claude", "skills", "threadify-cli", "SKILL.md")
+	require.NoError(t, os.WriteFile(claudeSkill, []byte("locally edited"), 0644))
+	_, err = installBundledSkillAt("claude", false, false, home, project)
+	require.ErrorContains(t, err, "--force")
+	result, err = installBundledSkillAt("claude", false, true, home, project)
+	require.NoError(t, err)
+	require.Equal(t, "replaced", result.Installations[0].Status)
+}
+
+func TestProjectSkillTargetsAndRootDiscovery(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0755))
+	nested := filepath.Join(root, "packages", "service")
+	require.NoError(t, os.MkdirAll(nested, 0755))
+	require.Equal(t, root, findProjectRoot(nested))
+
+	expected := map[string]string{
+		"claude":  filepath.Join(root, ".claude", "skills", "threadify-cli"),
+		"codex":   filepath.Join(root, ".agents", "skills", "threadify-cli"),
+		"copilot": filepath.Join(root, ".github", "skills", "threadify-cli"),
+		"cursor":  filepath.Join(root, ".cursor", "skills", "threadify-cli"),
+	}
+	for agent, target := range expected {
+		result, err := installBundledSkillAt(agent, true, false, t.TempDir(), root)
+		require.NoError(t, err, agent)
+		require.Equal(t, target, result.Installations[0].Path)
+		require.FileExists(t, filepath.Join(target, "SKILL.md"))
+	}
+}
+
 func TestBadArgumentsMakeNoRequests(t *testing.T) {
 	hits := 0
 	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
 	for _, args := range [][]string{
-		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"unknown", "list"},
+		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"skills", "install"}, {"skills", "install", "--agent", "chatgpt"}, {"skills", "install", "--agent", "codex", "--project", "--user"}, {"unknown", "list"},
 	} {
 		_, err := invoke(t, "", args...)
 		require.Error(t, err, args)
@@ -228,4 +298,45 @@ func TestBrowserLoginAndLogout(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, cfg.APIKey)
 	require.Equal(t, server+"/proxy", cfg.EngineURL)
+}
+
+func TestKeyedThreadCreateAndResume(t *testing.T) {
+	calls := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		require.NoError(t, err)
+		defer conn.Close()
+		var connect, command map[string]any
+		require.NoError(t, conn.ReadJSON(&connect))
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
+		require.NoError(t, conn.ReadJSON(&command))
+		require.Equal(t, "thread", command["action"])
+		require.Equal(t, "order:123", command["threadKey"])
+		if calls == 0 {
+			require.Equal(t, "checkout:1", command["contractName"])
+		} else {
+			for _, field := range []string{"contractName", "label", "refs", "tags", "role"} {
+				require.NotContains(t, command, field)
+			}
+		}
+		calls++
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "thread", "status": "success", "threadId": "internal", "threadKey": "order:123", "contractName": "checkout", "contractVersion": 1}))
+	})
+	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--contract", "checkout:1", "--label", "Order")
+	require.NoError(t, err)
+	require.Contains(t, output, `"threadId": "internal"`)
+	output, err = invoke(t, "", "threads", "resolve", "--thread-key", "order:123")
+	require.NoError(t, err)
+	require.Contains(t, output, `"contractVersion": 1`)
+	require.Equal(t, 2, calls)
+}
+
+func TestInvalidThreadKeysMakeNoRequests(t *testing.T) {
+	hits := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
+	for _, key := range []string{"", " ", strings.Repeat("é", 513)} {
+		_, err := invoke(t, "", "threads", "resolve", "--thread-key", key)
+		require.ErrorContains(t, err, "--thread-key")
+	}
+	require.Zero(t, hits)
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,6 +26,7 @@ const help = `Threadify management CLI
   threadify-cli config set --api-url URL [--api-key-stdin]
   threadify-cli config get api-url
   threadify-cli config show                     Show config with the key redacted
+  threadify-cli skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
   threadify-cli ingestion-rules get
   threadify-cli ingestion-rules set --file rules.json
   threadify-cli ingestion-rules preview --file preview.yaml
@@ -42,7 +44,8 @@ const help = `Threadify management CLI
   threadify-cli profiles get --id ID
   threadify-cli profiles get --type Customers --ref-value CUST-001
   threadify-cli profiles history --id ID [--limit 50] [--offset 0]
-  threadify-cli threads start --label LABEL [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
+  threadify-cli threads resolve --thread-key KEY [--label LABEL] [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
+  threadify-cli threads start [--label LABEL]   Deprecated unkeyed creation
   threadify-cli threads get --id ID
   threadify-cli threads list [--status STATUS] [--limit 50] [--offset 0]
   threadify-cli threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
@@ -51,7 +54,8 @@ const help = `Threadify management CLI
   threadify-cli threads add-refs --id ID --refs JSON
   threadify-cli graphql --file query.graphql [--variables JSON]
 
-All client commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
+Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
+Skill installation is local and does not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
@@ -125,6 +129,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	refValue := f.String("ref-value", "", "reference value")
 	status := f.String("status", "", "thread status")
 	label := f.String("label", "", "thread label")
+	threadKey := f.String("thread-key", "", "application key used to create or resume a thread")
 	contract := f.String("contract", "", "contract name")
 	role := f.String("role", "", "contract role")
 	refs := f.String("refs", "{}", "reference object JSON")
@@ -132,6 +137,10 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	variables := f.String("variables", "{}", "GraphQL variables JSON")
 	yes := f.Bool("yes", false, "confirm deletion")
 	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
+	skillAgent := f.String("agent", "", "coding agent: claude, codex, copilot, cursor, or all")
+	projectSkill := f.Bool("project", false, "install into the current project instead of the user profile")
+	userSkill := f.Bool("user", false, "install into the user profile (the default)")
+	force := f.Bool("force", false, "replace an existing different skill")
 	f.Usage = func() { fmt.Fprint(stderr, help) }
 	if err := f.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -145,11 +154,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	allowed := map[string]string{
 		"login ": "no-browser no-input", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
+		"skills install":      "agent project user force",
 		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts preview": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status",
 		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
-		"threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
+		"threads resolve": "thread-key label contract role refs tags", "threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
 	}
 	command := group + " " + action
 	flags, known := allowed[command]
@@ -168,11 +178,24 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if *timeout <= 0 || *limit < 1 || *limit > 100 || *offset < 0 || *version < 0 {
 		return fmt.Errorf("timeout must be positive; limit 1–100, offset and version nonnegative")
 	}
+	printJSON := func(data any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(data) }
+	if group == "skills" {
+		if *projectSkill && *userSkill {
+			return fmt.Errorf("choose only one of --project or --user")
+		}
+		if *skillAgent == "" {
+			return fmt.Errorf("--agent is required")
+		}
+		result, err := installBundledSkill(*skillAgent, *projectSkill, *force)
+		if err != nil {
+			return err
+		}
+		return printJSON(result)
+	}
 	cfg, err := readConfig()
 	if err != nil {
 		return err
 	}
-	printJSON := func(data any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(data) }
 	if group == "config" {
 		if action == "get" {
 			switch configField {
@@ -434,7 +457,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				return fmt.Errorf("--status must be completed or cancelled")
 			}
 			result, err = c.websocket(ctx, map[string]any{"action": "threadEnd", "threadId": *id, "status": *status})
-		case "start", "add-refs":
+		case "start", "resolve", "add-refs":
 			var references map[string]string
 			var tagList []string
 			if e := json.Unmarshal([]byte(*refs), &references); e != nil || references == nil {
@@ -452,7 +475,26 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				if e := json.Unmarshal([]byte(*tags), &tagList); e != nil || tagList == nil {
 					return fmt.Errorf("--tags must be a JSON array of strings")
 				}
-				result, err = c.websocket(ctx, map[string]any{"action": "startThread", "label": *label, "contractName": *contract, "role": *role, "refs": references, "tags": tagList})
+				operation := map[string]any{"action": "startThread", "label": *label, "contractName": *contract, "role": *role, "refs": references, "tags": tagList}
+				if action == "resolve" {
+					key := strings.TrimSpace(*threadKey)
+					if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
+						return fmt.Errorf("--thread-key must contain 1 to 1024 UTF-8 bytes")
+					}
+					operation = map[string]any{"action": "thread", "threadKey": key}
+					for field, value := range map[string]string{"label": *label, "contractName": *contract, "role": *role} {
+						if value != "" {
+							operation[field] = value
+						}
+					}
+					if len(references) > 0 {
+						operation["refs"] = references
+					}
+					if len(tagList) > 0 {
+						operation["tags"] = tagList
+					}
+				}
+				result, err = c.websocket(ctx, operation)
 			}
 		case "get", "verify":
 			if e := require(*id, "id"); e != nil {

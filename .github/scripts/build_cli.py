@@ -22,6 +22,9 @@ def package(binary, output, version, system, arch):
     files = [(binary, binary.name), (ROOT / "README.md", "CLI.md")]
     files += [(ROOT / f"examples/{name}", f"examples/{name}")
               for name in ("customers.yaml", "checkout.yaml")]
+    skill_root = ROOT / "skills/threadify-cli"
+    files += [(source, source.relative_to(ROOT).as_posix())
+              for source in sorted(skill_root.rglob("*")) if source.is_file()]
     if extension == "zip":
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as stream:
             for source, name in files:

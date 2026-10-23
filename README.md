@@ -7,8 +7,45 @@ Engine, PostgreSQL, Valkey or NATS.
 Build with `make build`, or download a release archive for Apple Silicon macOS,
 x86-64 Linux or x86-64 Windows. Verify it against `checksums.txt`, extract it and
 put `threadify-cli` (`threadify-cli.exe` on Windows) on your PATH. Archives include
-this guide and example contract/profile-type YAML. To use the shorter command on
-a client machine, you can set `alias threadify=threadify-cli` in your shell.
+this guide, example contract/profile-type YAML, and a portable coding-agent skill.
+To use the shorter command on a client machine, you can set
+`alias threadify=threadify-cli` in your shell.
+
+## Coding-agent skill
+
+Every binary embeds the portable, outcome-driven `threadify-cli` Agent Skill.
+It teaches an agent to turn business workflows into previewed and persisted
+contracts, define entity identity, create profiles, and verify the resulting
+Threadify resources. Install it for a supported coding agent at user scope:
+
+```sh
+threadify-cli skills install --agent copilot
+threadify-cli skills install --agent claude
+threadify-cli skills install --agent cursor
+threadify-cli skills install --agent codex
+# Or install all four native copies:
+threadify-cli skills install --agent all
+```
+
+Use `--project` to install into the current Git repository rather than the user
+profile. User scope is the default; `--user` makes it explicit. Existing local
+edits are preserved: installation stops if a different copy exists unless
+`--force` is supplied. The command prints JSON describing each target path and
+whether it was installed, unchanged, or replaced.
+
+The native destinations are:
+
+| Agent | User scope | Project scope |
+| --- | --- | --- |
+| GitHub Copilot | `~/.copilot/skills/threadify-cli` | `.github/skills/threadify-cli` |
+| Claude Code | `~/.claude/skills/threadify-cli` | `.claude/skills/threadify-cli` |
+| Cursor | `~/.cursor/skills/threadify-cli` | `.cursor/skills/threadify-cli` |
+| OpenAI Codex | `$CODEX_HOME/skills/threadify-cli` or `~/.codex/skills/threadify-cli` | `.agents/skills/threadify-cli` |
+
+General ChatGPT does not load local skill directories; use the `codex` target
+for OpenAI's coding agent. Release archives also contain the reviewable source
+at `skills/threadify-cli`. The skill contains no credentials and does not
+configure an Engine by itself.
 
 ## Connect and sign in
 
@@ -143,8 +180,15 @@ requires `entity_profile_type.update`. Your installation's profile limits apply.
 
 ## Threads and references
 
+`threads resolve --thread-key KEY` atomically creates or resumes an application key.
+Creation options preserve their stored values on resume. Use only the same key on
+later requests to load the pinned contract; a conflicting contract is rejected.
+Closed threads cannot accept writes. `threads start` remains a deprecated unkeyed
+compatibility command.
+
+
 ```sh
-threadify-cli threads start --label 'Order ORD-1001' --contract checkout --role worker \
+threadify-cli threads resolve --thread-key order:ORD-1001 --label 'Order ORD-1001' --contract checkout --role worker \
   --refs '{"order_id":"ORD-1001","customer_id":"CUST-001"}' --tags '["checkout"]'
 threadify-cli threads get --id THREAD_ID
 threadify-cli threads list --status active --limit 25 --offset 0

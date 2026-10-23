@@ -17,7 +17,16 @@ def verify_archive(archive):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != checksums.get(archive.name):
         raise ValueError("archive checksum mismatch")
     binary = "threadify-cli.exe" if archive.suffix == ".zip" else "threadify-cli"
-    expected = {binary, "CLI.md", "examples/customers.yaml", "examples/checkout.yaml"}
+    expected = {
+        binary,
+        "CLI.md",
+        "examples/customers.yaml",
+        "examples/checkout.yaml",
+        "skills/threadify-cli/SKILL.md",
+        "skills/threadify-cli/agents/openai.yaml",
+        "skills/threadify-cli/references/contracts.md",
+        "skills/threadify-cli/references/entity-profiles.md",
+    }
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
             if set(source.namelist()) != expected or len(source.namelist()) != len(expected):
@@ -46,7 +55,10 @@ def main():
         executable.chmod(0o755)
         config = root / "config with spaces" / "cli.yaml"
         env = {key: value for key, value in os.environ.items() if not key.startswith("THREADIFY_")}
-        env.update(THREADIFY_CLI_CONFIG=str(config), CI="true")
+        home = root / "home"
+        codex_home = root / "codex-home"
+        env.update(THREADIFY_CLI_CONFIG=str(config), CI="true", HOME=str(home),
+                   USERPROFILE=str(home), CODEX_HOME=str(codex_home))
 
         def run(*command, input=None, success=True):
             result = subprocess.run([str(executable), *command], input=input, env=env,
@@ -58,6 +70,17 @@ def main():
         assert run("--version").strip() == f"threadify-cli {args.version} ({args.commit})"
         assert "contracts create" in run("--help")
         assert "login" in run()
+        installed = json.loads(run("skills", "install", "--agent", "all"))
+        assert {item["agent"] for item in installed["installations"]} == {"claude", "codex", "copilot", "cursor"}
+        assert all(item["status"] == "installed" for item in installed["installations"])
+        assert (home / ".claude/skills/threadify-cli/SKILL.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/contracts.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/entity-profiles.md").is_file()
+        assert (home / ".copilot/skills/threadify-cli/SKILL.md").is_file()
+        assert (home / ".cursor/skills/threadify-cli/SKILL.md").is_file()
+        assert (codex_home / "skills/threadify-cli/SKILL.md").is_file()
+        repeated = json.loads(run("skills", "install", "--agent", "all"))
+        assert all(item["status"] == "unchanged" for item in repeated["installations"])
         run("config", "set", "api-url", "https://engine.example.test/prefix")
         run("config", "set", "--api-key-stdin", input="smoke-secret\n")
         assert run("config", "get", "api-url").strip() == "https://engine.example.test/prefix"
