@@ -49,7 +49,7 @@ configure an Engine by itself.
 
 ## Connect and sign in
 
-Use the same setup pattern as Fused CLI:
+Point the CLI at your Engine and sign in:
 
 ```sh
 threadify-cli config set api-url https://threadify.example.com
@@ -67,18 +67,16 @@ threadify-cli login --api-url https://threadify.example.com --no-browser
 
 With no configured URL, `login` prompts for it. Use `--no-input` or `CI=true`
 to require an explicit/configured URL. The browser opens the Engine's configured
-Threadify UI. Sign in through Fused Registry or with an existing API key, then
-click **Approve CLI login**. Approval is explicit even if already signed in.
+Threadify dashboard. Sign in with your Threadify account or an existing API key,
+then click **Approve CLI login**. Approval is explicit even if already signed in.
 The CLI generates its credential locally; neither the browser nor the Engine
 receives that credential in plaintext. Enrollment expires after five minutes;
 the resulting credential expires after 30 days. User status and source-key
 revocation are checked on requests, and user role/status changes revoke existing
 CLI logins. Service-account approval retains the service identity and permissions.
 
-The Engine needs `registry.browser_origin` / `THREADIFY_BROWSER_ORIGIN` set to
-the deployed UI origin, and that UI must connect to this Engine. Both need the
-CLI-login update. The Engine doesn't bundle the UI. Email/SSO continues to use
-Registry's existing identity flow.
+The Engine needs `server.browser_origin` (or `THREADIFY_BROWSER_ORIGIN`) set to
+the exact address people open the dashboard at.
 
 ```sh
 threadify-cli logout                # Revoke the saved managed CLI login
