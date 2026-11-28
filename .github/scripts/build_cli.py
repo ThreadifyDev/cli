@@ -56,7 +56,7 @@ def main():
     archives = []
     with tempfile.TemporaryDirectory(prefix="threadify-cli-build-") as temporary:
         for system, arch in TARGETS:
-            binary = Path(temporary) / ("threadify-cli.exe" if system == "windows" else "threadify-cli")
+            binary = Path(temporary) / ("threadify.exe" if system == "windows" else "threadify")
             subprocess.run(["go", "build", "-trimpath", "-ldflags",
                             f"-s -w -X main.version={args.version} -X main.commit={args.commit}",
                             "-o", str(binary), "./cmd/threadify-cli"], cwd=MODULE,

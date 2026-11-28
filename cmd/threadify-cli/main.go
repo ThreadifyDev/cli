@@ -1,4 +1,4 @@
-// threadify-cli manages an existing Threadify Engine over its public APIs.
+// threadify manages an existing Threadify Engine over its public APIs.
 package main
 
 import (
@@ -26,7 +26,7 @@ func main() {
 
 func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
-		_, err := fmt.Fprintf(out, "threadify-cli %s (%s)\n", version, commit)
+		_, err := fmt.Fprintf(out, "threadify %s (%s)\n", version, commit)
 		return err
 	}
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) {

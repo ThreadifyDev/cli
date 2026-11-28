@@ -19,40 +19,44 @@ import (
 
 const help = `Threadify management CLI
 
-  threadify-cli config set api-url URL
-  threadify-cli login [--api-url URL] [--no-browser]
-  threadify-cli whoami
-  threadify-cli logout
-  threadify-cli config set --api-url URL [--api-key-stdin]
-  threadify-cli config get api-url
-  threadify-cli config show                     Show config with the key redacted
-  threadify-cli skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
-  threadify-cli ingestion-rules get
-  threadify-cli ingestion-rules set --file rules.json
-  threadify-cli ingestion-rules preview --file preview.yaml
-  threadify-cli contracts list [--search TEXT] [--limit 50] [--offset 0]
-  threadify-cli contracts create --file contract.yaml
-  threadify-cli contracts preview --file contract.yaml
-  threadify-cli contracts get --id ID [--version N]
-  threadify-cli contracts update --id ID --file contract.yaml
-  threadify-cli contracts versions --id ID
-  threadify-cli contracts delete --id ID --yes
-  threadify-cli profile-types create --file customers.yaml
-  threadify-cli profile-types list
-  threadify-cli profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
-  threadify-cli profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
-  threadify-cli profiles get --id ID
-  threadify-cli profiles get --type Customers --ref-value CUST-001
-  threadify-cli profiles history --id ID [--limit 50] [--offset 0]
-  threadify-cli threads resolve --thread-key KEY [--label LABEL] [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
-  threadify-cli threads start [--label LABEL]   Deprecated unkeyed creation
-  threadify-cli threads get --id ID
-  threadify-cli threads list [--status STATUS] [--limit 50] [--offset 0]
-  threadify-cli threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
-  threadify-cli threads verify --id ID
-  threadify-cli threads close --id ID --status completed|cancelled
-  threadify-cli threads add-refs --id ID --refs JSON
-  threadify-cli graphql --file query.graphql [--variables JSON]
+  threadify config set api-url URL
+  threadify login [--api-url URL] [--no-browser]
+  threadify whoami
+  threadify logout
+  threadify config set --api-url URL [--api-key-stdin]
+  threadify config get api-url
+  threadify config show                     Show config with the key redacted
+  threadify skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
+  threadify rule setup [--dir .]
+  threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
+  threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
+  threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0] [--json]
+  threadify rule sync <file> [--publish] [--yes] [--force] [--json]
+  threadify ingestion-rules get
+  threadify ingestion-rules set --file rules.json
+  threadify ingestion-rules preview --file preview.yaml
+  threadify contracts list [--search TEXT] [--limit 50] [--offset 0]
+  threadify contracts create --file rulebook.js
+  threadify contracts get --id ID [--version N]
+  threadify contracts update --id ID --file rulebook.js
+  threadify contracts versions --id ID
+  threadify contracts delete --id ID --yes
+  threadify profile-types create --file customers.yaml
+  threadify profile-types list
+  threadify profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
+  threadify profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
+  threadify profiles get --id ID
+  threadify profiles get --type Customers --ref-value CUST-001
+  threadify profiles history --id ID [--limit 50] [--offset 0]
+  threadify threads resolve --thread-key KEY [--label LABEL] [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
+  threadify threads start [--label LABEL]   Deprecated unkeyed creation
+  threadify threads get --id ID
+  threadify threads list [--status STATUS] [--limit 50] [--offset 0]
+  threadify threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
+  threadify threads verify --id ID
+  threadify threads close --id ID --status completed|cancelled
+  threadify threads add-refs --id ID --refs JSON
+  threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
 Skill installation is local and does not require an Engine URL or credential.
@@ -61,7 +65,7 @@ Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
 (default $HOME/.config/threadify/cli.yaml; separate from server config.yaml).
 Use --file - to read stdin. Output is JSON; failures exit nonzero.
-Contracts accept YAML or Gherkin. Profile types accept YAML or JSON:
+Use 'threadify rule sync' for TypeScript rulebooks. Profile types accept YAML or JSON:
   name: Customers
   type: [customer_id]
   description: Customer workflows
@@ -71,7 +75,7 @@ Custom metric definitions remain managed through the Web API.
 `
 
 // Run executes client commands. Neither configuration loading nor --help starts
-// the Engine or connects to PostgreSQL, Valkey, NATS or Registry directly.
+// the Engine or connects to PostgreSQL, NATS or Registry directly.
 func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	var normalizeErr error
 	args, normalizeErr = clientArguments(args)
@@ -85,6 +89,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	group := args[0]
 	action := ""
 	rest := args[1:]
+	if group == "rule" {
+		if len(rest) == 0 {
+			return runRuleCommand(ctx, "help", nil, in, out, stderr)
+		}
+		return runRuleCommand(ctx, rest[0], rest[1:], in, out, stderr)
+	}
 	if group != "graphql" && group != "login" && group != "logout" && group != "whoami" {
 		if len(rest) == 0 || rest[0] == "--help" {
 			_, err := io.WriteString(out, help)
@@ -156,7 +166,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
 		"skills install":      "agent project user force",
 		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
-		"contracts list": "search limit offset", "contracts create": "file", "contracts preview": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
+		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status",
 		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
 		"threads resolve": "thread-key label contract role refs tags", "threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
@@ -359,7 +369,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 		case "versions":
 			path += "/versions"
-		case "create", "preview", "update":
+		case "create", "update":
 			body, err = readFile()
 			if err != nil {
 				return err
@@ -367,9 +377,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			method = "POST"
 			if action == "update" {
 				method = "PUT"
-			}
-			if action == "preview" {
-				path += "/preview"
 			}
 		case "delete":
 			if !*yes {
@@ -537,14 +544,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	if err = printJSON(result); err != nil {
 		return err
-	}
-	if group == "contracts" && action == "preview" {
-		var preview struct {
-			Valid *bool `json:"valid"`
-		}
-		if e := json.Unmarshal(result, &preview); e == nil && preview.Valid != nil && !*preview.Valid {
-			return fmt.Errorf("contract preview failed validation")
-		}
 	}
 	if group == "threads" && action == "verify" {
 		var check struct {

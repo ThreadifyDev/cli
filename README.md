@@ -2,14 +2,28 @@
 
 A standalone client for managing a running Threadify Engine. This repository has
 its own Go module, tests, CI and release archives. It does not link or start the
-Engine, PostgreSQL, Valkey or NATS.
+Engine, PostgreSQL or NATS.
 
 Build with `make build`, or download a release archive for Apple Silicon macOS,
 x86-64 Linux or x86-64 Windows. Verify it against `checksums.txt`, extract it and
-put `threadify-cli` (`threadify-cli.exe` on Windows) on your PATH. Archives include
+put `threadify` (`threadify.exe` on Windows) on your PATH. Archives include
 this guide, example contract/profile-type YAML, and a portable coding-agent skill.
-To use the shorter command on a client machine, you can set
-`alias threadify=threadify-cli` in your shell.
+`make build` also creates a `threadify-cli` symlink for backward compatibility.
+
+## Code rulebooks
+
+Manage TypeScript rulebooks directly from your repo without Node.js (TypeScript
+compilation is embedded in the CLI via `esbuild`):
+
+```sh
+threadify rule setup                                  # Download @threadify/rules types (.threadify/rules.d.ts)
+threadify rule pull [name] [--version N]              # Pull rulebook(s) into threadify/rulebooks/ and update lockfile
+threadify rule diff threadify/rulebooks/refunds.rulebook.ts [--against N]
+threadify rule diff refunds@1 refunds@2               # Compare two remote versions
+threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --fail-on new-violations>0
+threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
+threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
+```
 
 ## Coding-agent skill
 
@@ -127,19 +141,16 @@ before retrying. Use `--file -` to read a document from stdin.
 ## Contracts
 
 ```sh
-threadify-cli contracts preview --file contract.yaml
-threadify-cli contracts create --file contract.yaml
 threadify-cli contracts list --search checkout --limit 25 --offset 0
 threadify-cli contracts get --id CONTRACT_ID
-threadify-cli contracts update --id CONTRACT_ID --file contract-v2.yaml
 threadify-cli contracts versions --id CONTRACT_ID
 threadify-cli contracts get --id CONTRACT_ID --version 1
 threadify-cli contracts delete --id CONTRACT_ID --yes
 ```
 
-Files can contain YAML or Gherkin accepted by the Engine. Update creates a
-contract version according to Engine semantics. Deletion requires `--yes`.
-Contract validation and permissions are enforced by the Engine.
+Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks.
+Deletion requires `--yes`. Rulebook validation and permissions are enforced by
+the Engine.
 
 ## Entity profile types and profiles
 
@@ -231,7 +242,7 @@ It builds three archives with checksums, runs the packaged executable on native
 macOS/Linux/Windows runners, and runs CLI race tests. Before publishing, its
 integration job checks out the Engine, runs the Engine authentication suite with
 PostgreSQL, and exercises the packaged CLI against a real compiled Engine using
-disposable PostgreSQL/Valkey and a Registry fixture. Login approval, revocation,
+disposable PostgreSQL and a Registry fixture. Login approval, revocation,
 contracts, profiles, thread refs and integrity verification are covered.
 
 Configure repository variables `THREADIFY_ENGINE_REPOSITORY` (default
@@ -283,5 +294,5 @@ span_names: [healthcheck, internal.cache, refund]
 Matching is case-sensitive: exact names or a trailing `*` prefix. Rules affect
 future `/v1/traces` batches only; SDK WebSocket events are unaffected. Preview
 does not save or count spans. Concurrent edits return 409; reload before retrying.
-Rules and diagnostic counters persist in the Engine's shared Valkey. Filtered
+Rules and diagnostic counters persist in PostgreSQL. Filtered
 traffic still counts toward input bandwidth. Field redaction is not supported.

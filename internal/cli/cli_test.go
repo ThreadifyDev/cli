@@ -43,7 +43,7 @@ func TestContractsAndProfileWrites(t *testing.T) {
 		data, _ = io.ReadAll(r.Body)
 		fmt.Fprint(w, `{"id":"created"}`)
 	})
-	for _, action := range []string{"create", "preview", "update"} {
+	for _, action := range []string{"create", "update"} {
 		args := []string{"contracts", action, "--file", "-"}
 		if action == "update" {
 			args = append(args, "--id", "contract-123")

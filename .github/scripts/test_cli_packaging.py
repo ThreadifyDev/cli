@@ -16,7 +16,7 @@ class CLIPackagingTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def create(self, system="linux", arch="amd64"):
-        binary = self.root / ("threadify-cli.exe" if system == "windows" else "threadify-cli")
+        binary = self.root / ("threadify.exe" if system == "windows" else "threadify")
         binary.write_bytes(b"test client executable")
         binary.chmod(0o755)
         archive = build_cli.package(binary, self.root, "1.2.3", system, arch)
@@ -31,7 +31,7 @@ class CLIPackagingTests(unittest.TestCase):
             with self.subTest(system=system):
                 archive = self.create(system, arch)
                 name, data = verify_archive(archive)
-                self.assertEqual(name, "threadify-cli.exe" if system == "windows" else "threadify-cli")
+                self.assertEqual(name, "threadify.exe" if system == "windows" else "threadify")
                 self.assertEqual(data, b"test client executable")
 
     def test_corruption_is_rejected_before_execution(self):

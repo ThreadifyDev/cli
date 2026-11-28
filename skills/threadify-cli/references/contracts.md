@@ -1,28 +1,22 @@
-# Contract outcomes
+# Rulebook (Contract) outcomes
 
-Create contracts from the delivery promise outward: define what must happen,
-who owns each milestone, which facts make it valid, and what completion means.
+Create rulebooks from the delivery promise outward: define what must happen,
+what must succeed before an action proceeds, which facts make a step valid, and
+what invariants must hold when a thread finishes.
 
 ## Design the workflow
 
 Determine or infer:
 
-- a stable snake_case workflow name and a short delivery-focused description;
+- a stable snake_case rulebook name;
 - the observable business milestones, not internal implementation functions;
-- the service or role responsible for each milestone;
-- valid entry points and successful terminal outcomes;
-- prerequisites versus strict immediate transitions;
-- required business facts, allowed values, cross-step equality checks, time
-  limits, and retry limits that Threadify should enforce.
-
-Do not force a linear sequence when work can start independently or run in
-parallel. A prerequisite means an earlier milestone must have succeeded; a
-`next step` clause additionally restricts the immediate transition.
+- pre-action gates (`before`) versus post-step checks (`on`) and end-of-thread checks (`atThreadEnd`);
+- required business facts, allowed values, and cross-step comparisons that Threadify should enforce.
 
 ## Create from an observed Thread
 
 If a Thread ID is available, inspect its actual steps, actors, attempts, and
-context before designing the contract. `threads get` is a summary; use GraphQL
+context before designing the rulebook. `threads get` is a summary; use GraphQL
 when execution history is needed:
 
 ```graphql
@@ -43,85 +37,66 @@ query($id: ID!) {
 }
 ```
 
-Run it through the CLI with a query file or `--file -` and JSON variables. Infer
-entry points from the earliest independent work, owners from `actorService`,
-required business fields from stable context keys, and terminal steps from
-milestones with no observed successors. Treat one execution as evidence, not
-proof that every observed ordering must be mandatory.
+Run it through the CLI with a query file or `--file -` and JSON variables. Treat
+one execution as evidence, not proof that every observed ordering must be mandatory.
 
-## Author Gherkin
+## Author TypeScript rulebooks
 
-Prefer Threadify's deterministic Gherkin format for new contracts. YAML remains
-accepted for compatibility but is not the primary authoring format.
+Author rulebooks in TypeScript using `@threadify/rules` under
+`threadify/rulebooks/<name>.rulebook.ts`:
 
-```gherkin
-Feature: payment_processing
-Version: 1
-Description: Record an approved payment with valid charge details.
+```ts
+import { rulebook, buildRule } from "@threadify/rules";
 
-Background:
-  Given the thread must finish within "1h"
-
-Rule: Approval is recorded
-  When step "approval" is submitted
-  Then owner must be "reviewer"
-  And this step is an entry point
-  And content "reference" must not be empty
-
-Rule: The approved payment is charged
-  When step "charge" is submitted
-  Then owner must be "payment_processor"
-  And step "approval" must have succeeded
-  And content "amount" must be a number greater than 0
-  And content "currency" must be one of "GBP", "USD", "EUR"
-  And this step is terminal
+export default rulebook("payment_processing", [
+  buildRule("Approval requires a reference", {
+    description: "Every payment approval must carry a non-empty reference.",
+    on: "approval",
+    severity: "critical",
+    check({ step, violate }) {
+      if (!String(step.context.reference ?? "").trim()) {
+        violate("reference must not be empty");
+      }
+    },
+  }),
+  buildRule("Gate charge on approval", {
+    before: "charge",
+    check({ thread, deny }) {
+      if (!thread.succeeded("approval")) {
+        deny("approval must succeed before charge");
+      }
+    },
+  }),
+  buildRule("Validate charge payload", {
+    on: "charge",
+    severity: "critical",
+    check({ step, violate }) {
+      if (!(Number(step.context.amount) > 0)) {
+        violate("amount must be greater than 0");
+      }
+      if (!["GBP", "USD", "EUR"].includes(String(step.context.currency ?? ""))) {
+        violate("currency must be GBP, USD, or EUR");
+      }
+    },
+  }),
+]);
 ```
 
-Useful clauses include:
+## Backtest, sync, and verify
 
-- `step "approval" must have succeeded`
-- `step "approval" must succeed before each invocation`
-- `next step must be one of "settled", "failed"`
-- `this step must finish within "30s"`
-- `the next step must start within "5m"`
-- `this step may be retried at most 2 times`
-- `content "reference" must be present`
-- `content "reference" must not be empty`
-- `content "amount" must be a number greater than 0`
-- `content "confirmed" must be a boolean`
-- `content "currency" must be one of "GBP", "USD"`
-- `content "status" must equal "approved"`
-- `content "tracking_number" must equal order_shipped.tracking_number`
-
-Use only supported deterministic clauses. Do not add free-form Gherkin prose,
-tables, arbitrary scenarios, semantic text checks, or content-based branches.
-
-## Preview, save, and verify
-
-For a new contract:
+Set up types, backtest against recent threads, diff, and sync to the Engine:
 
 ```sh
-threadify-cli contracts preview --file payment_processing.feature
-threadify-cli contracts create --file payment_processing.feature
+threadify rule setup
+threadify rule test threadify/rulebooks/payment_processing.rulebook.ts --since 7d
+threadify rule diff threadify/rulebooks/payment_processing.rulebook.ts
+threadify rule sync threadify/rulebooks/payment_processing.rulebook.ts
 ```
 
-Preview must return `valid: true`. If it does not, resolve every diagnostic and
-preview again. After create, capture the returned contract ID and verify it:
+`rule sync` compiles the TypeScript rulebook and uploads a new **draft** version.
+Pass `--publish` to promote directly to `live`. Verify stored versions with:
 
 ```sh
-threadify-cli contracts get --id CONTRACT_ID
+threadify contracts list --search payment_processing
+threadify contracts versions --id CONTRACT_ID
 ```
-
-For an update, inspect current versions, increase `Version`, preview the revised
-source, then persist against the stable contract ID:
-
-```sh
-threadify-cli contracts versions --id CONTRACT_ID
-threadify-cli contracts preview --file payment_processing-v2.feature
-threadify-cli contracts update --id CONTRACT_ID --file payment_processing-v2.feature
-threadify-cli contracts get --id CONTRACT_ID --version 2
-```
-
-Completion means the source is valid, stored, and readable at the intended
-version. Return the contract name, ID, version, and a concise explanation of the
-delivery rules now enforced.

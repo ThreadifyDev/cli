@@ -30,29 +30,39 @@ func engineURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func (c client) request(ctx context.Context, method, path, contentType string, body []byte) (json.RawMessage, error) {
+func (c client) requestRaw(ctx context.Context, method, path, contentType string, body []byte) (int, http.Header, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("X-API-Key", c.key)
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("User-Agent", "threadify-cli")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("User-Agent", "threadify")
 	h := &http.Client{Timeout: c.timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := h.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Engine request failed: %w", err)
+		return 0, nil, nil, fmt.Errorf("Engine request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
-		return nil, err
+		return resp.StatusCode, resp.Header, nil, err
 	}
 	if len(data) > maxResponse {
-		return nil, fmt.Errorf("Engine response exceeds 16 MiB")
+		return resp.StatusCode, resp.Header, nil, fmt.Errorf("Engine response exceeds 16 MiB")
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Engine HTTP %d: %s", resp.StatusCode, redact(string(data), c.key))
+	return resp.StatusCode, resp.Header, data, nil
+}
+
+func (c client) request(ctx context.Context, method, path, contentType string, body []byte) (json.RawMessage, error) {
+	status, _, data, err := c.requestRaw(ctx, method, path, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return json.RawMessage(`{"ok":true}`), nil

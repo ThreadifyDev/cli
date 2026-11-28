@@ -16,7 +16,7 @@ def verify_archive(archive):
                      (archive.parent / "checksums.txt").read_text().splitlines())
     if hashlib.sha256(archive.read_bytes()).hexdigest() != checksums.get(archive.name):
         raise ValueError("archive checksum mismatch")
-    binary = "threadify-cli.exe" if archive.suffix == ".zip" else "threadify-cli"
+    binary = "threadify.exe" if archive.suffix == ".zip" else "threadify"
     expected = {
         binary,
         "CLI.md",
@@ -67,7 +67,7 @@ def main():
                 raise AssertionError(f"unexpected CLI result: {result.stderr}")
             return result.stdout
 
-        assert run("--version").strip() == f"threadify-cli {args.version} ({args.commit})"
+        assert run("--version").strip() == f"threadify {args.version} ({args.commit})"
         assert "contracts create" in run("--help")
         assert "login" in run()
         installed = json.loads(run("skills", "install", "--agent", "all"))

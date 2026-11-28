@@ -156,7 +156,7 @@ jobs:
         env:
           THREADIFY_LIVE_DIR: ''
           THREADIFY_E2E_BINARY: ${{ github.workspace }}/engine/threadify-go/bin/threadify-e2e
-          THREADIFY_E2E_CLI_BINARY: ${{ github.workspace }}/cli-under-test/threadify-cli
+          THREADIFY_E2E_CLI_BINARY: ${{ github.workspace }}/cli-under-test/threadify
         run: go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1 -timeout=5m
 
   publish:
