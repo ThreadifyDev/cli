@@ -128,7 +128,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if group == "config" && action == "set" && len(rest) >= 2 && (rest[0] == "api-url" || rest[0] == "engine-url") {
 		rest = append([]string{"--api-url", rest[1]}, rest[2:]...)
 	}
-	f := flag.NewFlagSet("threadify-cli "+group+" "+action, flag.ContinueOnError)
+	f := flag.NewFlagSet("threadify "+group+" "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	endpoint := f.String("engine-url", "", "Engine base URL")
 	f.StringVar(endpoint, "api-url", "", "Engine base URL")
@@ -190,7 +190,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
 	}
 	if !known {
-		return fmt.Errorf("unknown command %q; run threadify-cli help", command)
+		return fmt.Errorf("unknown command %q; run threadify help", command)
 	}
 	var flagErr error
 	f.Visit(func(v *flag.Flag) {
@@ -297,7 +297,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		base = strings.TrimSpace(line)
 	}
 	if base == "" {
-		return fmt.Errorf("set an Engine URL with threadify-cli config set api-url URL or threadify-cli login --api-url URL")
+		return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --api-url URL")
 	}
 	base, err = engineURL(base)
 	if err != nil {
@@ -320,7 +320,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		keySource = "THREADIFY_API_KEY"
 	}
 	if key == "" {
-		return fmt.Errorf("set THREADIFY_API_KEY or use threadify-cli config set --api-key-stdin for this Engine")
+		return fmt.Errorf("set THREADIFY_API_KEY or use threadify config set --api-key-stdin for this Engine")
 	}
 	c := client{base: base, key: key, timeout: *timeout}
 	require := func(value, name string) error {
@@ -366,25 +366,27 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 		}
 	case "contracts":
+		// Reads are GraphQL, the same queries the dashboard uses; writes stay REST.
+		if action == "list" || action == "get" || action == "versions" {
+			if action != "list" {
+				if err := require(*id, "id"); err != nil {
+					return err
+				}
+			}
+			result, err = c.contractsRead(ctx, action, *id, *search, *limit, *offset, *version)
+			break
+		}
 		path := "/v1/contracts"
 		method := "GET"
 		var body []byte
 		switch action {
-		case "get", "update", "versions", "delete":
+		case "update", "delete":
 			if err := require(*id, "id"); err != nil {
 				return err
 			}
 			path += "/" + url.PathEscape(*id)
 		}
 		switch action {
-		case "list":
-			path += "?" + url.Values{"search": {*search}, "limit": {fmt.Sprint(*limit)}, "offset": {fmt.Sprint(*offset)}}.Encode()
-		case "get":
-			if *version > 0 {
-				path += "?version=" + fmt.Sprint(*version)
-			}
-		case "versions":
-			path += "/versions"
 		case "create", "update":
 			body, err = readFile()
 			if err != nil {

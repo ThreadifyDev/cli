@@ -33,12 +33,12 @@ contracts, define entity identity, create profiles, and verify the resulting
 Threadify resources. Install it for a supported coding agent at user scope:
 
 ```sh
-threadify-cli skills install --agent copilot
-threadify-cli skills install --agent claude
-threadify-cli skills install --agent cursor
-threadify-cli skills install --agent codex
+threadify skills install --agent copilot
+threadify skills install --agent claude
+threadify skills install --agent cursor
+threadify skills install --agent codex
 # Or install all four native copies:
-threadify-cli skills install --agent all
+threadify skills install --agent all
 ```
 
 Use `--project` to install into the current Git repository rather than the user
@@ -66,17 +66,17 @@ configure an Engine by itself.
 Point the CLI at your Engine and sign in:
 
 ```sh
-threadify-cli config set api-url https://threadify.example.com
-threadify-cli login
-threadify-cli whoami
+threadify config set api-url https://threadify.example.com
+threadify login
+threadify whoami
 ```
 
 Or select the Engine during login:
 
 ```sh
-threadify-cli login --api-url https://threadify.example.com
+threadify login --api-url https://threadify.example.com
 # On a remote terminal, print the approval URL without opening a browser:
-threadify-cli login --api-url https://threadify.example.com --no-browser
+threadify login --api-url https://threadify.example.com --no-browser
 ```
 
 With no configured URL, `login` prompts for it. Use `--no-input` or `CI=true`
@@ -93,9 +93,9 @@ The Engine needs `server.browser_origin` (or `THREADIFY_BROWSER_ORIGIN`) set to
 the exact address people open the dashboard at.
 
 ```sh
-threadify-cli logout                # Revoke the saved managed CLI login
-threadify-cli config get api-url
-threadify-cli config show           # Key redacted
+threadify logout                # Revoke the saved managed CLI login
+threadify config get api-url
+threadify config show           # Key redacted
 ```
 
 Logout targets the saved login at its saved Engine, regardless of ambient
@@ -108,18 +108,18 @@ retry. Manually configured API keys are not revoked by logout. Ambient
 For scripts and service accounts, configure the URL and supply an API key:
 
 ```sh
-threadify-cli config set api-url https://threadify.example.com
+threadify config set api-url https://threadify.example.com
 export THREADIFY_API_KEY='<personal-or-service-account-key>'
-threadify-cli contracts list
+threadify contracts list
 ```
 
 To save a key without putting it in command arguments, pipe it on stdin:
 
 ```sh
-printf '%s' "$THREADIFY_API_KEY" | threadify-cli config set --api-key-stdin
+printf '%s' "$THREADIFY_API_KEY" | threadify config set --api-key-stdin
 ```
 
-`threadify-cli config set api-key KEY` is also supported, but shell history can
+`threadify config set api-key KEY` is also supported, but shell history can
 record arguments. CLI config lives at `$XDG_CONFIG_HOME/threadify/cli.yaml`,
 defaulting to `$HOME/.config/threadify/cli.yaml`. Override it with
 `THREADIFY_CLI_CONFIG`. It is separate from the server's `config.yaml` and is
@@ -141,11 +141,11 @@ before retrying. Use `--file -` to read a document from stdin.
 ## Contracts
 
 ```sh
-threadify-cli contracts list --search checkout --limit 25 --offset 0
-threadify-cli contracts get --id CONTRACT_ID
-threadify-cli contracts versions --id CONTRACT_ID
-threadify-cli contracts get --id CONTRACT_ID --version 1
-threadify-cli contracts delete --id CONTRACT_ID --yes
+threadify contracts list --search checkout --limit 25 --offset 0
+threadify contracts get --id CONTRACT_ID
+threadify contracts versions --id CONTRACT_ID
+threadify contracts get --id CONTRACT_ID --version 1
+threadify contracts delete --id CONTRACT_ID --yes
 ```
 
 Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks.
@@ -166,13 +166,13 @@ description: Customer workflows
 ```
 
 ```sh
-threadify-cli profile-types create --file customers.yaml
-threadify-cli profile-types list
-threadify-cli profiles create --type-id TYPE_ID --ref-value CUST-001 --name 'Jane Doe'
-threadify-cli profiles list --type Customers
-threadify-cli profiles get --type Customers --ref-value CUST-001
-threadify-cli profiles get --id PROFILE_ID
-threadify-cli profiles history --id PROFILE_ID
+threadify profile-types create --file customers.yaml
+threadify profile-types list
+threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name 'Jane Doe'
+threadify profiles list --type Customers
+threadify profiles get --type Customers --ref-value CUST-001
+threadify profiles get --id PROFILE_ID
+threadify profiles history --id PROFILE_ID
 ```
 
 Use the ID returned by `profile-types create` for `TYPE_ID`. A profile type can
@@ -197,14 +197,14 @@ compatibility command.
 
 
 ```sh
-threadify-cli threads resolve --thread-key order:ORD-1001 --label 'Order ORD-1001' --contract checkout --role worker \
+threadify threads resolve --thread-key order:ORD-1001 --label 'Order ORD-1001' --contract checkout --role worker \
   --refs '{"order_id":"ORD-1001","customer_id":"CUST-001"}' --tags '["checkout"]'
-threadify-cli threads get --id THREAD_ID
-threadify-cli threads list --status active --limit 25 --offset 0
-threadify-cli threads find --ref-key order_id --ref-value ORD-1001
-threadify-cli threads add-refs --id THREAD_ID --refs '{"ticket_id":"T-123"}'
-threadify-cli threads close --id THREAD_ID --status completed
-threadify-cli threads verify --id THREAD_ID
+threadify threads get --id THREAD_ID
+threadify threads list --status active --limit 25 --offset 0
+threadify threads find --ref-key order_id --ref-value ORD-1001
+threadify threads add-refs --id THREAD_ID --refs '{"ticket_id":"T-123"}'
+threadify threads close --id THREAD_ID --status completed
+threadify threads verify --id THREAD_ID
 ```
 
 `--contract` and `--role` are optional for contract-free threads. Finding by ref
@@ -216,8 +216,8 @@ instrumentation; the CLI manages and inspects resources.
 For other Engine queries:
 
 ```sh
-threadify-cli graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
-threadify-cli help
+threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
+threadify help
 ```
 
 ## Build and test
@@ -225,7 +225,7 @@ threadify-cli help
 ```sh
 make build
 make test
-./bin/threadify-cli --help
+./bin/threadify --help
 ```
 
 The only runtime library dependencies are Gorilla WebSocket and YAML parsing;
@@ -269,7 +269,7 @@ To run E2E locally, from an Engine checkout's `threadify-go/tests` directory:
 
 ```sh
 THREADIFY_E2E_BINARY=/absolute/path/to/threadify-engine \
-THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify-cli \
+THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify \
   go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1
 ```
 
@@ -278,10 +278,10 @@ THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify-cli \
 Engine administrators can exclude span names from OTLP/HTTP ingestion:
 
 ```sh
-threadify-cli ingestion-rules get > rules.json
+threadify ingestion-rules get > rules.json
 # Edit filters, preserving revision. [] disables filtering.
-threadify-cli ingestion-rules set --file rules.json
-threadify-cli ingestion-rules preview --file preview.yaml
+threadify ingestion-rules set --file rules.json
+threadify ingestion-rules preview --file preview.yaml
 ```
 
 `preview.yaml`:

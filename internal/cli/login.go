@@ -91,7 +91,7 @@ func login(ctx context.Context, c client, noBrowser bool, out io.Writer) error {
 				_, _ = c.request(ctx, "POST", "/auth/cli/revoke", "application/json", []byte(`{}`))
 				return fmt.Errorf("could not save login: %w", err)
 			}
-			fmt.Fprintln(out, "Signed in. CLI credential saved; run threadify-cli whoami to inspect your identity.")
+			fmt.Fprintln(out, "Signed in. CLI credential saved; run threadify whoami to inspect your identity.")
 			return nil
 		}
 		if poll.Status != "pending" {
@@ -101,7 +101,7 @@ func login(ctx context.Context, c client, noBrowser bool, out io.Writer) error {
 		select {
 		case <-deadline.Done():
 			timer.Stop()
-			return fmt.Errorf("login cancelled or expired; run threadify-cli login again")
+			return fmt.Errorf("login cancelled or expired; run threadify login again")
 		case <-timer.C:
 		}
 	}

@@ -1,6 +1,6 @@
 ---
 name: threadify-cli
-description: Model, test, and sync TypeScript code rulebooks (@threadify/rules) and entity profiles in Threadify using threadify-cli. Use when turning a business workflow or observed Thread into a TypeScript rulebook, backtesting/diffing/syncing rulebooks, defining an entity profile type, creating or finding an entity profile, or connecting customer and business identities to Threads through refs. Do not use as a generic CLI command reference or for Engine administration.
+description: Model, test, and sync TypeScript code rulebooks (@threadify/rules) and entity profiles in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, backtesting/diffing/syncing rulebooks, defining an entity profile type, creating or finding an entity profile, or connecting customer and business identities to Threads through refs. Do not use as a generic CLI command reference or for Engine administration.
 ---
 
 # Deliver outcomes with Threadify

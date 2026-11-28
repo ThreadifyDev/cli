@@ -30,8 +30,8 @@ entity category; they are not fields copied onto the profile itself.
 ## Save the profile type
 
 ```sh
-threadify-cli profile-types create --file customers.yaml
-threadify-cli profile-types list
+threadify profile-types create --file customers.yaml
+threadify profile-types list
 ```
 
 Capture the returned profile-type ID. Confirm that the stored name, description,
@@ -45,7 +45,7 @@ updates, and archiving remain Web API or UI workflows.
 Use the profile-type ID, the canonical entity reference value, and a human label:
 
 ```sh
-threadify-cli profiles create \
+threadify profiles create \
   --type-id TYPE_ID \
   --ref-value CUST-001 \
   --name 'Jane Doe'
@@ -55,9 +55,9 @@ This is an upsert: the same profile type and reference value keeps its ID and
 updates its display name. Verify the result by ID or by type and reference:
 
 ```sh
-threadify-cli profiles get --id PROFILE_ID
-threadify-cli profiles get --type Customers --ref-value CUST-001
-threadify-cli profiles history --id PROFILE_ID
+threadify profiles get --id PROFILE_ID
+threadify profiles get --type Customers --ref-value CUST-001
+threadify profiles history --id PROFILE_ID
 ```
 
 ## Associate Threads automatically
@@ -66,7 +66,7 @@ Once a profile type exists, Threads carrying a matching ref key and entity value
 can create or update the profile association asynchronously:
 
 ```sh
-threadify-cli threads resolve --thread-key order:ORD-1001 \
+threadify threads resolve --thread-key order:ORD-1001 \
   --label 'Order ORD-1001' \
   --refs '{"order_id":"ORD-1001","customer_id":"CUST-001"}'
 ```

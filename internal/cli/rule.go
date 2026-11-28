@@ -8,11 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -298,13 +298,11 @@ func reorderRuleFlags(args []string) []string {
 }
 
 func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
-	status, hdr, body, err := c.requestRaw(ctx, "GET", "/v1/rules/sdk", "", nil)
+	types, etag, err := c.rulesSdk(ctx)
 	if err != nil {
 		return err
 	}
-	if status < 200 || status >= 300 {
-		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(body), c.key))
-	}
+	body := []byte(types)
 	sdkDir := filepath.Join(projectDir, ".threadify")
 	if err := os.MkdirAll(sdkDir, 0755); err != nil {
 		return err
@@ -313,7 +311,6 @@ func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, 
 	if err := os.WriteFile(typesPath, body, 0644); err != nil {
 		return err
 	}
-	etag := hdr.Get("ETag")
 	if etag != "" {
 		_ = os.WriteFile(filepath.Join(sdkDir, "sdk.etag"), []byte(etag+"\n"), 0644)
 	}
@@ -361,18 +358,9 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 	if name != "" {
 		names = []string{name}
 	} else {
-		raw, err := c.request(ctx, "GET", "/v1/rulebooks?limit=100", "application/json", nil)
+		names, err = c.rulebookNames(ctx)
 		if err != nil {
 			return err
-		}
-		var list struct {
-			Contracts []rulebookContractDTO `json:"contracts"`
-		}
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return err
-		}
-		for _, item := range list.Contracts {
-			names = append(names, item.Name)
 		}
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -386,16 +374,8 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 	}
 	var pulled []pulledItem
 	for _, n := range names {
-		path := "/v1/rulebooks/" + url.PathEscape(n)
-		if version > 0 {
-			path += "?version=" + strconv.Itoa(version)
-		}
-		raw, err := c.request(ctx, "GET", path, "application/json", nil)
+		detail, err := c.fetchRulebookVersion(ctx, n, version, "")
 		if err != nil {
-			return err
-		}
-		var detail rulebookDetailDTO
-		if err := json.Unmarshal(raw, &detail); err != nil {
 			return err
 		}
 		if detail.Version.SourceFormat != "code" && name == "" {
@@ -601,35 +581,43 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		limit = 500
 	}
 
-	payload := map[string]any{
-		"compiled":       compiled.Compiled,
-		"source":         compiled.Source,
-		"againstVersion": opts.Against,
-		"selectors": map[string]any{
-			"contract": opts.Contract,
-			"refs":     parsedRefs,
-			"step":     opts.Step,
-			"tag":      opts.Tag,
-			"status":   opts.Status,
-			"since":    sinceTime,
-			"until":    untilTime,
-			"limit":    limit,
-		},
+	selectors := map[string]any{
+		"contract": opts.Contract,
+		"refs":     parsedRefs,
+		"step":     opts.Step,
+		"tag":      opts.Tag,
+		"status":   opts.Status,
+		"limit":    limit,
+	}
+	if sinceTime != nil {
+		selectors["since"] = sinceTime.Format(time.RFC3339)
+	}
+	if untilTime != nil {
+		selectors["until"] = untilTime.Format(time.RFC3339)
+	}
+	input := map[string]any{
+		"compiled":  compiled.Compiled,
+		"source":    compiled.Source,
+		"selectors": selectors,
+	}
+	if opts.Against > 0 {
+		input["againstVersion"] = opts.Against
 	}
 	if len(overrides) > 0 {
-		payload["overrides"] = overrides
+		names := make([]string, 0, len(overrides))
+		for name := range overrides {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		list := make([]map[string]any, 0, len(names))
+		for _, name := range names {
+			list = append(list, map[string]any{"name": name, "compiled": overrides[name]["compiled"]})
+		}
+		input["overrides"] = list
 	}
 
-	body, err := json.Marshal(payload)
+	resp, err := c.rulebookTest(ctx, input)
 	if err != nil {
-		return err
-	}
-	raw, err := c.request(ctx, "POST", "/v1/rulebooks/test", "application/json", body)
-	if err != nil {
-		return err
-	}
-	var resp backtestRespDTO
-	if err := json.Unmarshal(raw, &resp); err != nil {
 		return err
 	}
 
@@ -681,10 +669,9 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 
 	// When publishing, inspect reach first and prompt if other rulebooks import this one.
 	if publish && !yes {
-		status, _, rawReach, err := c.requestRaw(ctx, "GET", "/v1/rulebooks/"+url.PathEscape(compiled.Name)+"/reach", "application/json", nil)
-		if err == nil && status == 200 {
-			var reach rulebookReachDTO
-			if json.Unmarshal(rawReach, &reach) == nil && (len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0) {
+		// A rulebook that isn't on the Engine yet has no importers.
+		if reach, err := c.rulebookReach(ctx, compiled.Name); err == nil {
+			if len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0 {
 				fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned.\n",
 					compiled.Name, len(reach.FollowingLatest), len(reach.Pinned))
 				for _, imp := range reach.FollowingLatest {
@@ -791,29 +778,6 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		fmt.Fprintf(out, "Synced %s v%d (%s). Run with --publish to make it live.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
 	}
 	return nil
-}
-
-func (c client) fetchRulebookVersion(ctx context.Context, name string, version int, status string) (rulebookDetailDTO, error) {
-	path := "/v1/rulebooks/" + url.PathEscape(name)
-	q := url.Values{}
-	if version > 0 {
-		q.Set("version", strconv.Itoa(version))
-	}
-	if status != "" {
-		q.Set("status", status)
-	}
-	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
-	}
-	raw, err := c.request(ctx, "GET", path, "application/json", nil)
-	if err != nil {
-		return rulebookDetailDTO{}, err
-	}
-	var detail rulebookDetailDTO
-	if err := json.Unmarshal(raw, &detail); err != nil {
-		return rulebookDetailDTO{}, err
-	}
-	return detail, nil
 }
 
 func discoverLocalOverrides(rootFile string, directImports []rulebookImportSpec) (map[string]map[string]string, error) {

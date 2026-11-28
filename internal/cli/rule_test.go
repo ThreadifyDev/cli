@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -79,55 +78,85 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	var lastTestBody map[string]any
 	syncConflict := false
 
+	var graphQLOps []string
+	reply := func(w http.ResponseWriter, data map[string]any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == "GET" && r.URL.Path == "/proxy/v1/rules/sdk":
-			w.Header().Set("ETag", `"etag-1"`)
-			fmt.Fprint(w, `declare module "@threadify/rules" { export function rulebook(name: string, rules: any[], options?: any): any; }`)
-		case r.Method == "GET" && r.URL.Path == "/proxy/v1/rulebooks/refunds":
-			ver := 2
-			src := sampleRefundsTS
-			if r.URL.Query().Get("version") == "1" {
-				ver = 1
-				src = strings.Replace(sampleRefundsTS, `"fraud@2"`, `"fraud@1"`, 1)
+		case strings.HasPrefix(r.URL.Path, "/proxy/v1/") && r.Method == "GET":
+			t.Errorf("reads must go through GraphQL, got GET %s", r.URL.Path)
+			http.NotFound(w, r)
+		case r.Method == "POST" && r.URL.Path == "/proxy/graphql":
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 2, "liveVersion": 2},
-				"version": map[string]any{
-					"id": "v2", "version": ver, "source": src, "sourceFormat": "code",
-					"content": "", "contentHash": "h", "contractName": "refunds", "status": "live",
-				},
-			})
-		case r.Method == "GET" && r.URL.Path == "/proxy/v1/rulebooks/refunds/reach":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"followingLatest": []map[string]any{{"name": "orders", "version": 1, "status": "live"}},
-				"pinned":          []map[string]any{},
-			})
-		case r.Method == "POST" && r.URL.Path == "/proxy/v1/rulebooks/test":
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&lastTestBody))
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"rulebook":            "refunds",
-				"baselineVersion":     2,
-				"overridesUsed":       []string{"payments"},
-				"threadsEvaluated":    10,
-				"wouldPass":           8,
-				"wouldFail":           2,
-				"baselineViolations":  1,
-				"candidateViolations": 2,
-				"newViolations":       1,
-				"resolvedViolations":  0,
-				"unchangedViolations": 1,
-				"examples": []map[string]any{
-					{
-						"threadId":  "th-99",
-						"status":    "completed",
-						"wouldPass": false,
-						"added": []map[string]any{
-							{"step": "take_payment", "rule": "Positive amount", "sourceRulebook": "payments", "severity": "major", "outcome": "violated", "message": "Amount must be positive"},
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch {
+			case strings.Contains(req.Query, "rulesSdk"):
+				graphQLOps = append(graphQLOps, "rulesSdk")
+				reply(w, map[string]any{"rulesSdk": map[string]any{
+					"etag":  "etag-1",
+					"types": `declare module "@threadify/rules" { export function rulebook(name: string, rules: any[], options?: any): any; }`,
+				}})
+			case strings.Contains(req.Query, "rulebookReach"):
+				graphQLOps = append(graphQLOps, "rulebookReach")
+				reply(w, map[string]any{"rulebookReach": map[string]any{
+					"followingLatest": []map[string]any{{"name": "orders", "version": 1, "status": "live"}},
+					"pinned":          []map[string]any{},
+				}})
+			case strings.Contains(req.Query, "rulebookTest"):
+				graphQLOps = append(graphQLOps, "rulebookTest")
+				lastTestBody, _ = req.Variables["input"].(map[string]any)
+				reply(w, map[string]any{"rulebookTest": map[string]any{
+					"rulebook":            "refunds",
+					"baselineVersion":     2,
+					"overridesUsed":       []string{"payments"},
+					"threadsEvaluated":    10,
+					"wouldPass":           8,
+					"wouldFail":           2,
+					"baselineViolations":  1,
+					"candidateViolations": 2,
+					"newViolations":       1,
+					"resolvedViolations":  0,
+					"unchangedViolations": 1,
+					"examples": []map[string]any{
+						{
+							"threadId":  "th-99",
+							"status":    "completed",
+							"refs":      nil,
+							"tags":      []string{},
+							"wouldPass": false,
+							"added": []map[string]any{
+								{"step": "take_payment", "rule": "Positive amount", "sourceRulebook": "payments", "sourceVersion": nil, "severity": "major", "outcome": "violated", "message": "Amount must be positive"},
+							},
+							"resolved":  []map[string]any{},
+							"unchanged": []map[string]any{},
 						},
 					},
-				},
-			})
+				}})
+			case strings.Contains(req.Query, "rulebook("):
+				graphQLOps = append(graphQLOps, "rulebook")
+				require.Equal(t, "refunds", req.Variables["name"])
+				ver := 2
+				src := sampleRefundsTS
+				if v, _ := req.Variables["version"].(float64); v == 1 {
+					ver = 1
+					src = strings.Replace(sampleRefundsTS, `"fraud@2"`, `"fraud@1"`, 1)
+				}
+				reply(w, map[string]any{"rulebook": map[string]any{
+					"rulebook": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 2, "liveVersion": 2},
+					"version": map[string]any{
+						"id": "v2", "version": ver, "name": "refunds", "source": src, "sourceFormat": "code",
+						"compiled": "", "contentHash": "h", "status": "live", "origin": nil, "gitCommit": nil, "createdBy": "u1", "imports": []any{},
+					},
+					"reach": map[string]any{"followingLatest": []any{}, "pinned": []any{}},
+				}})
+			default:
+				t.Errorf("unexpected GraphQL query: %s", req.Query)
+				reply(w, map[string]any{})
+			}
 		case r.Method == "POST" && r.URL.Path == "/proxy/v1/rulebooks/sync":
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&lastSyncBody))
 			if syncConflict {
@@ -185,9 +214,14 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.ErrorContains(t, err, "backtest failed threshold new-violations>0")
 	require.Contains(t, out, "1 new violations")
 	require.Contains(t, out, "Local import overrides: payments")
-	overrides, ok := lastTestBody["overrides"].(map[string]any)
+	overrides, ok := lastTestBody["overrides"].([]any)
 	require.True(t, ok)
-	require.Contains(t, overrides, "payments")
+	require.Equal(t, "payments", overrides[0].(map[string]any)["name"])
+	selectors := lastTestBody["selectors"].(map[string]any)
+	require.Equal(t, "refunds", selectors["contract"])
+	require.NotEmpty(t, selectors["since"])
+	_, hasAgainst := lastTestBody["againstVersion"]
+	require.False(t, hasAgainst, "no --against: the Engine compares with live")
 
 	// 5. rule sync (draft by default)
 	edited := strings.Replace(sampleRefundsTS, "Refund exceeds payment", "Refund is over paid amount", 1)
@@ -220,4 +254,10 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	out, err = invoke(t, "", "rule", "sync", refundsPath)
 	require.ErrorContains(t, err, "updated to v3")
 	require.Contains(t, out, "+++ ")
+
+	// Every read went through GraphQL.
+	require.Contains(t, graphQLOps, "rulesSdk")
+	require.Contains(t, graphQLOps, "rulebook")
+	require.Contains(t, graphQLOps, "rulebookTest")
+	require.Contains(t, graphQLOps, "rulebookReach")
 }
