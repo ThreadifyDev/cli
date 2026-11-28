@@ -1,4 +1,4 @@
 interface:
   display_name: "Threadify CLI"
-  short_description: "Model Threadify contracts and entity outcomes"
-  default_prompt: "Use $threadify-cli to model, validate, and save this workflow as a Threadify contract."
+  short_description: "Author, backtest, and sync Threadify TypeScript rulebooks and entity profiles"
+  default_prompt: "Use $threadify-cli to author, backtest, and sync this workflow as a Threadify TypeScript code rulebook."

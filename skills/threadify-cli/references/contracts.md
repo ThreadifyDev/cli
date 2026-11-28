@@ -1,22 +1,32 @@
-# Rulebook (Contract) outcomes
+# TypeScript Code Rulebooks (Contracts)
 
-Create rulebooks from the delivery promise outward: define what must happen,
-what must succeed before an action proceeds, which facts make a step valid, and
-what invariants must hold when a thread finishes.
+Create rulebooks from the delivery promise outward: define which actions must be
+gated (`before`), which facts and ordering invariants must hold when steps land
+(`on`), which deadlines must be met while a thread is active (`after`), and what
+must be true when a thread completes (`atThreadEnd`).
+
+Rulebooks live in the repository as TypeScript files under
+`threadify/rulebooks/<name>.rulebook.ts`, compiled by `threadify rule sync` and
+executed deterministically inside the Engine's sandbox.
 
 ## Design the workflow
 
 Determine or infer:
 
-- a stable snake_case rulebook name;
-- the observable business milestones, not internal implementation functions;
-- pre-action gates (`before`) versus post-step checks (`on`) and end-of-thread checks (`atThreadEnd`);
-- required business facts, allowed values, and cross-step comparisons that Threadify should enforce.
+- a stable lowercase name (`[a-z0-9_-]+`) scoped to one business process;
+- observable business milestones (not internal helper functions);
+- pre-action gates (`before` + `deny`) vs. post-step checks (`on` + `violate`)
+  vs. deadline/SLA timers (`after` + `violate`) vs. completion checks
+  (`atThreadEnd: true` + `violate`);
+- shared rulebooks to reuse via `imports` (unpinned names follow the latest
+  published `live` version, so publish shared rulebooks before live threads
+  depend on them; pin with `"name@3"` or `{ name, version }`);
+- required context fields, numeric/regex checks, and cross-step comparisons.
 
 ## Create from an observed Thread
 
 If a Thread ID is available, inspect its actual steps, actors, attempts, and
-context before designing the rulebook. `threads get` is a summary; use GraphQL
+context before authoring the rulebook. `threads get` is a summary; use GraphQL
 when execution history is needed:
 
 ```graphql
@@ -37,66 +47,186 @@ query($id: ID!) {
 }
 ```
 
-Run it through the CLI with a query file or `--file -` and JSON variables. Treat
-one execution as evidence, not proof that every observed ordering must be mandatory.
+Run it through the CLI with `threadify graphql --file - --variables '{"id":"..."}'`.
+Treat one execution as evidence, not proof that every observed ordering or key
+must be mandatory.
 
-## Author TypeScript rulebooks
+## `@threadify/rules` API reference
 
-Author rulebooks in TypeScript using `@threadify/rules` under
-`threadify/rulebooks/<name>.rulebook.ts`:
+`@threadify/rules` ships inside the Engine (not npm). Run `threadify rule setup`
+to download `.threadify/rules.d.ts` for editor autocomplete.
 
 ```ts
 import { rulebook, buildRule } from "@threadify/rules";
 
-export default rulebook("payment_processing", [
-  buildRule("Approval requires a reference", {
-    description: "Every payment approval must carry a non-empty reference.",
-    on: "approval",
-    severity: "critical",
-    check({ step, violate }) {
-      if (!String(step.context.reference ?? "").trim()) {
-        violate("reference must not be empty");
-      }
-    },
-  }),
-  buildRule("Gate charge on approval", {
-    before: "charge",
-    check({ thread, deny }) {
-      if (!thread.succeeded("approval")) {
-        deny("approval must succeed before charge");
-      }
-    },
-  }),
-  buildRule("Validate charge payload", {
-    on: "charge",
-    severity: "critical",
-    check({ step, violate }) {
-      if (!(Number(step.context.amount) > 0)) {
-        violate("amount must be greater than 0");
-      }
-      if (!["GBP", "USD", "EUR"].includes(String(step.context.currency ?? ""))) {
-        violate("currency must be GBP, USD, or EUR");
-      }
-    },
-  }),
-]);
+export default rulebook(
+  "refund_review",
+  [
+    buildRule("Approval requires payment reference", {
+      description: "Every refund approval must include a formatted payment reference.",
+      on: "approval",
+      severity: "critical", // "critical" | "major" (default) | "minor" | "warning" | "info"
+      check({ step, violate }) {
+        if (!/^PAY-[0-9]{8}$/.test(String(step?.context.payment_reference ?? ""))) {
+          violate("payment_reference must match ^PAY-[0-9]{8}$", {
+            evidence: { payment_reference: step?.context.payment_reference ?? null },
+          });
+        }
+      },
+    }),
+
+    buildRule("Require fresh approval before each refund", {
+      description: "Block refund execution unless an approval succeeded since the last refund.",
+      before: "refund_issued",
+      check({ thread, deny }) {
+        const approval = thread.step("approval");
+        const lastRefund = thread.step("refund_issued");
+        if (!approval || approval.status !== "success") {
+          deny("approval must succeed before refund_issued");
+        } else if (lastRefund && approval.at <= lastRefund.at) {
+          deny("A fresh approval is required before each refund_issued");
+        }
+      },
+    }),
+
+    buildRule("Refund cannot exceed paid amount", {
+      description: "Validate refund amount and currency against payment.",
+      on: "refund_issued",
+      severity: "critical",
+      check({ thread, step, violate }) {
+        const pay = thread.step("take_payment");
+        const paid = Number(pay?.context.amount ?? 0);
+        const refund = Number(step?.context.amount ?? 0);
+        const currency = String(step?.context.currency ?? "");
+        const issues: string[] = [];
+        if (!(refund > 0) || refund > paid) {
+          issues.push(`refund ${refund} must be > 0 and <= ${paid} paid`);
+        }
+        if (!["GBP", "USD", "EUR"].includes(currency)) {
+          issues.push(`currency "${currency || "missing"}" must be GBP, USD, or EUR`);
+        }
+        if (issues.length > 0) {
+          violate(`Invalid refund: ${issues.join("; ")}`, {
+            evidence: { refund, paid, currency, issues },
+          });
+        }
+      },
+    }),
+
+    buildRule("Approval SLA deadline", {
+      description: "Flag when approval takes more than 30m after refund_requested.",
+      after: { step: "refund_requested", wait: "30m" },
+      severity: "warning",
+      check({ thread, violate }) {
+        if (!thread.succeeded("approval")) {
+          violate("approval did not succeed within 30m of refund_requested");
+        }
+      },
+    }),
+
+    buildRule("Thread closes with receipt", {
+      description: "Every completed refund thread should send a customer receipt.",
+      atThreadEnd: true,
+      severity: "minor",
+      check({ thread, violate }) {
+        if (!thread.succeeded("send_receipt")) {
+          violate("No receipt was sent before thread completion");
+        }
+      },
+    }),
+  ],
+  {
+    // Optional: compose reusable rulebooks ("name" follows latest live; "name@3" or { name, version } pins)
+    imports: ["identity_checks", "fraud_guard@2"],
+  },
+);
 ```
 
-## Backtest, sync, and verify
+### `CheckContext` fields & helpers
 
-Set up types, backtest against recent threads, diff, and sync to the Engine:
+- `thread`:
+  - `id`, `contract`, `status`, `startedAt` (ISO-8601), `refs` (`Record<string, string>`), `tags` (`string[]`)
+  - `steps`: recorded steps oldest first
+  - `step(name)`: latest step with `name`, or `null`
+  - `stepsNamed(name)`: all steps with `name`, oldest first
+  - `has(name)`: true if `name` has been recorded
+  - `succeeded(name)`: true if the latest step with `name` succeeded
+- `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for `atThreadEnd` and thread-start `after`:
+  - `name`, `status`, `context`, `actor`, `service`, `at` (ISO-8601 string), `retries`
+  - **`actor` vs. `service` vs. `context`:** `step.actor` is the authenticated API-key / principal ID (NOT the SDK service name or end-user ID). Use `step.service` for the SDK `serviceName`, and put human/business actor IDs in `step.context` (e.g., `booked_by`, `approver_id`) when enforcing separation of duties across services that share an API key.
+- `trigger`: `"step" | "before" | "thread_end" | "after"`
+- `deadlineAt` (`string | null`): ISO-8601 timer expiry for `after` rules; `null` otherwise.
+- `violate(message, { severity?, evidence? })`: records a violation. **Only the first `violate()` call in a `check` is kept** — aggregate multiple issues into one message (as shown above) or split them into separate `buildRule(...)` definitions.
+- `deny(message)`: blocks the step in `before` rules (`waitFor` rejects; `can` reports denied).
+
+### Sandbox constraints
+
+- Checks must be **synchronous and pure** — no network, filesystem, env vars, timers, or randomness.
+- `Date.now()` and `new Date()` (with no args) throw; parse step timestamps via `new Date(step.at)` or compare ISO `step.at` / `thread.startedAt` / `deadlineAt` strings.
+- Context values are flat primitives (`string | number | boolean`) and SDKs such as `@threadify/sdk` stringify all values (`false` arrives as `"false"`, which is truthy in JS). Coerce explicitly: `Number(...)`, `String(...)`, and `v === true || v === "true"` for booleans.
+- Only `@threadify/rules` may be imported inside a rulebook file. Execution time and memory are strictly bounded.
+
+## Backtest, diff, sync, and verify
 
 ```sh
+# 1. Install TypeScript declarations (.threadify/rules.d.ts) once per repo
 threadify rule setup
-threadify rule test threadify/rulebooks/payment_processing.rulebook.ts --since 7d
-threadify rule diff threadify/rulebooks/payment_processing.rulebook.ts
-threadify rule sync threadify/rulebooks/payment_processing.rulebook.ts
+
+# 2. Pull existing remote rulebooks into threadify/rulebooks/ (optional)
+threadify rule pull [name]
+
+# 3. Backtest against historical threads without affecting live traffic
+#    (defaults to threads for this rulebook's contract; pass --contract "*" for all threads)
+threadify rule test threadify/rulebooks/refund_review.rulebook.ts \
+  --since 7d --limit 100 --fail-on new-violations>0
+
+# Backtest an imported shared rulebook against a parent workflow's threads
+threadify rule test threadify/rulebooks/identity_checks.rulebook.ts \
+  --contract refund_review --limit 100
+
+# 4. Inspect git-style diff against the current remote version
+threadify rule diff threadify/rulebooks/refund_review.rulebook.ts
+
+# 5. Compile and upload as a Draft version (safe default)
+threadify rule sync threadify/rulebooks/refund_review.rulebook.ts
+
+# Or promote straight to Live (only when the user asks to publish;
+# publish imported shared rulebooks live before live threads depend on them)
+threadify rule sync threadify/rulebooks/refund_review.rulebook.ts --publish --yes
 ```
 
-`rule sync` compiles the TypeScript rulebook and uploads a new **draft** version.
-Pass `--publish` to promote directly to `live`. Verify stored versions with:
+Verify stored versions and status:
 
 ```sh
-threadify contracts list --search payment_processing
+threadify contracts list --search refund_review
 threadify contracts versions --id CONTRACT_ID
 ```
+
+Inspect persisted rulebook violations on a Thread via GraphQL (archival is
+asynchronous and typically settles within ~1–2s after a step or thread closes):
+
+```graphql
+query($id: ID!) {
+  thread(id: $id) {
+    id
+    status
+    validationResults {
+      stepName
+      overallStatus
+      hasCriticalViolation
+      validations { type message rule }
+    }
+    notifications {
+      stepName
+      notificationType
+      violationType
+      severity
+      message
+      details
+    }
+  }
+}
+```
+
+Rulebook versions follow `draft` → `testing` → `live` → `replaced` / `archived`.
+Running threads remain pinned to the version they started with.

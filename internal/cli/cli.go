@@ -32,6 +32,10 @@ const help = `Threadify management CLI
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
   threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0] [--json]
   threadify rule sync <file> [--publish] [--yes] [--force] [--json]
+  threadify ai status [--json]
+  threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
+  threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
+  threadify ai reset [--json]
   threadify ingestion-rules get
   threadify ingestion-rules set --file rules.json
   threadify ingestion-rules preview --file preview.yaml
@@ -95,9 +99,15 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		return runRuleCommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
+	if group == "ai" {
+		if len(rest) == 0 {
+			return runAICommand(ctx, "help", nil, in, out, stderr)
+		}
+		return runAICommand(ctx, rest[0], rest[1:], in, out, stderr)
+	}
 	if group != "graphql" && group != "login" && group != "logout" && group != "whoami" {
-		if len(rest) == 0 || rest[0] == "--help" {
-			_, err := io.WriteString(out, help)
+		if len(rest) == 0 || rest[0] == "--help" || rest[0] == "-h" || rest[0] == "help" {
+			_, err := io.WriteString(out, groupHelp(group))
 			return err
 		}
 		action = rest[0]
@@ -151,16 +161,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	projectSkill := f.Bool("project", false, "install into the current project instead of the user profile")
 	userSkill := f.Bool("user", false, "install into the user profile (the default)")
 	force := f.Bool("force", false, "replace an existing different skill")
-	f.Usage = func() { fmt.Fprint(stderr, help) }
-	if err := f.Parse(rest); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
-	}
-	if f.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
-	}
 	allowed := map[string]string{
 		"login ": "no-browser no-input", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
@@ -173,6 +173,22 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	command := group + " " + action
 	flags, known := allowed[command]
+	f.Usage = func() {
+		if known {
+			writeCommandUsage(stderr, group, action, f, flags)
+		} else {
+			fmt.Fprint(stderr, help)
+		}
+	}
+	if err := f.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if f.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
+	}
 	if !known {
 		return fmt.Errorf("unknown command %q; run threadify-cli help", command)
 	}
@@ -559,4 +575,67 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 	}
 	return nil
+}
+
+func groupHelp(group string) string {
+	prefix := "  threadify " + group + " "
+	var lines []string
+	for _, line := range strings.Split(help, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return help
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Threadify %s commands\n\n", group)
+	for _, line := range lines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	if group == "skills" {
+		b.WriteString("\nSkill installation is local and does not require an Engine URL or credential.\n")
+	} else if group != "config" {
+		b.WriteString("\nEngine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.\n")
+	}
+	return b.String()
+}
+
+func writeCommandUsage(w io.Writer, group, action string, f *flag.FlagSet, allowedFlags string) {
+	prefix := "  threadify " + group
+	if action != "" {
+		prefix += " " + action
+	}
+	var matched []string
+	for _, line := range strings.Split(help, "\n") {
+		if strings.HasPrefix(line, prefix+" ") || line == prefix {
+			matched = append(matched, line)
+		}
+	}
+	title := strings.TrimSpace(group + " " + action)
+	fmt.Fprintf(w, "Usage: threadify %s\n", title)
+	if len(matched) > 0 {
+		fmt.Fprintln(w)
+		for _, line := range matched {
+			fmt.Fprintln(w, line)
+		}
+	}
+	flagNames := strings.Fields(allowedFlags)
+	if group != "skills" && group != "config" {
+		flagNames = append(flagNames, "api-url", "engine-url", "key", "timeout")
+	}
+	if len(flagNames) > 0 {
+		fmt.Fprintln(w, "\nFlags:")
+		seen := make(map[string]bool, len(flagNames))
+		for _, name := range flagNames {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if fl := f.Lookup(name); fl != nil {
+				fmt.Fprintf(w, "  --%-16s %s\n", fl.Name, fl.Usage)
+			}
+		}
+	}
 }

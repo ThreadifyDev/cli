@@ -208,6 +208,13 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.Contains(t, out, "Published refunds v3 (live)")
 	require.Equal(t, true, lastSyncBody["publish"])
 
+	// 6b. rule sync --json omits verbose raw source/content blobs.
+	out, err = invoke(t, "", "rule", "sync", refundsPath, "--publish", "--yes", "--json")
+	require.NoError(t, err)
+	require.NotContains(t, out, `"source"`)
+	require.NotContains(t, out, `"content"`)
+	require.Contains(t, out, `"contractName": "refunds"`)
+
 	// 7. rule sync 409 conflict displays diff and fails cleanly.
 	syncConflict = true
 	out, err = invoke(t, "", "rule", "sync", refundsPath)

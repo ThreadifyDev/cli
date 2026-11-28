@@ -36,9 +36,9 @@ type rulebookContractDTO struct {
 type rulebookVersionDTO struct {
 	ID           string               `json:"id"`
 	Version      int                  `json:"version"`
-	Source       string               `json:"source"`
+	Source       string               `json:"source,omitempty"`
 	SourceFormat string               `json:"sourceFormat"`
-	Content      string               `json:"content"`
+	Content      string               `json:"content,omitempty"`
 	ContentHash  string               `json:"contentHash"`
 	ContractName string               `json:"contractName"`
 	CreatedBy    string               `json:"createdBy"`
@@ -775,7 +775,12 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 	}
 
 	if jsonOut {
-		return encodeJSON(out, resp)
+		// Omit raw TypeScript source and compiled JS bundle from CLI JSON output
+		// so sync responses remain concise for scripts and coding agents.
+		summary := resp
+		summary.Version.Source = ""
+		summary.Version.Content = ""
+		return encodeJSON(out, summary)
 	}
 	switch {
 	case resp.Unchanged:

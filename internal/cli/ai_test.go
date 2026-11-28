@@ -1,0 +1,115 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	if err := os.WriteFile(caPath, []byte("CA-PEM"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, []byte("CLIENT-CERT-PEM"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("CLIENT-KEY-PEM"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastBody = nil
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/engine/settings/ai/test" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"status_code": 200,
+				"latency_ms": 18,
+				"mtls":       true,
+				"message":    "Connected to AI gateway over mTLS.",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"enabled":     true,
+			"source":      "ui",
+			"agent_mode":  "local",
+			"auth":        "custom",
+			"base_url":    "https://gw.internal.test/v1",
+			"model":       "org/model",
+			"has_api_key": true,
+			"tls": map[string]any{
+				"has_ca_cert":     true,
+				"mtls_configured": true,
+			},
+		})
+	}))
+	defer server.Close()
+
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{
+		"ai", "set",
+		"--api-url", server.URL,
+		"--key", "engine-admin-key",
+		"--base-url", "https://gw.internal.test/v1",
+		"--model", "org/model",
+		"--api-key-stdin",
+		"--ca-file", caPath,
+		"--cert-file", certPath,
+		"--key-file", keyPath,
+	}, strings.NewReader("gateway-secret\n"), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ai set failed: %v (%s)", err, errOut.String())
+	}
+	if lastMethod != http.MethodPut || lastPath != "/v1/engine/settings/ai" {
+		t.Fatalf("unexpected request %s %s", lastMethod, lastPath)
+	}
+	if lastBody["auth"] != "custom" || lastBody["api_key"] != "gateway-secret" || lastBody["ca_cert_pem"] != "CA-PEM" || lastBody["client_cert_pem"] != "CLIENT-CERT-PEM" || lastBody["client_key_pem"] != "CLIENT-KEY-PEM" {
+		t.Fatalf("unexpected payload: %+v", lastBody)
+	}
+	if !strings.Contains(out.String(), "mTLS:        true") {
+		t.Fatalf("unexpected output: %s", out.String())
+	}
+
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"ai", "test", "--api-url", server.URL, "--key", "engine-admin-key",
+	}, strings.NewReader(""), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ai test failed: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/v1/engine/settings/ai/test" {
+		t.Fatalf("unexpected test request %s %s", lastMethod, lastPath)
+	}
+	if !strings.Contains(out.String(), "[OK]") || !strings.Contains(out.String(), "mTLS") {
+		t.Fatalf("unexpected test output: %s", out.String())
+	}
+
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"ai", "reset", "--api-url", server.URL, "--key", "engine-admin-key",
+	}, strings.NewReader(""), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ai reset failed: %v", err)
+	}
+	if lastMethod != http.MethodDelete || lastPath != "/v1/engine/settings/ai" {
+		t.Fatalf("unexpected reset request %s %s", lastMethod, lastPath)
+	}
+}
