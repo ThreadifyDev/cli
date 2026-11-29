@@ -87,12 +87,15 @@ func runAICommand(ctx context.Context, action string, args []string, in io.Reade
 	}
 
 	switch action {
-	case "status", "reset":
-		method := "GET"
-		if action == "reset" {
-			method = "DELETE"
+	case "status":
+		raw, err := c.readDocument(ctx, `query { aiSettings }`, "aiSettings", nil)
+		if err != nil {
+			return err
 		}
-		raw, err := c.request(ctx, method, "/v1/engine/settings/ai", "application/json", nil)
+		return printAISettings(out, raw, *jsonOut)
+
+	case "reset":
+		raw, err := c.request(ctx, "DELETE", "/v1/engine/settings/ai", "application/json", nil)
 		if err != nil {
 			return err
 		}

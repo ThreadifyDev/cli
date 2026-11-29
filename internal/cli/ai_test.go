@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,15 +40,15 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/engine/settings/ai/test" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":         true,
+				"ok":          true,
 				"status_code": 200,
-				"latency_ms": 18,
-				"mtls":       true,
-				"message":    "Connected to AI gateway over mTLS.",
+				"latency_ms":  18,
+				"mtls":        true,
+				"message":     "Connected to AI gateway over mTLS.",
 			})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		settings := map[string]any{
 			"enabled":     true,
 			"source":      "ui",
 			"agent_mode":  "local",
@@ -59,7 +60,12 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 				"has_ca_cert":     true,
 				"mtls_configured": true,
 			},
-		})
+		}
+		if r.URL.Path == "/graphql" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"aiSettings": settings}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(settings)
 	}))
 	defer server.Close()
 
@@ -111,5 +117,20 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 	}
 	if lastMethod != http.MethodDelete || lastPath != "/v1/engine/settings/ai" {
 		t.Fatalf("unexpected reset request %s %s", lastMethod, lastPath)
+	}
+
+	// Reads are GraphQL, the same query the dashboard's AI tab uses.
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"ai", "status", "--api-url", server.URL, "--key", "engine-admin-key", "--json",
+	}, strings.NewReader(""), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ai status failed: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/graphql" || !strings.Contains(fmt.Sprint(lastBody["query"]), "aiSettings") {
+		t.Fatalf("unexpected status request %s %s %v", lastMethod, lastPath, lastBody)
+	}
+	if !strings.Contains(out.String(), `"org/model"`) || strings.Contains(out.String(), "aiSettings") {
+		t.Fatalf("unexpected status output: %s", out.String())
 	}
 }

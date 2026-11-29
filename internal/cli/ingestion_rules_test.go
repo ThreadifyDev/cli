@@ -17,12 +17,20 @@ func TestIngestionRulesCommands(t *testing.T) {
 		method, path = r.Method, r.URL.Path
 		payload, _ = io.ReadAll(r.Body)
 		require.Equal(t, "test-private-key", r.Header.Get("X-API-Key"))
+		if r.URL.Path == "/proxy/graphql" {
+			fmt.Fprint(w, `{"data":{"ingestionRules":{"filters":[],"revision":"revision-1"}}}`)
+			return
+		}
 		fmt.Fprint(w, `{"filters":[],"revision":"revision-1"}`)
 	})
-	_, err := invoke(t, "", "ingestion-rules", "get")
+	// Reads are GraphQL, the same query the dashboard uses.
+	out, err := invoke(t, "", "ingestion-rules", "get")
 	require.NoError(t, err)
-	require.Equal(t, "GET", method)
-	require.Equal(t, "/proxy/v1/engine/ingestion-rules", path)
+	require.Equal(t, "POST", method)
+	require.Equal(t, "/proxy/graphql", path)
+	require.Contains(t, string(payload), "ingestionRules")
+	require.Contains(t, out, `"revision-1"`)
+	require.NotContains(t, out, "ingestionRules")
 	_, err = invoke(t, "filters: [healthcheck, 'internal.*']\nrevision: revision-1\n", "ingestion-rules", "set", "--file", "-")
 	require.NoError(t, err)
 	require.Equal(t, "PUT", method)

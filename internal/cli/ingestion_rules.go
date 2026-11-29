@@ -11,7 +11,7 @@ import (
 func (c client) ingestionRules(ctx context.Context, action string, readFile func() ([]byte, error)) (json.RawMessage, error) {
 	path := "/v1/engine/ingestion-rules"
 	if action == "get" {
-		return c.request(ctx, "GET", path, "application/json", nil)
+		return c.readDocument(ctx, `query { ingestionRules }`, "ingestionRules", nil)
 	}
 	raw, err := readFile()
 	if err != nil {
