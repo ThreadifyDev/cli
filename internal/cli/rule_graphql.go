@@ -195,7 +195,7 @@ func (c client) contractsRead(ctx context.Context, action, id, search string, li
 		return c.graphql(ctx, `query($id: ID, $version: Int) {
   rulebook(id: $id, version: $version) {
     rulebook { id name description latestVersion liveVersion isOwner createdAt updatedAt }
-    version { `+rulebookVersionFields+` rules { name description severity on before atThreadEnd } createdAt publishedAt publishedBy }
+    version { `+rulebookVersionFields+` rules { name description severity on before } createdAt publishedAt publishedBy }
     reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } }
   }
 }`, vars)

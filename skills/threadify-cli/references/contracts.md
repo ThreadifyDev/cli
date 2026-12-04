@@ -3,7 +3,8 @@
 Create rulebooks from the delivery promise outward: define which actions must be
 gated (`before`), which facts and ordering invariants must hold when steps land
 (`on`), which deadlines must be met while a thread is active (`after`), and what
-must be true when a thread completes (`atThreadEnd`).
+must be true when a thread is completed or cancelled (`on: "$thread.completed"`,
+`"$thread.cancelled"` or `"$thread.*"`).
 
 Rulebooks live in the repository as TypeScript files under
 `threadify/rulebooks/<name>.rulebook.ts`, compiled by `threadify rule sync` and
@@ -17,7 +18,8 @@ Determine or infer:
 - observable business milestones (not internal helper functions);
 - pre-action gates (`before` + `deny`) vs. post-step checks (`on` + `violate`)
   vs. deadline/SLA timers (`after` + `violate`) vs. completion checks
-  (`atThreadEnd: true` + `violate`);
+  (`on: "$thread.completed"` + `violate`) vs. clean-up checks on cancellation
+  (`on: "$thread.cancelled"` + `violate`, e.g. payment taken but no refund);
 - shared rulebooks to reuse via `imports` (unpinned names follow the latest
   published `live` version, so publish shared rulebooks before live threads
   depend on them; pin with `"name@3"` or `{ name, version }`);
@@ -127,7 +129,7 @@ export default rulebook(
 
     buildRule("Thread closes with receipt", {
       description: "Every completed refund thread should send a customer receipt.",
-      atThreadEnd: true,
+      on: "$thread.completed",
       severity: "minor",
       check({ thread, violate }) {
         if (!thread.succeeded("send_receipt")) {
@@ -152,10 +154,10 @@ export default rulebook(
   - `stepsNamed(name)`: all steps with `name`, oldest first
   - `has(name)`: true if `name` has been recorded
   - `succeeded(name)`: true if the latest step with `name` succeeded
-- `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for `atThreadEnd` and thread-start `after`:
+- `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for thread events (`$thread.completed`, `$thread.cancelled`, `$thread.*`) and thread-start `after`:
   - `name`, `status`, `context`, `actor`, `service`, `at` (ISO-8601 string), `retries`
   - **`actor` vs. `service` vs. `context`:** `step.actor` is the authenticated API-key / principal ID (NOT the SDK service name or end-user ID). Use `step.service` for the SDK `serviceName`, and put human/business actor IDs in `step.context` (e.g., `booked_by`, `approver_id`) when enforcing separation of duties across services that share an API key.
-- `trigger`: `"step" | "before" | "thread_end" | "after"`
+- `trigger`: `"step" | "before" | "thread_end" | "after"` (`"thread_end"` for thread events; read `thread.status` to see how it ended)
 - `deadlineAt` (`string | null`): ISO-8601 timer expiry for `after` rules; `null` otherwise.
 - `violate(message, { severity?, evidence? })`: records a violation. **Only the first `violate()` call in a `check` is kept** — aggregate multiple issues into one message (as shown above) or split them into separate `buildRule(...)` definitions.
 - `deny(message)`: blocks the step in `before` rules (`waitFor` rejects; `can` reports denied).
