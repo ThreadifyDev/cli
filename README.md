@@ -4,11 +4,100 @@ A standalone client for managing a running Threadify Engine. This repository has
 its own Go module, tests, CI and release archives. It does not link or start the
 Engine, PostgreSQL or NATS.
 
-Build with `make build`, or download a release archive for Apple Silicon macOS,
-x86-64 Linux or x86-64 Windows. Verify it against `checksums.txt`, extract it and
-put `threadify` (`threadify.exe` on Windows) on your PATH. Archives include
-this guide, example contract/profile-type YAML, and a portable coding-agent skill.
-`make build` also creates a `threadify-cli` symlink for backward compatibility.
+- [Install](#install)
+- [Connect and sign in](#connect-and-sign-in)
+- [Code rulebooks](#code-rulebooks)
+- [Coding-agent skill](#coding-agent-skill)
+- [Automation and configuration](#automation-and-configuration)
+- [Commands](#commands)
+- [Build and test](#build-and-test)
+- [CI and releases](#ci-and-releases)
+
+## Install
+
+### Installer script
+
+`install.sh` downloads the latest (or a pinned) release, verifies it against the
+published `checksums.txt`, and installs the `threadify` binary atomically:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ThreadifyDev/cli/main/install.sh | sh
+```
+
+Or download the script first to review it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ThreadifyDev/cli/main/install.sh -o install.sh
+sh install.sh
+```
+
+| Flag | Description |
+| --- | --- |
+| `--version VERSION` | Install a specific stable release (e.g. `v0.1.0`); default: latest |
+| `--bin-dir DIR` | Binary directory; default: `$HOME/.local/bin` |
+| `--help` | Show usage |
+
+The installer supports Apple Silicon macOS, x86-64 Linux and x86-64 Windows
+(Git Bash). It does not edit shell profiles or start services. If `$HOME/.local/bin`
+is not already on your `PATH`, add it so you can run `threadify` from any directory.
+
+### Build from source
+
+```sh
+make build
+```
+
+This compiles the CLI and also creates a `threadify-cli` symlink for backward
+compatibility.
+
+### Manual release download
+
+Download a release archive for Apple Silicon macOS, x86-64 Linux or x86-64
+Windows, verify it against `checksums.txt`, extract it and put `threadify`
+(`threadify.exe` on Windows) on your PATH. Archives include this guide, example
+contract/profile-type YAML, and a portable coding-agent skill.
+
+## Connect and sign in
+
+Point the CLI at your Engine and sign in:
+
+```sh
+threadify config set api-url https://threadify.example.com
+threadify login
+threadify whoami
+```
+
+Or select the Engine during login:
+
+```sh
+threadify login --api-url https://threadify.example.com
+# On a remote terminal, print the approval URL without opening a browser:
+threadify login --api-url https://threadify.example.com --no-browser
+```
+
+With no configured URL, `login` prompts for it. Use `--no-input` or `CI=true`
+to require an explicit/configured URL. The browser opens the Engine's configured
+Threadify dashboard. Sign in with your Threadify account or an existing API key,
+then click **Approve CLI login**. Approval is explicit even if already signed in.
+The CLI generates its credential locally; neither the browser nor the Engine
+receives that credential in plaintext. Enrollment expires after five minutes;
+the resulting credential expires after 30 days. User status and source-key
+revocation are checked on requests, and user role/status changes revoke existing
+CLI logins. Service-account approval retains the service identity and permissions.
+
+The Engine needs `server.browser_origin` (or `THREADIFY_BROWSER_ORIGIN`) set to
+the exact address people open the dashboard at.
+
+```sh
+threadify logout                # Revoke the saved managed CLI login
+threadify config get api-url
+threadify config show           # Key redacted
+```
+
+Logout targets the saved login at its saved Engine, regardless of ambient
+URL/key overrides. It retains local state on a failed revocation so you can
+retry. Manually configured API keys are not revoked by logout. Ambient
+`THREADIFY_API_KEY` credentials remain available after logout.
 
 ## Code rulebooks
 
@@ -86,48 +175,6 @@ for OpenAI's coding agent. Release archives also contain the reviewable source
 at `skills/threadify-cli`. The skill contains no credentials and does not
 configure an Engine by itself.
 
-## Connect and sign in
-
-Point the CLI at your Engine and sign in:
-
-```sh
-threadify config set api-url https://threadify.example.com
-threadify login
-threadify whoami
-```
-
-Or select the Engine during login:
-
-```sh
-threadify login --api-url https://threadify.example.com
-# On a remote terminal, print the approval URL without opening a browser:
-threadify login --api-url https://threadify.example.com --no-browser
-```
-
-With no configured URL, `login` prompts for it. Use `--no-input` or `CI=true`
-to require an explicit/configured URL. The browser opens the Engine's configured
-Threadify dashboard. Sign in with your Threadify account or an existing API key,
-then click **Approve CLI login**. Approval is explicit even if already signed in.
-The CLI generates its credential locally; neither the browser nor the Engine
-receives that credential in plaintext. Enrollment expires after five minutes;
-the resulting credential expires after 30 days. User status and source-key
-revocation are checked on requests, and user role/status changes revoke existing
-CLI logins. Service-account approval retains the service identity and permissions.
-
-The Engine needs `server.browser_origin` (or `THREADIFY_BROWSER_ORIGIN`) set to
-the exact address people open the dashboard at.
-
-```sh
-threadify logout                # Revoke the saved managed CLI login
-threadify config get api-url
-threadify config show           # Key redacted
-```
-
-Logout targets the saved login at its saved Engine, regardless of ambient
-URL/key overrides. It retains local state on a failed revocation so you can
-retry. Manually configured API keys are not revoked by logout. Ambient
-`THREADIFY_API_KEY` credentials remain available after logout.
-
 ## Automation and configuration
 
 For scripts and service accounts, configure the URL and supply an API key:
@@ -163,7 +210,9 @@ failure, and accept `--timeout 30s`. Writes are not automatically retried.
 An acknowledgement timeout can mean the operation succeeded; query its state
 before retrying. Use `--file -` to read a document from stdin.
 
-## Contracts
+## Commands
+
+### Contracts
 
 ```sh
 threadify contracts list --search checkout --limit 25 --offset 0
@@ -177,7 +226,7 @@ Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks.
 Deletion requires `--yes`. Rulebook validation and permissions are enforced by
 the Engine.
 
-## Entity profile types and profiles
+### Entity profile types and profiles
 
 Profiles bring together the workflows associated with a customer, order or other
 entity. Choose the reference key your services use to identify it.
@@ -212,7 +261,7 @@ Configure metrics and edit profile types under **Entity Profiles** in the dashbo
 Creating types requires `entity_profile_type.create`; creating or naming profiles
 requires `entity_profile_type.update`. Your installation's profile limits apply.
 
-## Threads and references
+### Threads and references
 
 `threads resolve --thread-key KEY` atomically creates or resumes an application key.
 Creation options preserve their stored values on resume. Use only the same key on
@@ -245,6 +294,30 @@ threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help
 ```
 
+### Trace ingestion rules
+
+Engine administrators can exclude span names from OTLP/HTTP ingestion:
+
+```sh
+threadify ingestion-rules get > rules.json
+# Edit filters, preserving revision. [] disables filtering.
+threadify ingestion-rules set --file rules.json
+threadify ingestion-rules preview --file preview.yaml
+```
+
+`preview.yaml`:
+
+```yaml
+filters: [healthcheck, "internal.*"]
+span_names: [healthcheck, internal.cache, refund]
+```
+
+Matching is case-sensitive: exact names or a trailing `*` prefix. Rules affect
+future `/v1/traces` batches only; SDK WebSocket events are unaffected. Preview
+does not save or count spans. Concurrent edits return 409; reload before retrying.
+Rules and diagnostic counters persist in PostgreSQL. Filtered
+traffic still counts toward input bandwidth. Field redaction is not supported.
+
 ## Build and test
 
 ```sh
@@ -259,7 +332,7 @@ The bundle script rejects Engine runtime dependencies in the client build graph.
 
 The remote is `https://github.com/ThreadifyDev/cli.git`.
 
-## Independent CI and releases
+## CI and releases
 
 `.github/workflows/cli.yml` runs on pull requests, main pushes and `vX.Y.Z` tags.
 Its native jobs use [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
@@ -297,27 +370,3 @@ THREADIFY_E2E_BINARY=/absolute/path/to/threadify-engine \
 THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify \
   go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1
 ```
-
-## Trace ingestion rules
-
-Engine administrators can exclude span names from OTLP/HTTP ingestion:
-
-```sh
-threadify ingestion-rules get > rules.json
-# Edit filters, preserving revision. [] disables filtering.
-threadify ingestion-rules set --file rules.json
-threadify ingestion-rules preview --file preview.yaml
-```
-
-`preview.yaml`:
-
-```yaml
-filters: [healthcheck, "internal.*"]
-span_names: [healthcheck, internal.cache, refund]
-```
-
-Matching is case-sensitive: exact names or a trailing `*` prefix. Rules affect
-future `/v1/traces` batches only; SDK WebSocket events are unaffected. Preview
-does not save or count spans. Concurrent edits return 409; reload before retrying.
-Rules and diagnostic counters persist in PostgreSQL. Filtered
-traffic still counts toward input bandwidth. Field redaction is not supported.
