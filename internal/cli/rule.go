@@ -132,8 +132,11 @@ const ruleHelp = `Threadify code rulebook commands
   threadify rule test <file> [--contract NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
                       [--limit 100] [--against N] [--fail-on new-violations>0] [--json]
-  threadify rule sync <file> [--publish] [--yes] [--force] [--json]
+  threadify rule sync [file | folder] [--publish] [--y] [--force] [--json]
 
+rule sync with a folder (default threadify/rulebooks) finds every .rulebook.ts,
+shows which rulebooks changed and the versions that would be created, then asks
+once. --y (or --yes) skips the question.
 rule init creates an empty local scaffold without login and never overwrites a file.
 Rule commands automatically install missing editor types when connected.
 Use rule setup to refresh them explicitly. Add at least one rule or import before syncing.
@@ -162,6 +165,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	against := f.Int("against", 0, "compare against specific version")
 	publish := f.Bool("publish", false, "publish synced rulebook straight to live")
 	yes := f.Bool("yes", false, "confirm prompts without asking")
+	yesShort := f.Bool("y", false, "same as --yes")
 	force := f.Bool("force", false, "override local or remote conflicts")
 	contract := f.String("contract", "", "filter threads by rulebook/contract name")
 	var refs stringSliceFlag
@@ -258,11 +262,20 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 			JSONOut:  *jsonOut,
 		}, out)
 	case "sync":
-		if len(pos) != 1 {
-			return fmt.Errorf("rule sync requires a .rulebook.ts file path")
+		if len(pos) > 1 {
+			return fmt.Errorf("rule sync takes one .rulebook.ts file or a folder of rulebooks")
 		}
-		autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		return c.ruleSync(ctx, pos[0], *publish, *yes, *force, *jsonOut, in, out)
+		target := defaultRulebooksDir
+		if len(pos) == 1 {
+			target = pos[0]
+		}
+		confirmed := *yes || *yesShort
+		if isDir(target) {
+			autoRuleSetup(ctx, &c, target, stderr)
+			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, in, out)
+		}
+		autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
+		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, in, out)
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
 	}
@@ -307,7 +320,7 @@ func resolveRuleClient(endpoint, explicitKey string, timeout time.Duration) (cli
 // write `threadify rule sync refunds.rulebook.ts --publish` naturally.
 func reorderRuleFlags(args []string) []string {
 	boolFlags := map[string]bool{
-		"--json": true, "--publish": true, "--yes": true, "--force": true,
+		"--json": true, "--publish": true, "--yes": true, "--y": true, "-y": true, "--force": true,
 		"--help": true, "-h": true,
 	}
 	var flagsPart, posPart []string

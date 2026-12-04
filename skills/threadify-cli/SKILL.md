@@ -43,6 +43,8 @@ when the user explicitly asks for a draft.
    - `threadify rule sync <file>` compiles TypeScript locally (embedded
      `esbuild`, no Node.js required) and uploads a **draft** version by default;
      only pass `--publish` when the user asks to promote it live immediately.
+     `threadify rule sync <folder>` (default `threadify/rulebooks`) previews which
+     rulebooks changed and their new versions, then asks once; `--y` confirms.
 5. After a successful write, verify the stored result (`contracts list` /
    `contracts versions` or profile read). Report the business result and stable
    identifier, not a transcript of commands.

@@ -197,6 +197,10 @@ threadify rule sync threadify/rulebooks/refund_review.rulebook.ts
 # Or promote straight to Live (only when the user asks to publish;
 # publish imported shared rulebooks live before live threads depend on them)
 threadify rule sync threadify/rulebooks/refund_review.rulebook.ts --publish --yes
+
+# Or sync every changed rulebook in the folder at once (imports first).
+# Show the user the preview and let them confirm; use --y only when asked.
+threadify rule sync threadify/rulebooks
 ```
 
 Verify stored versions and status:

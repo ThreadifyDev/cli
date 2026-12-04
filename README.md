@@ -113,6 +113,7 @@ threadify rule diff refunds@1 refunds@2               # Compare two remote versi
 threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --fail-on new-violations>0
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
+threadify rule sync [threadify/rulebooks] [--y]                      # Syncs every changed rulebook in a folder after one preview
 ```
 
 To start from scratch, run `threadify rule init refunds` in your repository.
@@ -125,6 +126,13 @@ scaffold must contain at least one rule or import before the Engine accepts it.
 Then [sign in](#connect-and-sign-in) and upload with
 `threadify rule sync threadify/rulebooks/refunds.rulebook.ts`.
 Sync creates a draft for review before publishing.
+
+`threadify rule sync` with a folder, or with no argument for `threadify/rulebooks`,
+finds every `.rulebook.ts`, shows which rulebooks changed and the version each
+would become, and asks once before syncing. Unchanged rulebooks are skipped,
+imported rulebooks are synced first, and `--y` (or `--yes`) confirms without asking.
+A rulebook changed on the Engine since your last sync stops the whole run until
+you pull and merge, or pass `--force`. `--json` needs `--y`.
 
 `init`, `pull`, `diff`, `test`, and `sync` automatically download missing editor
 types into `.threadify/rules.d.ts` and create a missing `.threadify/tsconfig.json`.
