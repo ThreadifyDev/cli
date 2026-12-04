@@ -27,6 +27,7 @@ const help = `Threadify management CLI
   threadify config get api-url
   threadify config show                     Show config with the key redacted
   threadify skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
+  threadify rule init <name> [--dir threadify/rulebooks] [--json]
   threadify rule setup [--dir .]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
@@ -63,7 +64,7 @@ const help = `Threadify management CLI
   threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
-Skill installation is local and does not require an Engine URL or credential.
+Skill installation and rule init are local and do not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml

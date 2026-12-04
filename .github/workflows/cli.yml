@@ -74,7 +74,7 @@ jobs:
           - runner: ubuntu-latest
             platform: linux_amd64
             extension: tar.gz
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin_arm64
             extension: tar.gz
           - runner: windows-latest
@@ -101,6 +101,9 @@ jobs:
         run: python .github/scripts/smoke_cli.py --archive "dist-cli/threadify-cli_${CLI_VERSION}_${CLI_PLATFORM}.${CLI_EXTENSION}" --version "$CLI_VERSION" --commit "$CLI_COMMIT"
 
   test:
+    # Engine integration needs the Engine's private Go module deploy key.
+    # Enable this gate when the CLI repository has that secret configured.
+    if: vars.THREADIFY_ENGINE_INTEGRATION == 'true'
     needs: bundle
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -120,11 +123,14 @@ jobs:
       - name: Check out compatible Engine for integration tests
         uses: actions/checkout@v7
         with:
-          repository: ${{ vars.THREADIFY_ENGINE_REPOSITORY || 'creativeJoe007/ThreadifyEngine' }}
+          repository: ${{ vars.THREADIFY_ENGINE_REPOSITORY || 'ThreadifyDev/engine' }}
           ref: ${{ vars.THREADIFY_ENGINE_REF || 'main' }}
           token: ${{ secrets.THREADIFY_ENGINE_READ_TOKEN || github.token }}
           path: engine
           persist-credentials: false
+      - uses: ./engine/.github/actions/setup-private-core
+        with:
+          deploy-key: ${{ secrets.FUSED_OPEN_CORE_DEPLOY_KEY }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -160,7 +166,10 @@ jobs:
         run: go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1 -timeout=5m
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.bundle.result == 'success' && needs.native-smoke.result == 'success' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped')
     needs: [bundle, native-smoke, test]
     runs-on: ubuntu-latest
     timeout-minutes: 10

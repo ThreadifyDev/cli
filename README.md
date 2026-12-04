@@ -16,7 +16,8 @@ Manage TypeScript rulebooks directly from your repo without Node.js (TypeScript
 compilation is embedded in the CLI via `esbuild`):
 
 ```sh
-threadify rule setup                                  # Download @threadify/rules types (.threadify/rules.d.ts)
+threadify rule init refunds                           # Create an empty local threadify/rulebooks/refunds.rulebook.ts
+threadify rule setup                                  # Refresh editor types (optional)
 threadify rule pull [name] [--version N]              # Pull rulebook(s) into threadify/rulebooks/ and update lockfile
 threadify rule diff threadify/rulebooks/refunds.rulebook.ts [--against N]
 threadify rule diff refunds@1 refunds@2               # Compare two remote versions
@@ -24,6 +25,30 @@ threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tie
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
 ```
+
+To start from scratch, run `threadify rule init refunds` in your repository.
+It works without an Engine URL or login and never overwrites an existing file.
+Use `--dir PATH` to choose another output directory, or `--json` for structured output.
+Open the generated file and copy its example check into the rules array, then
+uncomment and adapt it, or write your own check. An empty
+scaffold must contain at least one rule or import before the Engine accepts it.
+
+Then [sign in](#connect-and-sign-in) and upload with
+`threadify rule sync threadify/rulebooks/refunds.rulebook.ts`.
+Sync creates a draft for review before publishing.
+
+`init`, `pull`, `diff`, `test`, and `sync` automatically download missing editor
+types into `.threadify/rules.d.ts` and create a missing `.threadify/tsconfig.json`.
+Existing files are reused. Offline `init` still creates the scaffold; a later
+connected rule command retries the download. Editor setup failures never block
+the main command, and setup notices go to stderr so JSON output stays valid.
+Use `threadify rule setup` only to refresh the types explicitly; it preserves
+your existing editor config.
+
+In the dashboard, **Rulebooks → Write code** opens the TypeScript draft editor
+with an empty starter, an example, and file import. Copy the code into your repo
+and sync it with the CLI. Browser drafts are not saved to the Engine and are lost
+on reload.
 
 ## Coding-agent skill
 

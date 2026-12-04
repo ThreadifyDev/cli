@@ -53,8 +53,9 @@ must be mandatory.
 
 ## `@threadify/rules` API reference
 
-`@threadify/rules` ships inside the Engine (not npm). Run `threadify rule setup`
-to download `.threadify/rules.d.ts` for editor autocomplete.
+`@threadify/rules` ships inside the Engine (not npm). Rule commands automatically
+download missing `.threadify/rules.d.ts` editor types when connected. Use
+`threadify rule setup` only for an explicit refresh.
 
 ```ts
 import { rulebook, buildRule } from "@threadify/rules";
@@ -169,8 +170,9 @@ export default rulebook(
 ## Backtest, diff, sync, and verify
 
 ```sh
-# 1. Install TypeScript declarations (.threadify/rules.d.ts) once per repo
-threadify rule setup
+# 1. Create a local scaffold if starting a new rulebook, then add your rules
+#    Missing editor types download automatically when connected
+threadify rule init refund_review
 
 # 2. Pull existing remote rulebooks into threadify/rulebooks/ (optional)
 threadify rule pull [name]

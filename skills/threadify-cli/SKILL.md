@@ -33,8 +33,9 @@ when the user explicitly asks for a draft.
    identity, prerequisites, or enforcement.
 3. Produce a reviewable artifact before persistence:
    - For rulebooks, write a `.rulebook.ts` file under `threadify/rulebooks/`
-     importing `rulebook` and `buildRule` from `@threadify/rules` (run
-     `threadify rule setup` once to fetch `.threadify/rules.d.ts` types).
+     importing `rulebook` and `buildRule` from `@threadify/rules`. Use
+     `threadify rule init <name>` for an empty scaffold; connected rule commands
+     automatically fetch missing `.threadify/rules.d.ts` editor types.
    - For entity profile types, write a YAML file (or pass with `--file -`).
 4. Validate before publishing:
    - Run `threadify rule test <file>` to backtest against historical threads

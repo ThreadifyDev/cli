@@ -125,6 +125,7 @@ type backtestRespDTO struct {
 
 const ruleHelp = `Threadify code rulebook commands
 
+  threadify rule init <name> [--dir threadify/rulebooks] [--json]
   threadify rule setup [--dir .] [--json]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
@@ -132,6 +133,10 @@ const ruleHelp = `Threadify code rulebook commands
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
                       [--limit 100] [--against N] [--fail-on new-violations>0] [--json]
   threadify rule sync <file> [--publish] [--yes] [--force] [--json]
+
+rule init creates an empty local scaffold without login and never overwrites a file.
+Rule commands automatically install missing editor types when connected.
+Use rule setup to refresh them explicitly. Add at least one rule or import before syncing.
 `
 
 // runRuleCommand executes `threadify rule <action> ...`.
@@ -181,6 +186,26 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	}
 	pos := f.Args()
 
+	if action == "init" {
+		if len(pos) != 1 {
+			return fmt.Errorf("rule init requires a name, for example: threadify rule init checkout")
+		}
+		targetDir := *dir
+		if targetDir == "" {
+			targetDir = defaultRulebooksDir
+		}
+		if err := ruleInit(pos[0], targetDir, *jsonOut, out); err != nil {
+			return err
+		}
+		// Scaffolding remains usable before login or with an unavailable Engine.
+		var connected *client
+		if c, err := resolveRuleClient(*endpoint, *explicitKey, *timeout); err == nil {
+			connected = &c
+		}
+		autoRuleSetup(ctx, connected, targetDir, stderr)
+		return nil
+	}
+
 	c, err := resolveRuleClient(*endpoint, *explicitKey, *timeout)
 	if err != nil {
 		return err
@@ -205,13 +230,20 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		if len(pos) > 1 {
 			return fmt.Errorf("rule pull accepts at most one rulebook name")
 		}
+		autoRuleSetup(ctx, &c, targetDir, stderr)
 		return c.rulePull(ctx, name, *version, targetDir, *force, *jsonOut, out)
 	case "diff":
+		if len(pos) == 1 {
+			autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
+		} else if len(pos) == 2 {
+			autoRuleSetup(ctx, &c, ".", stderr)
+		}
 		return c.ruleDiff(ctx, pos, *against, *jsonOut, out)
 	case "test":
 		if len(pos) != 1 {
 			return fmt.Errorf("rule test requires a .rulebook.ts file path")
 		}
+		autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
 		return c.ruleTest(ctx, pos[0], ruleTestOpts{
 			Contract: *contract,
 			Refs:     refs,
@@ -229,6 +261,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		if len(pos) != 1 {
 			return fmt.Errorf("rule sync requires a .rulebook.ts file path")
 		}
+		autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
 		return c.ruleSync(ctx, pos[0], *publish, *yes, *force, *jsonOut, in, out)
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
@@ -295,58 +328,6 @@ func reorderRuleFlags(args []string) []string {
 		}
 	}
 	return append(flagsPart, posPart...)
-}
-
-func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
-	types, etag, err := c.rulesSdk(ctx)
-	if err != nil {
-		return err
-	}
-	body := []byte(types)
-	sdkDir := filepath.Join(projectDir, ".threadify")
-	if err := os.MkdirAll(sdkDir, 0755); err != nil {
-		return err
-	}
-	typesPath := filepath.Join(sdkDir, "rules.d.ts")
-	if err := os.WriteFile(typesPath, body, 0644); err != nil {
-		return err
-	}
-	if etag != "" {
-		_ = os.WriteFile(filepath.Join(sdkDir, "sdk.etag"), []byte(etag+"\n"), 0644)
-	}
-	tsconfigPath := filepath.Join(sdkDir, "tsconfig.json")
-	tsconfigCreated := false
-	if _, err := os.Stat(tsconfigPath); os.IsNotExist(err) {
-		tsconfig := `{
-  "compilerOptions": {
-    "target": "ES2020",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "noEmit": true
-  },
-  "include": ["./rules.d.ts", "../threadify/rulebooks/**/*.ts"]
-}
-`
-		if err := os.WriteFile(tsconfigPath, []byte(tsconfig), 0644); err != nil {
-			return err
-		}
-		tsconfigCreated = true
-	}
-
-	if jsonOut {
-		return encodeJSON(out, map[string]any{
-			"typesFile":       typesPath,
-			"etag":            etag,
-			"tsconfigFile":    tsconfigPath,
-			"tsconfigCreated": tsconfigCreated,
-		})
-	}
-	fmt.Fprintf(out, "Installed @threadify/rules types at %s\n", typesPath)
-	if tsconfigCreated {
-		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", tsconfigPath)
-	}
-	return nil
 }
 
 func (c client) rulePull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
