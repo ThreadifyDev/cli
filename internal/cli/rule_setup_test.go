@@ -120,7 +120,7 @@ func TestRuleSetupRepairsMissingConfigOfflineAndPreservesCustomConfig(t *testing
 	sdkDir := filepath.Join(root, ".threadify")
 	require.NoError(t, os.MkdirAll(sdkDir, 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(sdkDir, "rules.d.ts"), []byte(testRuleTypes), 0644))
-	result, err := installRuleEditorFiles(context.Background(), nil, root, false)
+	result, err := installRuleEditorFiles(context.Background(), nil, root, "", false)
 	require.NoError(t, err)
 	require.True(t, result.TSConfigCreated)
 	config, err := os.ReadFile(result.TSConfigFile)
@@ -128,7 +128,7 @@ func TestRuleSetupRepairsMissingConfigOfflineAndPreservesCustomConfig(t *testing
 	require.Contains(t, string(config), "../**/*.rulebook.ts", "custom rule directories must be included")
 	custom := `{"compilerOptions":{"strict":false}}`
 	require.NoError(t, os.WriteFile(result.TSConfigFile, []byte(custom), 0644))
-	_, err = installRuleEditorFiles(context.Background(), nil, root, false)
+	_, err = installRuleEditorFiles(context.Background(), nil, root, "", false)
 	require.NoError(t, err)
 	config, err = os.ReadFile(result.TSConfigFile)
 	require.NoError(t, err)
@@ -205,4 +205,73 @@ func TestAutomaticRuleSetupHonorsCancellation(t *testing.T) {
 	autoRuleSetup(ctx, &client{base: "http://127.0.0.1:1", key: "test", timeout: time.Minute}, t.TempDir(), &stderr)
 	require.Less(t, time.Since(start), time.Second)
 	require.Contains(t, stderr.String(), "Editor setup deferred")
+}
+
+func TestRuleInitAddsTSConfigEditorsCanFind(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("THREADIFY_API_URL", "")
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"rulesSdk": map[string]string{"types": testRuleTypes, "etag": "e"}}})
+	})
+	_, err := invoke(t, "", "rule", "init", "checkout")
+	require.NoError(t, err)
+	config, err := os.ReadFile(filepath.Join(defaultRulebooksDir, "tsconfig.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(config), `"../../.threadify/rules.d.ts"`)
+	require.Contains(t, string(config), `"./**/*.rulebook.ts"`)
+	require.True(t, json.Valid(config))
+
+	// Never overwrite a tsconfig.json the user has edited.
+	custom := `{"compilerOptions":{"strict":false}}`
+	require.NoError(t, os.WriteFile(filepath.Join(defaultRulebooksDir, "tsconfig.json"), []byte(custom), 0644))
+	_, err = invoke(t, "", "rule", "init", "refunds")
+	require.NoError(t, err)
+	config, err = os.ReadFile(filepath.Join(defaultRulebooksDir, "tsconfig.json"))
+	require.NoError(t, err)
+	require.Equal(t, custom, string(config))
+}
+
+func TestRuleDirConfigLeavesAppFoldersAndProjectRootAlone(t *testing.T) {
+	root := t.TempDir()
+	sdkDir := filepath.Join(root, ".threadify")
+	require.NoError(t, os.MkdirAll(sdkDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sdkDir, "rules.d.ts"), []byte(testRuleTypes), 0644))
+
+	// Rulebooks kept beside app code: don't change how that folder compiles.
+	src := filepath.Join(root, "src")
+	require.NoError(t, os.MkdirAll(src, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "index.ts"), []byte("export {}"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "payments.rulebook.ts"), []byte(samplePaymentsTS), 0644))
+	result, err := installRuleEditorFiles(context.Background(), nil, root, src, false)
+	require.NoError(t, err)
+	require.False(t, result.RuleTSConfigCreated)
+	require.NoFileExists(t, filepath.Join(src, "tsconfig.json"))
+
+	// Rulebooks at the project root: never create a root tsconfig.json.
+	result, err = installRuleEditorFiles(context.Background(), nil, root, root, false)
+	require.NoError(t, err)
+	require.False(t, result.RuleTSConfigCreated)
+	require.NoFileExists(t, filepath.Join(root, "tsconfig.json"))
+
+	// A custom rules folder gets a path to the types relative to itself.
+	custom := filepath.Join(root, "ops", "rules")
+	result, err = installRuleEditorFiles(context.Background(), nil, root, custom, false)
+	require.NoError(t, err)
+	require.True(t, result.RuleTSConfigCreated)
+	config, err := os.ReadFile(filepath.Join(custom, "tsconfig.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(config), `"../../.threadify/rules.d.ts"`)
+}
+
+func TestExplicitRuleSetupAddsTSConfigToDefaultRulebooks(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("THREADIFY_API_URL", "")
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"rulesSdk": map[string]string{"types": testRuleTypes, "etag": "new"}}})
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultRulebooksDir), 0755))
+	out, err := invoke(t, "", "rule", "setup", "--dir", root)
+	require.NoError(t, err)
+	require.Contains(t, out, "so editors resolve @threadify/rules")
+	require.FileExists(t, filepath.Join(root, defaultRulebooksDir, "tsconfig.json"))
 }
