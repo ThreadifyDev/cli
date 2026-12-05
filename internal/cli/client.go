@@ -46,6 +46,7 @@ func addClientFlags(fs *flag.FlagSet, cfg *clientFlags) {
 	}
 	fs.StringVar(&cfg.endpoint, "engine-url", "", "Engine base URL")
 	fs.StringVar(&cfg.endpoint, "api-url", "", "Engine base URL")
+	fs.StringVar(&cfg.endpoint, "url", "", "Engine base URL")
 	fs.StringVar(&cfg.key, "key", "", "API key override (prefer stdin or environment to avoid shell history)")
 	fs.DurationVar(&cfg.timeout, "timeout", defaultTimeout, "request timeout")
 }

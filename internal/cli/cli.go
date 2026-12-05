@@ -19,7 +19,7 @@ import (
 const help = `Threadify management CLI
 
   threadify config set api-url URL
-  threadify login [--api-url URL] [--no-browser]
+  threadify login [--url URL] [--api-key KEY | --api-key-stdin | --no-browser]
   threadify whoami
   threadify logout
   threadify config set --api-url URL [--api-key-stdin]
@@ -176,13 +176,14 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	tags := f.String("tags", "[]", "tag array JSON")
 	variables := f.String("variables", "{}", "GraphQL variables JSON")
 	yes := f.Bool("yes", false, "confirm deletion")
+	loginAPIKey := f.String("api-key", "", "API key for non-interactive login (prefer --api-key-stdin or THREADIFY_API_KEY)")
 	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
 	skillAgent := f.String("agent", "", "coding agent: claude, codex, copilot, cursor, or all")
 	projectSkill := f.Bool("project", false, "install into the current project instead of the user profile")
 	userSkill := f.Bool("user", false, "install into the user profile (the default)")
 	force := f.Bool("force", false, "replace an existing different skill")
 	allowed := map[string]string{
-		"login ": "no-browser no-input", "logout ": "", "whoami ": "",
+		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
 		"skills install":      "agent project user force",
 		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
@@ -214,7 +215,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	var flagErr error
 	f.Visit(func(v *flag.Flag) {
-		if !strings.Contains(" "+flags+" engine-url api-url key timeout ", " "+v.Name+" ") {
+		if !strings.Contains(" "+flags+" engine-url api-url url key timeout ", " "+v.Name+" ") {
 			flagErr = fmt.Errorf("--%s is not supported by %s", v.Name, command)
 		}
 	})
@@ -309,11 +310,31 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			base = strings.TrimSpace(line)
 		}
 		if base == "" {
-			return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --api-url URL")
+			return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --url URL")
 		}
 		base, err = engineURL(base)
 		if err != nil {
 			return err
+		}
+		apiKey := strings.TrimSpace(*loginAPIKey)
+		if apiKey == "" {
+			apiKey = strings.TrimSpace(cf.key)
+		}
+		if *keyStdin {
+			if apiKey != "" {
+				return fmt.Errorf("use either --api-key or --api-key-stdin, not both")
+			}
+			raw, e := io.ReadAll(io.LimitReader(in, 4096))
+			if e != nil {
+				return e
+			}
+			apiKey = strings.TrimSpace(string(raw))
+			if apiKey == "" {
+				return fmt.Errorf("API key on stdin is empty")
+			}
+		}
+		if apiKey != "" {
+			return loginWithAPIKey(ctx, client{base: base, key: apiKey, timeout: cf.timeout}, out)
 		}
 		return login(ctx, client{base: base, timeout: cf.timeout}, *noBrowser, out)
 	}

@@ -32,8 +32,9 @@ threadify profile init customers
 
 `@threadify/profiles` ships inside the Engine (not npm). Connected profile
 commands automatically download missing `.threadify/profiles.d.ts` editor types
-and create a missing `.threadify/tsconfig.json`; run `threadify profile setup`
-only to refresh types explicitly.
+and create an isolated `threadify/profiles/tsconfig.json` (plus
+`.threadify/profiles.tsconfig.json`); run `threadify profile setup` only to
+refresh types explicitly.
 
 Example `threadify/profiles/customers.profile.ts`:
 
@@ -75,7 +76,49 @@ export default profile("customers", {
 ```
 
 The keys in `refs` are Thread ref keys that can associate executions with this
-entity category; they are not fields copied onto the profile itself.
+entity category; they are not fields copied onto the profile itself. Only
+`@threadify/profiles` may be imported inside `.profile.ts` (imports of
+`@threadify/sdk` or `@threadify/rules` are rejected).
+
+## `@threadify/profiles` query builder & overview reference
+
+- **Query roots**: `query.threads()`, `query.steps(stepName?)`,
+  `query.violations()`, `query.substeps(substepName?, stepName?)`.
+- **Clauses**: `.where(predicate)`, `.select({ alias: expr })`,
+  `.groupBy(...fields)`, `.having(predicate)`, `.orderBy(field, "asc" | "desc")`,
+  `.limit(n)` (clamped `1..1000`).
+- **Columns (`col`)**:
+  - `threads`: `id`, `contract`, `contractVersion`, `status`, `owner`,
+    `createdAt`, `completedAt`, `durationMs`
+  - `steps`: `id`, `threadId`, `stepName`, `status`, `retries`, `actor`,
+    `service`, `startedAt`, `finishedAt`, `durationMs`, `firstSeenAt`,
+    `lastUpdatedAt`, plus `col.thread.*`
+  - `violations`: `id`, `threadId`, `stepId`, `stepName`, `severity`,
+    `violationType`, `rule`, `rulebook`, `timestamp`, plus `col.thread.*`
+  - `substeps`: `id`, `threadId`, `stepId`, `name`, `status`, `recordedAt`, plus
+    `col.step.*` and `col.thread.*`
+  - JSONB: `col.context(path)` / `col.contextNumber(path)` /
+    `col.contextBool(path)` (on `steps`/`substeps`); `col.payload(path)` /
+    `col.payloadNumber(path)` / `col.payloadBool(path)` (on `substeps`).
+  - Time bucketing & aliases: `expr.bucket("hour" | "day" | "week" | "month")`,
+    `col.field(alias)`.
+- **Predicates**: `.eq(v)`, `.neq(v)`, `.in(values)`, `.gt(v)`, `.gte(v)`,
+  `.lt(v)`, `.lte(v)`, `.isNull()`, `.isNotNull()`, `.contains(substr)`;
+  combinators `and(...)`, `or(...)`, `not(...)`; thread helpers `hasTag(tag)`,
+  `hasStep(step, status?)`, `hasViolation(severity?)`.
+- **Aggregations (`agg`) & arithmetic (`expr`)**: `agg.count(expr?)`,
+  `agg.countDistinct(expr)`, `agg.sum(expr)`, `agg.avg(expr)`, `agg.min(expr)`,
+  `agg.max(expr)`, `agg.rate(predicate)` (`0..1`), `agg.percentile(p, expr)`
+  (`0 < p < 1`); `expr.lit(v)`, `expr.add/sub/mul/div(a, b)`,
+  `expr.round(a, precision?)`.
+- **Overview (`view(...)`)**: `{ title, description?, range: "7d" | "30d" | "90d", columns?: 1 | 2, blocks }`.
+  - Built-in blocks `{ source, title?, id? }`: `"totalDeliveries"`,
+    `"completedSuccessfully"`, `"validationViolations"`,
+    `"averageDeliveryTimeMs"`, `"deliveryHealthScore"`, `"details"`,
+    `"computedMetrics"`, `"deliveryHealth"`, `"deliveryTrendChart"`,
+    `"deliveryHealthChart"`.
+  - Custom metric blocks `{ metric, display, title?, id? }`: `metric` must match
+    a key in `metrics`; `display` is `"card" | "table" | "line" | "bar"`.
 
 ## Backtest, diff, sync, publish, and pull
 

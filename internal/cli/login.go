@@ -107,6 +107,23 @@ func login(ctx context.Context, c client, noBrowser bool, out io.Writer) error {
 	}
 }
 
+func loginWithAPIKey(ctx context.Context, c client, out io.Writer) error {
+	key := strings.TrimSpace(c.key)
+	if key == "" {
+		return fmt.Errorf("API key cannot be empty")
+	}
+	c.key = key
+	if _, err := c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil); err != nil {
+		return fmt.Errorf("API key verification failed: %w", err)
+	}
+	cfg := configuration{EngineURL: c.base, APIKey: key}
+	if err := saveConfig(cfg); err != nil {
+		return fmt.Errorf("could not save login: %w", err)
+	}
+	fmt.Fprintln(out, "Signed in with API key. Saved to CLI config; run threadify whoami to inspect your identity.")
+	return nil
+}
+
 func logout(ctx context.Context, cfg configuration, timeout time.Duration, out io.Writer) error {
 	if cfg.CredentialID == "" {
 		fmt.Fprintln(out, "No managed CLI login is saved. Configured API keys are unchanged.")
@@ -139,7 +156,7 @@ func clientArguments(args []string) ([]string, error) {
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		flag := strings.SplitN(args[0], "=", 2)[0]
 		switch flag {
-		case "--api-url", "--engine-url", "--key", "--timeout":
+		case "--api-url", "--engine-url", "--url", "--key", "--timeout":
 		default:
 			return nil, fmt.Errorf("unknown global flag %s", flag)
 		}

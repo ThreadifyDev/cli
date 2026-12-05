@@ -255,7 +255,8 @@ threadify profile sync [threadify/profiles] [--yes]                  # Syncs eve
 
 `init` works without an Engine URL or login and never overwrites an existing file.
 Connected profile commands automatically download missing editor types into
-`.threadify/profiles.d.ts` and create a missing `.threadify/tsconfig.json`.
+`.threadify/profiles.d.ts` and create an isolated `threadify/profiles/tsconfig.json`
+(plus `.threadify/profiles.tsconfig.json`).
 A profile definition can match one to five reference keys (`refs`), define custom
 metrics (`query`, `agg`, `col`, `and`), and configure an `overview: view(...)`
 layout.
