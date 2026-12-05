@@ -27,7 +27,9 @@ when the user explicitly asks for a draft.
 
 1. Establish the intended Engine and identity with `threadify whoami` before
    mutations when the target is not already clear. Authentication is a
-   prerequisite, not the deliverable.
+   prerequisite, not the deliverable. Every user and service account belongs to
+   one team (admins belong to the `Default` team and see across all teams; run
+   `threadify teams list` to inspect team slugs).
 2. Infer reasonable business structure from the user's description and existing
    Thread data. Ask only for information whose absence would materially change
    identity, prerequisites, or enforcement.
@@ -43,6 +45,8 @@ when the user explicitly asks for a draft.
    - `threadify rule sync <file>` compiles TypeScript locally (embedded
      `esbuild`, no Node.js required) and uploads a **draft** version by default;
      only pass `--publish` when the user asks to promote it live immediately.
+     New rulebooks belong to the caller's team (admins default to `Default`, or
+     pass `--team <slug>` to assign a specific team).
      `threadify rule sync <folder>` (default `threadify/rulebooks`) previews which
      rulebooks changed and their new versions, then asks once; `--y` confirms.
 5. After a successful write, verify the stored result (`contracts list` /
@@ -67,6 +71,14 @@ when the user explicitly asks for a draft.
     `step.success(..., { waitFor: true })` which throws
     `THREADIFY_VALIDATION_VIOLATED` on rule violation).
   - Python: `pip install threadify-sdk`; Go: `github.com/ThreadifyDev/go-sdk`.
-  - Full SDK & runtime guide: `https://threadify.dev/AI.md`.
+  - `threadKey` and OTel trace IDs are scoped **per team** (`Default` keeps
+    legacy derivation). To join a thread across teams or organizations, mint a
+    signed invite token (`inviteParty` or Dashboard **Invite a team / party**)
+    and redeem it via `join(token)`; direct `join(threadId)` is same-team only
+    and fails with `code: "invite_required"` across teams.
+  - Full SDK & runtime guide: `https://docs.threadify.dev`.
   - OTLP ingestion: `POST /v1/traces` with `Content-Type: application/x-protobuf`
-    and header `X-API-Key` (JSON and gRPC are not accepted).
+    and header `X-API-Key` (JSON and gRPC are not accepted). Set
+    `threadify.thread_token` to attach cross-team spans to an existing thread
+    (`threadify.thread_id` is same-team only and returns `invite_required`
+    across teams).

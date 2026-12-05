@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 )
 
 const aiHelp = `Threadify AI gateway commands
@@ -49,10 +48,8 @@ func runAICommand(ctx context.Context, action string, args []string, in io.Reade
 
 	f := flag.NewFlagSet("threadify ai "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	endpoint := f.String("engine-url", "", "Engine base URL")
-	f.StringVar(endpoint, "api-url", "", "Engine base URL")
-	explicitKey := f.String("key", "", "Engine API key override")
-	timeout := f.Duration("timeout", 30*time.Second, "request timeout")
+	var cf clientFlags
+	addClientFlags(f, &cf)
 	jsonOut := f.Bool("json", false, "output JSON")
 
 	enabledStr := f.String("enabled", "", "enable or disable AI (true|false)")
@@ -77,11 +74,11 @@ func runAICommand(ctx context.Context, action string, args []string, in io.Reade
 	if f.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q; run `threadify ai help`", f.Arg(0))
 	}
-	if *timeout <= 0 {
+	if cf.timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
 
-	c, err := resolveRuleClient(*endpoint, *explicitKey, *timeout)
+	c, err := resolveClient(cf)
 	if err != nil {
 		return err
 	}

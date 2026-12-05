@@ -199,7 +199,7 @@ func plural(n int) string {
 }
 
 // ruleSyncFolder syncs every changed rulebook in dir after one confirmation.
-func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, in io.Reader, out io.Writer) error {
+func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
 	files, err := findRulebookFiles(dir)
 	if err != nil {
 		return err
@@ -262,7 +262,7 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		if jsonOut {
 			w = &buf
 		}
-		if err := c.ruleSync(ctx, item.File, publish, true, force, jsonOut, strings.NewReader(""), w); err != nil {
+		if err := c.ruleSync(ctx, item.File, publish, true, force, jsonOut, team, strings.NewReader(""), w); err != nil {
 			failed++
 			item.Error = err.Error()
 			if !jsonOut {

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -32,7 +33,8 @@ const help = `Threadify management CLI
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
   threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0] [--json]
-  threadify rule sync <file> [--publish] [--yes] [--force] [--json]
+  threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify teams list [--include-deleted] [--json]
   threadify ai status [--json]
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
@@ -59,7 +61,8 @@ const help = `Threadify management CLI
   threadify threads list [--status STATUS] [--limit 50] [--offset 0]
   threadify threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
   threadify threads verify --id ID
-  threadify threads close --id ID --status completed|cancelled
+  threadify threads close --id ID [--status completed|cancelled] [--reason TEXT]
+  threadify threads delete (--id ID ... | [--contract NAME] [--version N] [--status STATUS] [--tag TAG ...] [--ref k=v ...] [--ref-key KEY] [--ref-value VALUE] [--before TS] [--after TS] [--completed-before TS] [--completed-after TS] [--team TEAM] | --all) [--include-running] [--dry-run] [--yes]
   threadify threads add-refs --id ID --refs JSON
   threadify graphql --file query.graphql [--variables JSON]
 
@@ -106,6 +109,15 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		return runAICommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
+	if group == "teams" {
+		if len(rest) == 0 {
+			return runTeamsCommand(ctx, "help", nil, out, stderr)
+		}
+		if strings.HasPrefix(rest[0], "-") && rest[0] != "--help" && rest[0] != "-h" && rest[0] != "-help" {
+			return runTeamsCommand(ctx, "list", rest, out, stderr)
+		}
+		return runTeamsCommand(ctx, rest[0], rest[1:], out, stderr)
+	}
 	if group != "graphql" && group != "login" && group != "logout" && group != "whoami" {
 		if len(rest) == 0 || rest[0] == "--help" || rest[0] == "-h" || rest[0] == "help" {
 			_, err := io.WriteString(out, groupHelp(group))
@@ -113,6 +125,9 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		action = rest[0]
 		rest = rest[1:]
+	}
+	if group == "threads" && action == "delete" {
+		return runThreadsDelete(ctx, rest, in, out, stderr)
 	}
 	if group == "config" && action == "list" {
 		action = "show"
@@ -131,12 +146,10 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	f := flag.NewFlagSet("threadify "+group+" "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	endpoint := f.String("engine-url", "", "Engine base URL")
-	f.StringVar(endpoint, "api-url", "", "Engine base URL")
-	explicitKey := f.String("key", "", "API key override (prefer stdin or environment to avoid shell history)")
+	var cf clientFlags
+	addClientFlags(f, &cf)
 	noInput := f.Bool("no-input", false, "require an explicit or configured URL instead of prompting")
 	noBrowser := f.Bool("no-browser", false, "print the login URL without opening a browser")
-	timeout := f.Duration("timeout", 30*time.Second, "request timeout")
 	file := f.String("file", "", "input file or - for stdin")
 	id := f.String("id", "", "resource ID")
 	name := f.String("name", "", "entity display name")
@@ -149,6 +162,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	refKey := f.String("ref-key", "", "reference key")
 	refValue := f.String("ref-value", "", "reference value")
 	status := f.String("status", "", "thread status")
+	reason := f.String("reason", "", "reason for closing the thread")
 	label := f.String("label", "", "thread label")
 	threadKey := f.String("thread-key", "", "application key used to create or resume a thread")
 	contract := f.String("contract", "", "contract name")
@@ -168,7 +182,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		"skills install":      "agent project user force",
 		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
-		"profiles create": "type-id ref-value name", "threads close": "id status",
+		"profiles create": "type-id ref-value name", "threads close": "id status reason",
 		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
 		"threads resolve": "thread-key label contract role refs tags", "threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
 	}
@@ -202,7 +216,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if flagErr != nil {
 		return flagErr
 	}
-	if *timeout <= 0 || *limit < 1 || *limit > 100 || *offset < 0 || *version < 0 {
+	if cf.timeout <= 0 || *limit < 1 || *limit > 100 || *offset < 0 || *version < 0 {
 		return fmt.Errorf("timeout must be positive; limit 1–100, offset and version nonnegative")
 	}
 	printJSON := func(data any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(data) }
@@ -239,11 +253,11 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 		}
 		if action == "set" {
-			if *endpoint == "" && !*keyStdin {
+			if cf.endpoint == "" && !*keyStdin {
 				return fmt.Errorf("specify --engine-url or --api-key-stdin")
 			}
-			if *endpoint != "" {
-				normalized, e := engineURL(*endpoint)
+			if cf.endpoint != "" {
+				normalized, e := engineURL(cf.endpoint)
 				if e != nil {
 					return e
 				}
@@ -277,53 +291,32 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return printJSON(cfg)
 	}
 	if group == "logout" {
-		return logout(ctx, cfg, *timeout, out)
+		return logout(ctx, cfg, cf.timeout, out)
 	}
-	base := cfg.EngineURL
-	if env := os.Getenv("THREADIFY_ENGINE_URL"); env != "" {
-		base = env
-	}
-	if env := os.Getenv("THREADIFY_API_URL"); env != "" {
-		base = env
-	}
-	if *endpoint != "" {
-		base = *endpoint
-	}
-	if base == "" && group == "login" && !*noInput && os.Getenv("CI") == "" {
-		fmt.Fprint(out, "Engine API URL: ")
-		line, e := bufio.NewReader(in).ReadString('\n')
-		if e != nil && e != io.EOF {
-			return e
+	if group == "login" {
+		base := resolveEndpoint(cfg, cf.endpoint)
+		if base == "" && !*noInput && os.Getenv("CI") == "" {
+			fmt.Fprint(out, "Engine API URL: ")
+			line, e := bufio.NewReader(in).ReadString('\n')
+			if e != nil && e != io.EOF {
+				return e
+			}
+			base = strings.TrimSpace(line)
 		}
-		base = strings.TrimSpace(line)
+		if base == "" {
+			return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --api-url URL")
+		}
+		base, err = engineURL(base)
+		if err != nil {
+			return err
+		}
+		return login(ctx, client{base: base, timeout: cf.timeout}, *noBrowser, out)
 	}
-	if base == "" {
-		return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --api-url URL")
-	}
-	base, err = engineURL(base)
+	c, keySource, err := resolveClientFromConfig(cfg, cf)
 	if err != nil {
 		return err
 	}
-	if group == "login" {
-		return login(ctx, client{base: base, timeout: *timeout}, *noBrowser, out)
-	}
-	keySource := "flag"
-	key := *explicitKey
-	if key == "" && base == cfg.EngineURL {
-		key = cfg.APIKey
-		keySource = "saved_api_key"
-		if cfg.CredentialID != "" {
-			keySource = "managed_cli_login"
-		}
-	}
-	if key == "" {
-		key = os.Getenv("THREADIFY_API_KEY")
-		keySource = "THREADIFY_API_KEY"
-	}
-	if key == "" {
-		return fmt.Errorf("set THREADIFY_API_KEY or use threadify config set --api-key-stdin for this Engine")
-	}
-	c := client{base: base, key: key, timeout: *timeout}
+	base := c.base
 	require := func(value, name string) error {
 		if value == "" {
 			return fmt.Errorf("--%s is required", name)
@@ -479,10 +472,27 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			if e := require(*id, "id"); e != nil {
 				return e
 			}
-			if *status != "completed" && *status != "cancelled" {
+			closeStatus := strings.TrimSpace(*status)
+			if closeStatus == "" {
+				closeStatus = "cancelled"
+			}
+			if closeStatus != "completed" && closeStatus != "cancelled" {
 				return fmt.Errorf("--status must be completed or cancelled")
 			}
-			result, err = c.websocket(ctx, map[string]any{"action": "threadEnd", "threadId": *id, "status": *status})
+			payload := map[string]any{"status": closeStatus}
+			if *reason != "" {
+				payload["reason"] = *reason
+			}
+			body, _ := json.Marshal(payload)
+			result, err = c.request(ctx, "POST", "/v1/threads/"+url.PathEscape(*id)+"/end", "application/json", body)
+			var httpErr *httpError
+			if errors.As(err, &httpErr) && httpErr.Status == http.StatusForbidden {
+				wsOp := map[string]any{"action": "threadEnd", "threadId": *id, "status": closeStatus}
+				if *reason != "" {
+					wsOp["reason"] = *reason
+				}
+				result, err = c.websocket(ctx, wsOp)
+			}
 		case "start", "resolve", "add-refs":
 			var references map[string]string
 			var tagList []string

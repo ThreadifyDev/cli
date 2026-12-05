@@ -40,6 +40,19 @@ and identity keys match the intended entity before creating explicit profiles.
 The CLI creates basic profile types. Custom metric definitions, profile-type
 updates, and archiving remain Web API or UI workflows.
 
+### Team scoping
+
+Every entity profile type is owned by one team:
+
+- Non-admins create and view profile types and profiles only within their own
+  team.
+- Automatic profile creation from thread refs only populates profile types
+  owned by a team on that thread.
+- Admins see across all teams (run `threadify teams list` to inspect teams) and
+  can move a profile type to another team in the dashboard or via
+  `PUT /v1/entity-profile-types/:slug/team`, provided the destination team does
+  not already define a profile type with the same ref keys.
+
 ## Create or update an explicit profile
 
 Use the profile-type ID, the canonical entity reference value, and a human label:

@@ -340,3 +340,295 @@ func TestInvalidThreadKeysMakeNoRequests(t *testing.T) {
 	}
 	require.Zero(t, hits)
 }
+
+func invokeWithStderr(t *testing.T, input string, args ...string) (string, string, error) {
+	t.Helper()
+	var output, stderr bytes.Buffer
+	err := Run(context.Background(), args, strings.NewReader(input), &output, &stderr)
+	return output.String(), stderr.String(), err
+}
+
+func TestThreadsDeleteValidationMakesNoRequests(t *testing.T) {
+	hits := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
+	for _, args := range [][]string{
+		{"threads", "delete"},
+		{"threads", "delete", "--dry-run"},
+		{"threads", "delete", "--id", "t1", "--status", "completed"},
+		{"threads", "delete", "--id", "t1", "--all"},
+		{"threads", "delete", "--version", "2"},
+		{"threads", "delete", "--ref", "missing-equals"},
+		{"threads", "delete", "--ref", "=value"},
+		{"threads", "delete", "--ref", "   =value"},
+		{"threads", "delete", "--status", "completed", "extra-arg"},
+	} {
+		_, err := invoke(t, "", args...)
+		require.Error(t, err, args)
+	}
+	require.Zero(t, hits)
+}
+
+func TestThreadsDeleteDryRunAndFilterMapping(t *testing.T) {
+	var seen []map[string]any
+	server := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "POST", r.Method)
+		require.Equal(t, "/proxy/v1/threads/delete", r.URL.Path)
+		require.Equal(t, "flag-key", r.Header.Get("X-API-Key"))
+		var payload map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		seen = append(seen, payload)
+		json.NewEncoder(w).Encode(deleteThreadsResponse{
+			Matched:        5,
+			SkippedRunning: 2,
+			Remaining:      3,
+		})
+	})
+
+	output, err := invoke(t, "",
+		"--api-url", server+"/proxy", "--key", "flag-key", "--timeout", "10s",
+		"threads", "delete",
+		"--contract", "orders",
+		"--version", "3",
+		"--status", "failed",
+		"--tag", "vip", "--tag", "eu",
+		"--ref", "order_id=ORD-1", "--ref", "region=us=east",
+		"--ref-key", "customer_id",
+		"--ref-value", "C-9",
+		"--before", "2026-01-02T00:00:00Z",
+		"--after", "2026-01-01T00:00:00Z",
+		"--completed-before", "2026-01-03T00:00:00Z",
+		"--completed-after", "2026-01-02T12:00:00Z",
+		"--team", "payments",
+		"--dry-run",
+	)
+	require.NoError(t, err)
+	require.Len(t, seen, 1)
+	require.Equal(t, true, seen[0]["dryRun"])
+	require.Equal(t, false, seen[0]["includeRunning"])
+	filter := seen[0]["filter"].(map[string]any)
+	require.Equal(t, "orders", filter["contractName"])
+	require.EqualValues(t, 3, filter["contractVersion"])
+	require.Equal(t, "failed", filter["status"])
+	require.Equal(t, []any{"vip", "eu"}, filter["tags"])
+	require.Equal(t, map[string]any{"order_id": "ORD-1", "region": "us=east"}, filter["refs"])
+	require.Equal(t, "customer_id", filter["refKey"])
+	require.Equal(t, "C-9", filter["refValue"])
+	require.Equal(t, "2026-01-02T00:00:00Z", filter["startedBefore"])
+	require.Equal(t, "2026-01-01T00:00:00Z", filter["startedAfter"])
+	require.Equal(t, "2026-01-03T00:00:00Z", filter["completedBefore"])
+	require.Equal(t, "2026-01-02T12:00:00Z", filter["completedAfter"])
+	require.Equal(t, "payments", filter["team"])
+
+	var resp deleteThreadsResponse
+	require.NoError(t, json.Unmarshal([]byte(output), &resp))
+	require.Equal(t, deleteThreadsResponse{Matched: 5, SkippedRunning: 2, Remaining: 3}, resp)
+}
+
+func TestThreadsDeleteConfirmationAndAllTypedPrompt(t *testing.T) {
+	t.Run("declined prompt cancels without deleting", func(t *testing.T) {
+		for _, input := range []string{"", "n\n", "no\n"} {
+			calls := 0
+			setup(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var req deleteThreadsPayload
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				require.True(t, req.DryRun)
+				json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 2, Remaining: 2})
+			})
+			_, stderr, err := invokeWithStderr(t, input, "threads", "delete", "--id", "t1", "--id", "t2")
+			require.ErrorContains(t, err, "cancelled")
+			require.Contains(t, stderr, "Matched 2 thread(s); 2 eligible to delete.")
+			require.Equal(t, 1, calls)
+		}
+	})
+
+	t.Run("confirmed with y deletes", func(t *testing.T) {
+		var dryRuns []bool
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			var req deleteThreadsPayload
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			dryRuns = append(dryRuns, req.DryRun)
+			if req.DryRun {
+				json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 2, SkippedRunning: 1, Remaining: 1})
+				return
+			}
+			json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 2, Deleted: 1, SkippedRunning: 1, Remaining: 0})
+		})
+		output, stderr, err := invokeWithStderr(t, "y\n", "threads", "delete", "--id", "t1", "--id", "t2")
+		require.NoError(t, err)
+		require.Equal(t, []bool{true, false}, dryRuns)
+		require.Contains(t, stderr, "Skipped 1 running thread(s)")
+		var resp deleteThreadsResponse
+		require.NoError(t, json.Unmarshal([]byte(output), &resp))
+		require.Equal(t, 1, resp.Deleted)
+	})
+
+	t.Run("all without filters rejects y and accepts delete or count", func(t *testing.T) {
+		calls := 0
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var payload map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			require.Equal(t, map[string]any{}, payload["filter"])
+			if payload["dryRun"] == true {
+				json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 4, Remaining: 4})
+				return
+			}
+			json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 4, Deleted: 4, Remaining: 0})
+		})
+
+		_, _, err := invokeWithStderr(t, "y\n", "threads", "delete", "--all")
+		require.ErrorContains(t, err, "cancelled")
+		require.Equal(t, 1, calls)
+
+		calls = 0
+		output, stderr, err := invokeWithStderr(t, "delete\n", "threads", "delete", "--all")
+		require.NoError(t, err)
+		require.Contains(t, stderr, `Type "delete" or 4`)
+		require.Equal(t, 2, calls)
+		require.Contains(t, output, `"deleted": 4`)
+
+		calls = 0
+		output, _, err = invokeWithStderr(t, "4", "threads", "delete", "--all")
+		require.NoError(t, err)
+		require.Equal(t, 2, calls)
+		require.Contains(t, output, `"deleted": 4`)
+	})
+
+	t.Run("remaining zero skips confirmation and execution", func(t *testing.T) {
+		calls := 0
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 1, SkippedRunning: 1, Remaining: 0})
+		})
+		output, stderr, err := invokeWithStderr(t, "", "threads", "delete", "--status", "active")
+		require.NoError(t, err)
+		require.Empty(t, stderr)
+		require.Equal(t, 1, calls)
+		require.Contains(t, output, `"skippedRunning": 1`)
+	})
+}
+
+func TestThreadsDeleteBatchLoopAndIncludeRunning(t *testing.T) {
+	call := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		var req deleteThreadsPayload
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		require.True(t, req.IncludeRunning)
+		call++
+		switch call {
+		case 1:
+			require.True(t, req.DryRun)
+			json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 150, Remaining: 150})
+		case 2:
+			require.False(t, req.DryRun)
+			json.NewEncoder(w).Encode(deleteThreadsResponse{
+				Matched:        150,
+				Deleted:        100,
+				DeletedRunning: 12,
+				SkippedRunning: 0,
+				Remaining:      50,
+			})
+		case 3:
+			require.False(t, req.DryRun)
+			json.NewEncoder(w).Encode(deleteThreadsResponse{
+				Matched:        50,
+				Deleted:        50,
+				DeletedRunning: 5,
+				SkippedRunning: 1,
+				Remaining:      0,
+			})
+		default:
+			t.Fatalf("unexpected call %d", call)
+		}
+	})
+
+	output, stderr, err := invokeWithStderr(t, "", "threads", "delete", "--status", "active", "--include-running", "--yes")
+	require.NoError(t, err)
+	require.Empty(t, stderr)
+	require.Equal(t, 3, call)
+	var summary deleteThreadsResponse
+	require.NoError(t, json.Unmarshal([]byte(output), &summary))
+	require.Equal(t, deleteThreadsResponse{
+		Matched:        150,
+		Deleted:        150,
+		DeletedRunning: 17,
+		SkippedRunning: 1,
+		Remaining:      0,
+	}, summary)
+
+	// Verify --include-running without --yes warns with the exact running count.
+	call = 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		call++
+		json.NewEncoder(w).Encode(deleteThreadsResponse{Matched: 3, Running: 2, Remaining: 3})
+	})
+	_, stderr, err = invokeWithStderr(t, "n\n", "threads", "delete", "--id", "t1", "--include-running")
+	require.ErrorContains(t, err, "cancelled")
+	require.Contains(t, stderr, "Warning: 2 running thread(s) will be cancelled first.")
+	require.Equal(t, 1, call)
+}
+
+func TestThreadsCloseRESTAnd403WebSocketFallback(t *testing.T) {
+	t.Run("REST 200 with reason and default status", func(t *testing.T) {
+		var method, path string
+		var body map[string]any
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			method, path = r.Method, r.URL.EscapedPath()
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			json.NewEncoder(w).Encode(map[string]any{"threadId": "thr/1", "status": body["status"]})
+		})
+		output, err := invoke(t, "", "threads", "close", "--id", "thr/1", "--reason", "stuck job")
+		require.NoError(t, err)
+		require.Equal(t, "POST", method)
+		require.Equal(t, "/proxy/v1/threads/thr%2F1/end", path)
+		require.Equal(t, "cancelled", body["status"])
+		require.Equal(t, "stuck job", body["reason"])
+		require.Contains(t, output, `"status": "cancelled"`)
+	})
+
+	t.Run("HTTP 403 falls back to WebSocket threadEnd", func(t *testing.T) {
+		restCalls := 0
+		wsCalls := 0
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/proxy/v1/threads/thr-2/end" {
+				restCalls++
+				http.Error(w, "missing thread.end permission", http.StatusForbidden)
+				return
+			}
+			require.Equal(t, "/proxy/threads", r.URL.Path)
+			wsCalls++
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			require.NoError(t, err)
+			defer conn.Close()
+			var connect, command map[string]any
+			require.NoError(t, conn.ReadJSON(&connect))
+			require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
+			require.NoError(t, conn.ReadJSON(&command))
+			require.Equal(t, "threadEnd", command["action"])
+			require.Equal(t, "thr-2", command["threadId"])
+			require.Equal(t, "completed", command["status"])
+			require.Equal(t, "done", command["reason"])
+			require.NoError(t, conn.WriteJSON(map[string]any{"action": "threadEnd", "status": "success", "threadId": "thr-2"}))
+		})
+		output, err := invoke(t, "", "threads", "close", "--id", "thr-2", "--status", "completed", "--reason", "done")
+		require.NoError(t, err)
+		require.Equal(t, 1, restCalls)
+		require.Equal(t, 1, wsCalls)
+		require.Contains(t, output, `"threadId": "thr-2"`)
+	})
+
+	t.Run("non-403 error does not fall back to WebSocket", func(t *testing.T) {
+		wsCalls := 0
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/proxy/threads" {
+				wsCalls++
+				return
+			}
+			http.Error(w, "not found", http.StatusNotFound)
+		})
+		_, err := invoke(t, "", "threads", "close", "--id", "thr-404")
+		require.ErrorContains(t, err, "Engine HTTP 404")
+		require.Zero(t, wsCalls)
+	})
+}

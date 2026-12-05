@@ -58,6 +58,7 @@ type rulebookImporterDTO struct {
 type rulebookReachDTO struct {
 	FollowingLatest []rulebookImporterDTO `json:"followingLatest"`
 	Pinned          []rulebookImporterDTO `json:"pinned"`
+	HiddenImporters int                   `json:"hiddenImporters"`
 }
 
 type rulebookDetailDTO struct {
@@ -132,7 +133,7 @@ const ruleHelp = `Threadify code rulebook commands
   threadify rule test <file> [--contract NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
                       [--limit 100] [--against N] [--fail-on new-violations>0] [--json]
-  threadify rule sync [file | folder] [--publish] [--y] [--force] [--json]
+  threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force] [--json]
 
 rule sync with a folder (default threadify/rulebooks) finds every .rulebook.ts,
 shows which rulebooks changed and the versions that would be created, then asks
@@ -144,21 +145,20 @@ Use rule setup to refresh them explicitly. Add at least one rule or import befor
 
 // runRuleCommand executes `threadify rule <action> ...`.
 func runRuleCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
-	if action == "" || action == "help" || action == "--help" || action == "-h" {
+	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
 		_, err := io.WriteString(out, ruleHelp)
 		return err
 	}
-
-	// Reorder positional arguments after flags so both `rule sync file.ts --publish`
-	// and `rule sync --publish file.ts` parse cleanly with Go's flag package.
-	reordered := reorderRuleFlags(args)
+	switch action {
+	case "init", "setup", "pull", "diff", "test", "sync":
+	default:
+		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
+	}
 
 	f := flag.NewFlagSet("threadify rule "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	endpoint := f.String("engine-url", "", "Engine base URL")
-	f.StringVar(endpoint, "api-url", "", "Engine base URL")
-	explicitKey := f.String("key", "", "API key override")
-	timeout := f.Duration("timeout", 60*time.Second, "request timeout")
+	cf := clientFlags{timeout: 60 * time.Second}
+	addClientFlags(f, &cf)
 	jsonOut := f.Bool("json", false, "output JSON")
 	dir := f.String("dir", "", "target directory")
 	version := f.Int("version", 0, "rulebook version")
@@ -167,6 +167,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	yes := f.Bool("yes", false, "confirm prompts without asking")
 	yesShort := f.Bool("y", false, "same as --yes")
 	force := f.Bool("force", false, "override local or remote conflicts")
+	team := f.String("team", "", "team slug for new rulebooks (admins; defaults to caller's team)")
 	contract := f.String("contract", "", "filter threads by rulebook/contract name")
 	var refs stringSliceFlag
 	f.Var(&refs, "ref", "filter threads by key=value ref (repeatable)")
@@ -179,14 +180,29 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	failOn := f.String("fail-on", "", "exit nonzero when threshold is exceeded (e.g. new-violations>0)")
 	f.Usage = func() { fmt.Fprint(stderr, ruleHelp) }
 
+	// Reorder positional arguments after flags so both `rule sync file.ts --publish`
+	// and `rule sync --publish file.ts` parse cleanly with Go's flag package.
+	reordered, err := reorderRuleFlags(f, args)
+	if err != nil {
+		return err
+	}
 	if err := f.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if *timeout <= 0 {
+	if cf.timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
+	}
+	teamSet := false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == "team" {
+			teamSet = true
+		}
+	})
+	if teamSet && action != "sync" {
+		return fmt.Errorf("--team is only supported by `threadify rule sync`")
 	}
 	pos := f.Args()
 
@@ -203,14 +219,14 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		}
 		// Scaffolding remains usable before login or with an unavailable Engine.
 		var connected *client
-		if c, err := resolveRuleClient(*endpoint, *explicitKey, *timeout); err == nil {
+		if c, err := resolveClient(cf); err == nil {
 			connected = &c
 		}
 		autoRuleSetup(ctx, connected, targetDir, stderr)
 		return nil
 	}
 
-	c, err := resolveRuleClient(*endpoint, *explicitKey, *timeout)
+	c, err := resolveClient(cf)
 	if err != nil {
 		return err
 	}
@@ -272,75 +288,62 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		confirmed := *yes || *yesShort
 		if isDir(target) {
 			autoRuleSetup(ctx, &c, target, stderr)
-			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, in, out)
+			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
 		}
 		autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
-		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, in, out)
+		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
 	}
 }
 
-func resolveRuleClient(endpoint, explicitKey string, timeout time.Duration) (client, error) {
-	cfg, err := readConfig()
-	if err != nil {
-		return client{}, err
-	}
-	base := cfg.EngineURL
-	if env := os.Getenv("THREADIFY_ENGINE_URL"); env != "" {
-		base = env
-	}
-	if env := os.Getenv("THREADIFY_API_URL"); env != "" {
-		base = env
-	}
-	if endpoint != "" {
-		base = endpoint
-	}
-	if base == "" {
-		return client{}, fmt.Errorf("set an Engine URL with `threadify config set api-url URL` or `threadify login --api-url URL`")
-	}
-	base, err = engineURL(base)
-	if err != nil {
-		return client{}, err
-	}
-	key := explicitKey
-	if key == "" && base == cfg.EngineURL {
-		key = cfg.APIKey
-	}
-	if key == "" {
-		key = os.Getenv("THREADIFY_API_KEY")
-	}
-	if key == "" {
-		return client{}, fmt.Errorf("set THREADIFY_API_KEY or run `threadify login`")
-	}
-	return client{base: base, key: key, timeout: timeout}, nil
-}
-
 // reorderRuleFlags moves flag tokens ahead of positional arguments so users can
 // write `threadify rule sync refunds.rulebook.ts --publish` naturally.
-func reorderRuleFlags(args []string) []string {
-	boolFlags := map[string]bool{
-		"--json": true, "--publish": true, "--yes": true, "--y": true, "-y": true, "--force": true,
-		"--help": true, "-h": true,
+func reorderRuleFlags(f *flag.FlagSet, args []string) ([]string, error) {
+	isBoolFlag := func(fl *flag.Flag) bool {
+		bf, ok := fl.Value.(interface{ IsBoolFlag() bool })
+		return ok && bf.IsBoolFlag()
 	}
 	var flagsPart, posPart []string
+	hasDashDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
+			hasDashDash = true
 			posPart = append(posPart, args[i+1:]...)
 			break
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
 			flagsPart = append(flagsPart, a)
-			if !strings.Contains(a, "=") && !boolFlags[a] && i+1 < len(args) {
-				flagsPart = append(flagsPart, args[i+1])
-				i++
+			raw := a[1:]
+			if strings.HasPrefix(raw, "-") {
+				raw = raw[1:]
 			}
+			if raw == "" || raw[0] == '-' || raw[0] == '=' {
+				continue
+			}
+			name, _, hasEq := strings.Cut(raw, "=")
+			if hasEq || name == "h" || name == "help" {
+				continue
+			}
+			fl := f.Lookup(name)
+			if fl == nil || isBoolFlag(fl) {
+				continue
+			}
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("flag needs an argument: %s", a)
+			}
+			flagsPart = append(flagsPart, args[i+1])
+			i++
 		} else {
 			posPart = append(posPart, a)
 		}
 	}
-	return append(flagsPart, posPart...)
+	if len(posPart) > 0 || hasDashDash {
+		flagsPart = append(flagsPart, "--")
+		flagsPart = append(flagsPart, posPart...)
+	}
+	return flagsPart, nil
 }
 
 func (c client) rulePull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
@@ -652,7 +655,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 	return nil
 }
 
-func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, in io.Reader, out io.Writer) error {
+func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
 	compiled, err := compileRulebookFile(filePath)
 	if err != nil {
 		return err
@@ -665,9 +668,14 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 	if publish && !yes {
 		// A rulebook that isn't on the Engine yet has no importers.
 		if reach, err := c.rulebookReach(ctx, compiled.Name); err == nil {
-			if len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0 {
-				fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned.\n",
-					compiled.Name, len(reach.FollowingLatest), len(reach.Pinned))
+			if len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0 || reach.HiddenImporters > 0 {
+				if reach.HiddenImporters > 0 {
+					fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned, %d hidden in other team(s).\n",
+						compiled.Name, len(reach.FollowingLatest), len(reach.Pinned), reach.HiddenImporters)
+				} else {
+					fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned.\n",
+						compiled.Name, len(reach.FollowingLatest), len(reach.Pinned))
+				}
 				for _, imp := range reach.FollowingLatest {
 					fmt.Fprintf(out, "  - %s (v%d, follows latest)\n", imp.Name, imp.Version)
 				}
@@ -675,6 +683,9 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 					if imp.PinnedVersion != nil {
 						fmt.Fprintf(out, "  - %s (v%d, pinned to v%d)\n", imp.Name, imp.Version, *imp.PinnedVersion)
 					}
+				}
+				if reach.HiddenImporters > 0 {
+					fmt.Fprintf(out, "  - %d importer(s) in other team(s) (hidden)\n", reach.HiddenImporters)
 				}
 				fmt.Fprint(out, "Publish to live? [y/N]: ")
 				line, _ := bufio.NewReader(in).ReadString('\n')
@@ -709,6 +720,9 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		"publish":     publish,
 		"origin":      "cli",
 		"gitCommit":   gitCommit,
+	}
+	if trimmedTeam := strings.TrimSpace(team); trimmedTeam != "" {
+		payload["team"] = trimmedTeam
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

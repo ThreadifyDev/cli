@@ -194,6 +194,9 @@ threadify rule diff threadify/rulebooks/refund_review.rulebook.ts
 # 5. Compile and upload as a Draft version (safe default)
 threadify rule sync threadify/rulebooks/refund_review.rulebook.ts
 
+# Admins creating a new rulebook for a specific team (check slugs with `threadify teams list`):
+threadify rule sync threadify/rulebooks/refund_review.rulebook.ts --team payments
+
 # Or promote straight to Live (only when the user asks to publish;
 # publish imported shared rulebooks live before live threads depend on them)
 threadify rule sync threadify/rulebooks/refund_review.rulebook.ts --publish --yes
@@ -238,3 +241,14 @@ query($id: ID!) {
 
 Rulebook versions follow `draft` → `testing` → `live` → `replaced` / `archived`.
 Running threads remain pinned to the version they started with.
+
+## Team ownership
+
+- Every rulebook belongs to one team. Non-admins create, view, and sync
+  rulebooks only in their own team.
+- Admins default to the `Default` team when creating a new rulebook, or pass
+  `--team <slug>` (team slug or ID; run `threadify teams list` to see slugs).
+- Threads started with a rulebook automatically include both the starter's team
+  and the rulebook's owning team.
+- Admins can move a rulebook between teams from the dashboard (**Move to team**)
+  or `PUT /v1/rulebooks/:name/team` (optionally reassigning existing threads).

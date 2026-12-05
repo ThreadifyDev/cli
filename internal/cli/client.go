@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -17,9 +19,87 @@ import (
 
 const maxResponse = 16 << 20
 
+type httpError struct {
+	Status int
+	Body   string
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("Engine HTTP %d: %s", e.Status, e.Body)
+}
+
 type client struct {
 	base, key string
 	timeout   time.Duration
+}
+
+type clientFlags struct {
+	endpoint string
+	key      string
+	timeout  time.Duration
+}
+
+func addClientFlags(fs *flag.FlagSet, cfg *clientFlags) {
+	defaultTimeout := cfg.timeout
+	if defaultTimeout <= 0 {
+		defaultTimeout = 30 * time.Second
+	}
+	fs.StringVar(&cfg.endpoint, "engine-url", "", "Engine base URL")
+	fs.StringVar(&cfg.endpoint, "api-url", "", "Engine base URL")
+	fs.StringVar(&cfg.key, "key", "", "API key override (prefer stdin or environment to avoid shell history)")
+	fs.DurationVar(&cfg.timeout, "timeout", defaultTimeout, "request timeout")
+}
+
+func resolveEndpoint(cfg configuration, endpoint string) string {
+	base := cfg.EngineURL
+	if env := os.Getenv("THREADIFY_ENGINE_URL"); env != "" {
+		base = env
+	}
+	if env := os.Getenv("THREADIFY_API_URL"); env != "" {
+		base = env
+	}
+	if endpoint != "" {
+		base = endpoint
+	}
+	return base
+}
+
+func resolveClientFromConfig(cfg configuration, flags clientFlags) (client, string, error) {
+	base := resolveEndpoint(cfg, flags.endpoint)
+	if base == "" {
+		return client{}, "", fmt.Errorf("set an Engine URL with `threadify config set api-url URL` or `threadify login --api-url URL`")
+	}
+	var err error
+	base, err = engineURL(base)
+	if err != nil {
+		return client{}, "", err
+	}
+	keySource := "flag"
+	key := flags.key
+	if key == "" && base == cfg.EngineURL {
+		key = cfg.APIKey
+		keySource = "saved_api_key"
+		if cfg.CredentialID != "" {
+			keySource = "managed_cli_login"
+		}
+	}
+	if key == "" {
+		key = os.Getenv("THREADIFY_API_KEY")
+		keySource = "THREADIFY_API_KEY"
+	}
+	if key == "" {
+		return client{}, "", fmt.Errorf("set THREADIFY_API_KEY or run `threadify login` / `threadify config set --api-key-stdin` for this Engine")
+	}
+	return client{base: base, key: key, timeout: flags.timeout}, keySource, nil
+}
+
+func resolveClient(flags clientFlags) (client, error) {
+	cfg, err := readConfig()
+	if err != nil {
+		return client{}, err
+	}
+	c, _, err := resolveClientFromConfig(cfg, flags)
+	return c, err
 }
 
 func engineURL(raw string) (string, error) {
@@ -62,7 +142,7 @@ func (c client) request(ctx context.Context, method, path, contentType string, b
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+		return nil, &httpError{Status: status, Body: redact(string(data), c.key)}
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return json.RawMessage(`{"ok":true}`), nil

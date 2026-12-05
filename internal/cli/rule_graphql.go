@@ -15,7 +15,7 @@ const rulebookQuery = `query Rulebook($name: String, $version: Int, $status: Str
   rulebook(name: $name, version: $version, status: $status) {
     rulebook { id name latestVersion liveVersion }
     version { ` + rulebookVersionFields + ` }
-    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } }
+    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } hiddenImporters }
   }
 }`
 
@@ -27,6 +27,7 @@ const rulebookReachQuery = `query RulebookReach($name: String!) {
   rulebookReach(name: $name) {
     followingLatest { name version status pinnedVersion }
     pinned { name version status pinnedVersion }
+    hiddenImporters
   }
 }`
 
@@ -196,7 +197,7 @@ func (c client) contractsRead(ctx context.Context, action, id, search string, li
   rulebook(id: $id, version: $version) {
     rulebook { id name description latestVersion liveVersion isOwner createdAt updatedAt }
     version { `+rulebookVersionFields+` rules { name description severity on before } createdAt publishedAt publishedBy }
-    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } }
+    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } hiddenImporters }
   }
 }`, vars)
 	default: // versions
@@ -204,7 +205,7 @@ func (c client) contractsRead(ctx context.Context, action, id, search string, li
   rulebookVersions(id: $id) {
     rulebook { id name description latestVersion liveVersion isOwner createdAt updatedAt }
     versions { id version status origin gitCommit contentHash createdAt createdBy publishedAt publishedBy imports { name version } }
-    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } }
+    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } hiddenImporters }
   }
 }`, map[string]any{"id": id})
 	}

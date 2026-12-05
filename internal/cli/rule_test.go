@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"flag"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -260,4 +262,127 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.Contains(t, graphQLOps, "rulebook")
 	require.Contains(t, graphQLOps, "rulebookTest")
 	require.Contains(t, graphQLOps, "rulebookReach")
+}
+
+func TestReorderRuleFlagsEdgeCases(t *testing.T) {
+	newFS := func() (*flag.FlagSet, *bool, *bool, *bool, *bool, *string) {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		pub := fs.Bool("publish", false, "")
+		jsonOut := fs.Bool("json", false, "")
+		yes := fs.Bool("yes", false, "")
+		force := fs.Bool("force", false, "")
+		team := fs.String("team", "", "")
+		return fs, pub, jsonOut, yes, force, team
+	}
+
+	t.Run("single-dash bool flags around positional file", func(t *testing.T) {
+		fs, pub, jsonOut, yes, force, team := newFS()
+		reordered, err := reorderRuleFlags(fs, []string{"-publish", "refunds.rulebook.ts", "-json", "-yes", "-force", "-team", "payments"})
+		require.NoError(t, err)
+		require.NoError(t, fs.Parse(reordered))
+		require.True(t, *pub)
+		require.True(t, *jsonOut)
+		require.True(t, *yes)
+		require.True(t, *force)
+		require.Equal(t, "payments", *team)
+		require.Equal(t, []string{"refunds.rulebook.ts"}, fs.Args())
+	})
+
+	t.Run("trailing valueless --team does not hijack earlier positional file", func(t *testing.T) {
+		for _, flagTok := range []string{"--team", "-team"} {
+			fs, _, _, _, _, _ := newFS()
+			_, err := reorderRuleFlags(fs, []string{"refunds.rulebook.ts", flagTok})
+			require.Error(t, err)
+			require.ErrorContains(t, err, "flag needs an argument")
+		}
+	})
+
+	t.Run("double dash preserves hyphenated positional path", func(t *testing.T) {
+		fs, pub, _, _, _, _ := newFS()
+		reordered, err := reorderRuleFlags(fs, []string{"-publish", "--", "-weird.rulebook.ts"})
+		require.NoError(t, err)
+		require.NoError(t, fs.Parse(reordered))
+		require.True(t, *pub)
+		require.Equal(t, []string{"-weird.rulebook.ts"}, fs.Args())
+	})
+}
+
+func TestRuleTeamFlagRejectedOnNonSyncSubcommands(t *testing.T) {
+	hits := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
+
+	for _, args := range [][]string{
+		{"rule", "init", "checkout", "--team", "payments"},
+		{"rule", "setup", "--team", "payments"},
+		{"rule", "pull", "refunds", "--team", "payments"},
+		{"rule", "diff", "refunds@1", "refunds@2", "--team", "payments"},
+		{"rule", "test", "refunds.rulebook.ts", "--team", "payments"},
+		{"rule", "pull", "--team="},
+	} {
+		_, err := invoke(t, "", args...)
+		require.Error(t, err, args)
+		require.ErrorContains(t, err, "--team is only supported by `threadify rule sync`")
+	}
+
+	// Trailing valueless --team on sync fails cleanly without making requests.
+	_, err := invoke(t, "", "rule", "sync", "refunds.rulebook.ts", "--team")
+	require.ErrorContains(t, err, "flag needs an argument")
+	require.Zero(t, hits)
+}
+
+func TestRuleSyncPublishPromptsForHiddenImporters(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("THREADIFY_API_URL", "")
+
+	var reachQuery string
+	syncHits := 0
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		reply := func(data any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": data}) }
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/graphql":
+			var req struct {
+				Query string `json:"query"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch {
+			case strings.Contains(req.Query, "rulesSdk"):
+				reply(map[string]any{"rulesSdk": map[string]string{"types": testRuleTypes, "etag": "e"}})
+			case strings.Contains(req.Query, "rulebookReach"):
+				reachQuery = req.Query
+				reply(map[string]any{"rulebookReach": map[string]any{
+					"followingLatest": []any{},
+					"pinned":          []any{},
+					"hiddenImporters": 2,
+				}})
+			default:
+				t.Fatalf("unexpected GraphQL query: %s", req.Query)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/v1/rulebooks/sync":
+			syncHits++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"contract": map[string]any{"id": "c1", "name": "payments", "latestVersion": 2},
+				"version":  map[string]any{"id": "v2", "version": 2, "status": "live", "contractName": "payments"},
+			})
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+
+	file := filepath.Join(t.TempDir(), "payments.rulebook.ts")
+	require.NoError(t, os.WriteFile(file, []byte(samplePaymentsTS), 0o644))
+
+	// Declining cancels publish and mentions hidden cross-team importers.
+	out, err := invoke(t, "n\n", "rule", "sync", file, "-publish")
+	require.ErrorContains(t, err, "publish cancelled")
+	require.Contains(t, reachQuery, "hiddenImporters")
+	require.Contains(t, out, "2 hidden in other team(s)")
+	require.Contains(t, out, "2 importer(s) in other team(s)")
+	require.Zero(t, syncHits)
+
+	// Confirming proceeds with publish.
+	out, err = invoke(t, "y\n", "rule", "sync", file, "-publish")
+	require.NoError(t, err)
+	require.Contains(t, out, "Published payments v2 (live)")
+	require.Equal(t, 1, syncHits)
 }
