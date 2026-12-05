@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 )
 
 const help = `Threadify management CLI
@@ -34,6 +32,13 @@ const help = `Threadify management CLI
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
   threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify profile init <slug> [--dir threadify/profiles] [--json]
+  threadify profile setup [--dir .] [--json]
+  threadify profile pull [slug] [--version N] [--dir threadify/profiles] [--force] [--json]
+  threadify profile diff [file | slug@v1 slug@v2] [--against N] [--json]
+  threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
+  threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify profile publish <slug> --version N [--json]
   threadify teams list [--include-deleted] [--json]
   threadify ai status [--json]
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
@@ -48,8 +53,6 @@ const help = `Threadify management CLI
   threadify contracts update --id ID --file rulebook.js
   threadify contracts versions --id ID
   threadify contracts delete --id ID --yes
-  threadify profile-types create --file customers.yaml
-  threadify profile-types list
   threadify profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
   threadify profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
   threadify profiles get --id ID
@@ -67,19 +70,15 @@ const help = `Threadify management CLI
   threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
-Skill installation and rule init are local and do not require an Engine URL or credential.
+Skill installation, rule init and profile init are local and do not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
 (default $HOME/.config/threadify/cli.yaml; separate from server config.yaml).
 Use --file - to read stdin. Output is JSON; failures exit nonzero.
-Use 'threadify rule sync' for TypeScript rulebooks. Profile types accept YAML or JSON:
-  name: Customers
-  type: [customer_id]
-  description: Customer workflows
+Use 'threadify rule sync' for TypeScript rulebooks and 'threadify profile sync' for TypeScript entity profiles.
 Profiles can be created explicitly; repeated type/ref pairs update the name and retain their ID.
 Profiles also appear automatically from matching refs on threads.
-Custom metric definitions remain managed through the Web API.
 `
 
 // Run executes client commands. Neither configuration loading nor --help starts
@@ -102,6 +101,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			return runRuleCommand(ctx, "help", nil, in, out, stderr)
 		}
 		return runRuleCommand(ctx, rest[0], rest[1:], in, out, stderr)
+	}
+	if group == "profile" {
+		if len(rest) == 0 {
+			return runProfileCommand(ctx, "help", nil, in, out, stderr)
+		}
+		return runProfileCommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
 	if group == "ai" {
 		if len(rest) == 0 {
@@ -183,7 +188,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status reason",
-		"profile-types create": "file", "profile-types list": "", "profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
+		"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
 		"threads resolve": "thread-key label contract role refs tags", "threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
 	}
 	command := group + " " + action
@@ -397,29 +402,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			method = "DELETE"
 		}
 		result, err = c.request(ctx, method, path, "application/yaml", body)
-	case "profile-types":
-		if action == "list" {
-			result, err = c.graphql(ctx, `query { entityProfileTypes { id name type description createdAt } }`, nil)
-		} else {
-			data, e := readFile()
-			if e != nil {
-				return e
-			}
-			var value any
-			// YAML decoder rejects malformed documents; JSON encoding rejects non-string map keys.
-			dec := yaml.NewDecoder(strings.NewReader(string(data)))
-			if e = dec.Decode(&value); e != nil {
-				return fmt.Errorf("invalid profile type YAML/JSON: %w", e)
-			}
-			if e = dec.Decode(new(any)); e != io.EOF {
-				return fmt.Errorf("expected one profile type document")
-			}
-			body, e := json.Marshal(value)
-			if e != nil {
-				return fmt.Errorf("profile type must use string keys: %w", e)
-			}
-			result, err = c.request(ctx, "POST", "/v1/entity-profile-types", "application/json", body)
-		}
 	case "profiles":
 		if action == "create" {
 			if e := require(*typeID, "type-id"); e != nil {

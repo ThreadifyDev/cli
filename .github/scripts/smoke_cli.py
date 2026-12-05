@@ -20,7 +20,6 @@ def verify_archive(archive):
     expected = {
         binary,
         "CLI.md",
-        "examples/customers.yaml",
         "examples/checkout.yaml",
         "skills/threadify-cli/SKILL.md",
         "skills/threadify-cli/agents/openai.yaml",

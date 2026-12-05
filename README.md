@@ -54,8 +54,8 @@ compatibility.
 
 Download a release archive for Apple Silicon macOS, x86-64 Linux or x86-64
 Windows, verify it against `checksums.txt`, extract it and put `threadify`
-(`threadify.exe` on Windows) on your PATH. Archives include this guide, example
-contract/profile-type YAML, and a portable coding-agent skill.
+(`threadify.exe` on Windows) on your PATH. Archives include this guide, an
+example contract YAML, and a portable coding-agent skill.
 
 ## Connect and sign in
 
@@ -234,22 +234,35 @@ Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks.
 Deletion requires `--yes`. Rulebook validation and permissions are enforced by
 the Engine.
 
-### Entity profile types and profiles
+### Entity profile definitions and profiles
 
 Profiles bring together the workflows associated with a customer, order or other
-entity. Choose the reference key your services use to identify it.
-
-Define `customers.yaml`:
-
-```yaml
-name: Customers
-type: [customer_id]
-description: Customer workflows
-```
+entity. Manage TypeScript entity profile definitions (`@threadify/profiles`)
+directly from your repo without Node.js (compiled locally via embedded `esbuild`):
 
 ```sh
-threadify profile-types create --file customers.yaml
-threadify profile-types list
+threadify profile init customers                                     # Create threadify/profiles/customers.profile.ts
+threadify profile setup                                              # Refresh editor types (optional)
+threadify profile pull [slug] [--version N]                          # Pull profile definition(s) into threadify/profiles/
+threadify profile diff threadify/profiles/customers.profile.ts [--against N]
+threadify profile diff customers@1 customers@2                       # Compare two remote versions
+threadify profile test threadify/profiles/customers.profile.ts --range 30d --limit 5 [--show-sql]
+threadify profile sync threadify/profiles/customers.profile.ts       # Uploads a Draft version by default
+threadify profile publish customers --version 1                      # Promotes a version to Live
+threadify profile sync threadify/profiles/customers.profile.ts --publish
+threadify profile sync [threadify/profiles] [--yes]                  # Syncs every changed profile in a folder after one preview
+```
+
+`init` works without an Engine URL or login and never overwrites an existing file.
+Connected profile commands automatically download missing editor types into
+`.threadify/profiles.d.ts` and create a missing `.threadify/tsconfig.json`.
+A profile definition can match one to five reference keys (`refs`), define custom
+metrics (`query`, `agg`, `col`, `and`), and configure an `overview: view(...)`
+layout.
+
+Manage explicit runtime entity profile instances with `threadify profiles`:
+
+```sh
 threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name 'Jane Doe'
 threadify profiles list --type Customers
 threadify profiles get --type Customers --ref-value CUST-001
@@ -257,17 +270,18 @@ threadify profiles get --id PROFILE_ID
 threadify profiles history --id PROFILE_ID
 ```
 
-Use the ID returned by `profile-types create` for `TYPE_ID`. A profile type can
-match one to five reference keys. With this definition, threads carrying a
-`customer_id` reference contribute to that customer's profile.
+Use the profile definition ID returned by `profile sync --json` (or GraphQL
+`profileDefinitions`) for `TYPE_ID`. With a live `customers` definition matching
+`customer_id`, threads carrying a `customer_id` reference contribute to that
+customer's profile automatically.
 
 Create a named profile before activity arrives, or let Threadify create it from
 matching references. Repeating `profiles create` for the same type and reference
 updates its name while keeping its ID. New activity may take a moment to appear.
-Configure metrics and edit profile types under **Entity Profiles** in the dashboard.
 
-Creating types requires `entity_profile_type.create`; creating or naming profiles
-requires `entity_profile_type.update`. Your installation's profile limits apply.
+Creating or syncing profile definitions requires `entity_profile_type.create` /
+`entity_profile_type.update`; creating or naming profiles requires
+`entity_profile_type.update`. Your installation's profile limits apply.
 
 ### Threads and references
 
@@ -355,7 +369,7 @@ Configure repository variables `THREADIFY_ENGINE_REPOSITORY` (default
 `creativeJoe007/ThreadifyEngine`) and `THREADIFY_ENGINE_REF` (default `main`; pin
 a compatible commit for reproducible releases). For a private Engine repository,
 set a read-only `THREADIFY_ENGINE_READ_TOKEN` secret. This CLI needs an Engine
-revision with `/auth/cli/*`, `/v1/entity-profile-types`, `/v1/entity-profiles` and
+revision with `/auth/cli/*`, `/v1/profiles/sync`, `/v1/entity-profiles` and
 support for `THREADIFY_E2E_CLI_BINARY` in the Engine E2E harness. Publish those
 Engine changes before enabling releases here. The browser approval UI must also
 be deployed for interactive login.

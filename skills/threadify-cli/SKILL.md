@@ -1,6 +1,6 @@
 ---
 name: threadify-cli
-description: Model, test, and sync TypeScript code rulebooks (@threadify/rules) and entity profiles in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, backtesting/diffing/syncing rulebooks, defining an entity profile type, creating or finding an entity profile, or connecting customer and business identities to Threads through refs. Do not use as a generic CLI command reference or for Engine administration.
+description: Model, test, and sync TypeScript code rulebooks (@threadify/rules) and entity profiles (@threadify/profiles) in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, backtesting/diffing/syncing rulebooks or entity profiles, defining an entity profile type, creating or finding an entity profile, or connecting customer and business identities to Threads through refs. Do not use as a generic CLI command reference or for Engine administration.
 ---
 
 # Deliver outcomes with Threadify
@@ -38,19 +38,35 @@ when the user explicitly asks for a draft.
      importing `rulebook` and `buildRule` from `@threadify/rules`. Use
      `threadify rule init <name>` for an empty scaffold; connected rule commands
      automatically fetch missing `.threadify/rules.d.ts` editor types.
-   - For entity profile types, write a YAML file (or pass with `--file -`).
+   - For entity profiles, write a `.profile.ts` file under `threadify/profiles/`
+     importing `profile` (and optionally `query`, `agg`, `col`, `and`, `view`)
+     from `@threadify/profiles`. Use `threadify profile init <slug>` for a
+     starter scaffold; connected profile commands automatically fetch missing
+     `.threadify/profiles.d.ts` editor types.
 4. Validate before publishing:
-   - Run `threadify rule test <file>` to backtest against historical threads
-     and `threadify rule diff <file>` to inspect changes before syncing.
-   - `threadify rule sync <file>` compiles TypeScript locally (embedded
-     `esbuild`, no Node.js required) and uploads a **draft** version by default;
-     only pass `--publish` when the user asks to promote it live immediately.
-     New rulebooks belong to the caller's team (admins default to `Default`, or
-     pass `--team <slug>` to assign a specific team).
-     `threadify rule sync <folder>` (default `threadify/rulebooks`) previews which
-     rulebooks changed and their new versions, then asks once; `--y` confirms.
+   - For rulebooks, run `threadify rule test <file>` to backtest against
+     historical threads and `threadify rule diff <file>` to inspect changes
+     before syncing. `threadify rule sync <file>` compiles TypeScript locally
+     (embedded `esbuild`, no Node.js required) and uploads a **draft** version
+     by default; only pass `--publish` when the user asks to promote it live
+     immediately. New rulebooks belong to the caller's team (admins default to
+     `Default`, or pass `--team <slug>` to assign a specific team).
+     `threadify rule sync <folder>` (default `threadify/rulebooks`) previews
+     which rulebooks changed and their new versions, then asks once; `--y`
+     confirms.
+   - For entity profiles, run `threadify profile test <file>` to backtest entity
+     matching and metric queries against historical threads and
+     `threadify profile diff <file>` to inspect changes before syncing.
+     `threadify profile sync <file>` compiles TypeScript locally (embedded
+     `esbuild`) and uploads a **draft** version by default (`--team <slug>` for
+     admins); pass `--publish` or run
+     `threadify profile publish <slug> --version N` only when the user asks to
+     promote it live. `threadify profile sync <folder>` (default
+     `threadify/profiles`) previews changes and asks once (`--yes` confirms);
+     `threadify profile pull [slug]` pulls remote definitions locally.
 5. After a successful write, verify the stored result (`contracts list` /
-   `contracts versions` or profile read). Report the business result and stable
+   `contracts versions`, `profile pull` / `profile diff`, or `profiles list` /
+   `profiles get` / `profiles history`). Report the business result and stable
    identifier, not a transcript of commands.
 
 ## Operational invariants

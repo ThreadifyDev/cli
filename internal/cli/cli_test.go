@@ -59,10 +59,12 @@ func TestContractsAndProfileWrites(t *testing.T) {
 			require.Equal(t, "POST", method)
 		}
 	}
-	_, err := invoke(t, "name: Customers\ntype: [customer_id]\n", "profile-types", "create", "--file", "-")
+	_, err := invoke(t, "", "profiles", "create", "--type-id", "type-1", "--ref-value", "CUST-001", "--name", "Jane Doe")
 	require.NoError(t, err)
-	require.Equal(t, "/proxy/v1/entity-profile-types", path)
-	require.JSONEq(t, `{"name":"Customers","type":["customer_id"]}`, string(data))
+	require.Equal(t, "PUT", method)
+	require.Equal(t, "/proxy/v1/entity-profiles", path)
+	require.Equal(t, "application/json", content)
+	require.JSONEq(t, `{"type_id":"type-1","ref_value":"CUST-001","name":"Jane Doe"}`, string(data))
 }
 
 func TestGraphQLVariablesAndVerificationExit(t *testing.T) {
@@ -103,7 +105,7 @@ func TestRequestFailuresAndRedirectProtection(t *testing.T) {
 	})
 	for _, mode := range []string{"redirect", "graphql", "http", "invalid"} {
 		response = mode
-		_, err := invoke(t, "", "profile-types", "list")
+		_, err := invoke(t, "", "profiles", "list", "--type", "Customers")
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "test-private-key")
 	}
@@ -111,7 +113,9 @@ func TestRequestFailuresAndRedirectProtection(t *testing.T) {
 }
 
 func TestConfigPermissionsAndEndpointCredentialIsolation(t *testing.T) {
-	server := setup(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"entityProfileTypes":[]}}`) })
+	server := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"entityProfilesByType":{"totalCount":0,"items":[]}}}`)
+	})
 	t.Setenv("THREADIFY_ENGINE_URL", "")
 	t.Setenv("THREADIFY_API_KEY", "")
 	output, err := invoke(t, "secret-from-stdin\n", "config", "set", "--engine-url", server+"/proxy/", "--api-key-stdin")
@@ -120,9 +124,9 @@ func TestConfigPermissionsAndEndpointCredentialIsolation(t *testing.T) {
 	info, err := os.Stat(configPath())
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
-	_, err = invoke(t, "", "profile-types", "list")
+	_, err = invoke(t, "", "profiles", "list", "--type", "Customers")
 	require.NoError(t, err)
-	_, err = invoke(t, "", "profile-types", "list", "--engine-url", "https://another.example")
+	_, err = invoke(t, "", "profiles", "list", "--type", "Customers", "--engine-url", "https://another.example")
 	require.ErrorContains(t, err, "API_KEY")
 	_, err = invoke(t, "", "config", "set", "--engine-url", "https://another.example")
 	require.NoError(t, err)
@@ -205,7 +209,7 @@ func TestBadArgumentsMakeNoRequests(t *testing.T) {
 	hits := 0
 	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
 	for _, args := range [][]string{
-		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"skills", "install"}, {"skills", "install", "--agent", "chatgpt"}, {"skills", "install", "--agent", "codex", "--project", "--user"}, {"unknown", "list"},
+		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"skills", "install"}, {"skills", "install", "--agent", "chatgpt"}, {"skills", "install", "--agent", "codex", "--project", "--user"}, {"profile-types", "list"}, {"profile-types", "create", "--file", "-"}, {"unknown", "list"},
 	} {
 		_, err := invoke(t, "", args...)
 		require.Error(t, err, args)

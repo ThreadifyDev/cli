@@ -161,6 +161,9 @@ func runThreadsDelete(ctx context.Context, args []string, in io.Reader, out, std
 	for {
 		batch, err := postThreadsDelete(ctx, c, payload)
 		if err != nil {
+			if summary.Deleted > 0 {
+				return fmt.Errorf("deleted %d thread(s) before the error: %w", summary.Deleted, err)
+			}
 			return err
 		}
 		if first {
