@@ -39,6 +39,15 @@ const help = `Threadify management CLI
   threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
+  threadify workflow init <name> [--dir threadify/workflows] [--json]
+  threadify workflow setup [--dir .] [--json]
+  threadify workflow pull [name] [--version N] [--dir threadify/workflows] [--force] [--json]
+  threadify workflow diff [file | name@v1 name@v2] [--against N] [--json]
+  threadify workflow test <file> [--thread-id ID] [--event TYPE] [--step NAME] [--contract NAME] [--payload JSON] [--mock-http JSON] [--live-http] [--json]
+  threadify workflow sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify workflow publish <name> --version N [--json]
+  threadify workflow runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
+  threadify workflow graph [--contract <name>] [--include-drafts] [--json]
   threadify teams list [--include-deleted] [--json]
   threadify ai status [--json]
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
@@ -70,7 +79,7 @@ const help = `Threadify management CLI
   threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
-Skill installation, rule init and profile init are local and do not require an Engine URL or credential.
+Skill installation, rule init, profile init and workflow init are local and do not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
@@ -107,6 +116,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			return runProfileCommand(ctx, "help", nil, in, out, stderr)
 		}
 		return runProfileCommand(ctx, rest[0], rest[1:], in, out, stderr)
+	}
+	if group == "workflow" {
+		if len(rest) == 0 {
+			return runWorkflowCommand(ctx, "help", nil, in, out, stderr)
+		}
+		return runWorkflowCommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
 	if group == "ai" {
 		if len(rest) == 0 {

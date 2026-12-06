@@ -40,7 +40,7 @@ func TestSubcommandHelpShowsScopedUsage(t *testing.T) {
 	if strings.Contains(topHelp, "profile-types") {
 		t.Fatalf("top-level help must not mention removed profile-types command, got:\n%s", topHelp)
 	}
-	for _, want := range []string{"threadify profile init", "threadify profile sync", "threadify profiles create", "threadify profiles list"} {
+	for _, want := range []string{"threadify profile init", "threadify profile sync", "threadify profiles create", "threadify profiles list", "threadify workflow init", "threadify workflow sync", "threadify workflow graph"} {
 		if !strings.Contains(topHelp, want) {
 			t.Fatalf("expected %q in top-level help, got:\n%s", want, topHelp)
 		}
