@@ -108,14 +108,30 @@ type workflowTestHTTPCallDTO struct {
 	Error     string `json:"error,omitempty"`
 }
 
+type workflowTestFusedCallDTO struct {
+	Seq            int    `json:"seq"`
+	StepName       string `json:"stepName"`
+	CallIdx        int    `json:"callIdx,omitempty"`
+	Operation      string `json:"operation"`
+	Kind           string `json:"kind,omitempty"`
+	AppID          string `json:"appId,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	Status         int    `json:"status,omitempty"`
+	Mocked         bool   `json:"mocked,omitempty"`
+	Simulated      bool   `json:"simulated,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
 type workflowTestRespDTO struct {
-	Workflow      string                    `json:"workflow"`
-	DeclaredSteps []string                  `json:"declaredSteps"`
-	Steps         []workflowTestStepDTO     `json:"steps"`
-	HTTPCalls     []workflowTestHTTPCallDTO `json:"httpCalls"`
-	ExtractedRefs map[string]string         `json:"extractedRefs,omitempty"`
-	DurationMs    int64                     `json:"durationMs"`
-	Error         string                    `json:"error,omitempty"`
+	Workflow         string                     `json:"workflow"`
+	DeclaredSteps    []string                   `json:"declaredSteps"`
+	DeclaredFusedOps []string                   `json:"declaredFusedOps,omitempty"`
+	Steps            []workflowTestStepDTO      `json:"steps"`
+	HTTPCalls        []workflowTestHTTPCallDTO  `json:"httpCalls"`
+	FusedCalls       []workflowTestFusedCallDTO `json:"fusedCalls"`
+	ExtractedRefs    map[string]string          `json:"extractedRefs,omitempty"`
+	DurationMs       int64                      `json:"durationMs"`
+	Error            string                     `json:"error,omitempty"`
 }
 
 type workflowRunStepDTO struct {

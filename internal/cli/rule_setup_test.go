@@ -275,3 +275,46 @@ func TestExplicitRuleSetupAddsTSConfigToDefaultRulebooks(t *testing.T) {
 	require.Contains(t, out, "so editors resolve @threadify/rules")
 	require.FileExists(t, filepath.Join(root, defaultRulebooksDir, "tsconfig.json"))
 }
+
+func TestRuleSetupGeneratesWorkflowTypesFromRemoteAndLocal(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("THREADIFY_API_URL", "")
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Query string }
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		if strings.Contains(req.Query, "rulesSdk") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"rulesSdk": map[string]string{"types": testRuleTypes, "etag": "new"}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"workflows": map[string]any{
+				"items": []map[string]any{
+					{"name": "page_finance", "description": "Page finance on dispute"},
+				},
+				"totalCount": 1,
+			},
+		}})
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultWorkflowsDir), 0755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, defaultWorkflowsDir, "send-receipt.workflow.ts"),
+		[]byte(`import { workflow } from "@threadify/workflows"; export default workflow("send_receipt", { description: "Email order receipt", run() {} });`),
+		0644,
+	))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultRulebooksDir), 0755))
+
+	out, err := invoke(t, "", "rule", "setup", "--dir", root)
+	require.NoError(t, err)
+	require.Contains(t, out, "Generated rulebook workflow types (2 workflows)")
+
+	dts, err := os.ReadFile(filepath.Join(root, ".threadify", "types", "rulebook-workflows.d.ts"))
+	require.NoError(t, err)
+	require.Contains(t, string(dts), `/** Page finance on dispute */`)
+	require.Contains(t, string(dts), `"page_finance": Record<string, Json>;`)
+	require.Contains(t, string(dts), `/** Email order receipt */`)
+	require.Contains(t, string(dts), `"send_receipt": Record<string, Json>;`)
+
+	tsconfig, err := os.ReadFile(filepath.Join(root, defaultRulebooksDir, "tsconfig.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(tsconfig), `../../.threadify/types/rulebook-workflows.d.ts`)
+}

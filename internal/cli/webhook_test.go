@@ -1,0 +1,171 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWebhookInitTestSyncAndPullCLI(t *testing.T) {
+	tmp := t.TempDir()
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	var syncedCompiled, syncedSource string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/webhooks/sdk":
+			w.Header().Set("ETag", `"wh-etag-1"`)
+			_, _ = w.Write([]byte(embeddedWebhooksDTS))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/webhooks/types":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"connected": true,
+				"sources":   []string{"fused: billing-sdk"},
+				"events":    []string{"stripe.charge.disputed", "stripe.charge.succeeded"},
+				"types":     "import \"@threadify/webhooks\";\ndeclare module \"@threadify/webhooks\" { interface WebhookEvents { \"stripe.charge.disputed\": Record<string, any>; \"stripe.charge.succeeded\": Record<string, any>; } }\n",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/webhooks/test":
+			var req struct {
+				Compiled string         `json:"compiled"`
+				Event    string         `json:"event"`
+				Payload  map[string]any `json:"payload"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(req.Compiled, `@threadify/webhooks`) {
+				t.Fatalf("expected compiled bundle to import @threadify/webhooks, got:\n%s", req.Compiled)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"handler": map[string]any{
+					"name":   "stripe-charges",
+					"events": []string{"stripe.charge.disputed", "stripe.charge.succeeded"},
+				},
+				"event": req.Event,
+				"output": map[string]any{
+					"step":       "charge_disputed",
+					"status":     "failed",
+					"thread":     map[string]any{"refKey": "order_id", "value": "ord_1"},
+					"context":    map[string]string{"chargeId": "ch_1", "amount": "4200"},
+					"durationMs": 1,
+				},
+				"threadResolution": map[string]any{
+					"action":   "join_existing",
+					"threadId": "th_ord_1",
+					"contract": "order_flow",
+					"label":    "Order #1",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/webhooks/sync":
+			var req struct {
+				Source   string `json:"source"`
+				Compiled string `json:"compiled"`
+				Publish  bool   `json:"publish"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			syncedSource = req.Source
+			syncedCompiled = req.Compiled
+			liveVer := 1
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"created": true,
+				"handler": map[string]any{
+					"id":            "wh-1",
+					"name":          "stripe-charges",
+					"enabled":       true,
+					"latestVersion": 1,
+					"liveVersion":   &liveVer,
+					"events":        []string{"stripe.charge.disputed", "stripe.charge.succeeded"},
+				},
+				"version": map[string]any{
+					"id":          "ver-1",
+					"version":     1,
+					"status":      "live",
+					"events":      []string{"stripe.charge.disputed", "stripe.charge.succeeded"},
+					"source":      req.Source,
+					"contentHash": localSourceHash(req.Source),
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/webhooks/stripe-charges":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"handler": map[string]any{"name": "stripe-charges", "latestVersion": 1},
+				"version": map[string]any{
+					"version":     1,
+					"status":      "live",
+					"source":      syncedSource,
+					"contentHash": localSourceHash(syncedSource),
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	// 1. `threadify webhook init stripe-charges`
+	if err := Run(context.Background(), []string{"webhook", "init", "stripe-charges", "--api-url", srv.URL, "--key", "tlk_test"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("webhook init failed: %v\nstderr: %s", err, errOut.String())
+	}
+	whFile := filepath.Join("threadify", "webhooks", "stripe-charges.webhook.ts")
+	rawTS, err := os.ReadFile(whFile)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", whFile, err)
+	}
+	if !strings.Contains(string(rawTS), `on: ["stripe.charge.disputed", "stripe.charge.succeeded"]`) {
+		t.Fatalf("expected multi-event on[] starter in %s, got:\n%s", whFile, string(rawTS))
+	}
+	eventTypes, err := os.ReadFile(filepath.Join(".threadify", "types", "webhook-events.d.ts"))
+	if err != nil || !strings.Contains(string(eventTypes), `"stripe.charge.disputed"`) {
+		t.Fatalf("expected generated webhook-events.d.ts, got err=%v content=%s", err, string(eventTypes))
+	}
+
+	// 2. `threadify webhook test`
+	out.Reset()
+	errOut.Reset()
+	if err := Run(context.Background(), []string{
+		"webhook", "test", whFile,
+		"--event", "stripe.charge.disputed",
+		"--payload", `{"data":{"object":{"id":"ch_1","amount":4200,"metadata":{"order_id":"ord_1"}}}}`,
+		"--api-url", srv.URL, "--key", "tlk_test",
+	}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("webhook test failed: %v\nstderr: %s", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), `step "charge_disputed" [failed]`) ||
+		!strings.Contains(out.String(), `order_id = ord_1`) ||
+		!strings.Contains(out.String(), `would join existing thread th_ord_1 (rulebook: order_flow, label: Order #1)`) {
+		t.Fatalf("unexpected webhook test output:\n%s", out.String())
+	}
+
+	// 3. `threadify webhook sync --publish`
+	out.Reset()
+	errOut.Reset()
+	if err := Run(context.Background(), []string{
+		"webhook", "sync", whFile, "--publish",
+		"--api-url", srv.URL, "--key", "tlk_test",
+	}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("webhook sync failed: %v\nstderr: %s", err, errOut.String())
+	}
+	if syncedCompiled == "" || !strings.Contains(out.String(), `Synced webhook "stripe-charges" v1 [live]`) {
+		t.Fatalf("unexpected webhook sync output:\n%s", out.String())
+	}
+
+	// 4. Forbidden cross-package import is rejected by esbuild compiler
+	if _, err := compileWebhookSource(`import { workflow } from "@threadify/workflows";`, "bad.webhook.ts"); err == nil {
+		t.Fatal("expected importing @threadify/workflows inside a webhook to fail")
+	}
+}

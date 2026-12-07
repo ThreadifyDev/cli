@@ -155,6 +155,8 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 					},
 					"reach": map[string]any{"followingLatest": []any{}, "pinned": []any{}},
 				}})
+			case strings.Contains(req.Query, "workflows("):
+				reply(w, map[string]any{"workflows": map[string]any{"totalCount": 0, "items": []any{}}})
 			default:
 				t.Errorf("unexpected GraphQL query: %s", req.Query)
 				reply(w, map[string]any{})

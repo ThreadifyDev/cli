@@ -17,11 +17,10 @@ import (
 
 const workflowHelp = `Threadify hosted workflow commands
 
-  threadify workflow init <name> [--dir threadify/workflows] [--json]
-  threadify workflow setup [--dir .] [--json]
+  threadify workflow init [name] [--dir threadify/workflows] [--team <slug>] [--json]
   threadify workflow pull [name] [--version N] [--dir threadify/workflows] [--force] [--json]
   threadify workflow diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify workflow test <file> [--input JSON] [--thread-id ID] [--mock-http JSON] [--live-http] [--json]
+  threadify workflow test <file> [--input JSON] [--thread-id ID] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
   threadify workflow sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify workflow publish <name> --version N [--json]
   threadify workflow runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
@@ -32,7 +31,9 @@ workflow sync creates a draft version by default; pass --publish or run
 workflow sync with a folder (default threadify/workflows) finds every .workflow.ts,
 shows which workflows changed and the versions that would be created, then asks
 once. --yes (or --y) skips the prompt.
-workflow init creates a local starter without requiring login and never overwrites a file.
+workflow init <name> scaffolds a starter .workflow.ts and installs/refreshes local
+@threadify/workflows + connected Fused App editor types; run 'threadify workflow init'
+without a name to refresh types in-place.
 `
 
 // runWorkflowCommand executes `threadify workflow <action> ...`.
@@ -68,6 +69,8 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 	contract := f.String("contract", "", "contract/rulebook filter for workflow graph")
 	mockHTTP := f.String("mock-http", "{}", "mock HTTP responses JSON map")
 	liveHTTP := f.Bool("live-http", false, "allow real outbound HTTP during dry-run test")
+	mockFused := f.String("mock-fused", "", "mock Fused operation responses JSON file path or JSON map")
+	liveFused := f.Bool("live-fused", false, "allow real outbound Fused calls during dry-run test")
 	status := f.String("status", "", "filter runs by status (queued|running|completed|failed)")
 	limit := f.Int("limit", 50, "maximum runs to return")
 	includeDrafts := f.Bool("include-drafts", false, "include draft rulebooks and workflows in flow graph")
@@ -92,14 +95,25 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 			teamSet = true
 		}
 	})
-	if teamSet && action != "sync" {
-		return fmt.Errorf("--team is only supported by `threadify workflow sync`")
+	if teamSet && action != "sync" && action != "init" && action != "setup" {
+		return fmt.Errorf("--team is only supported by `threadify workflow sync` and `threadify workflow init`")
 	}
 	pos := f.Args()
 
 	if action == "init" {
-		if len(pos) != 1 {
-			return fmt.Errorf("workflow init requires a name, for example: threadify workflow init notify-slack")
+		if len(pos) > 1 {
+			return fmt.Errorf("workflow init accepts at most one workflow name, for example: threadify workflow init notify-slack")
+		}
+		if len(pos) == 0 {
+			targetDir := *dir
+			if targetDir == "" {
+				targetDir = "."
+			}
+			var c client
+			if resolved, err := resolveClient(cf); err == nil {
+				c = resolved
+			}
+			return c.workflowSetup(ctx, targetDir, *team, *jsonOut, out)
 		}
 		targetDir := *dir
 		if targetDir == "" {
@@ -112,7 +126,7 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 		if c, err := resolveClient(cf); err == nil {
 			connected = &c
 		}
-		autoWorkflowSetup(ctx, connected, targetDir, stderr)
+		autoWorkflowSetupWithTeam(ctx, connected, targetDir, *team, stderr)
 		return nil
 	}
 
@@ -125,7 +139,7 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 		if resolved, err := resolveClient(cf); err == nil {
 			c = resolved
 		}
-		return c.workflowSetup(ctx, targetDir, *jsonOut, out)
+		return c.workflowSetup(ctx, targetDir, *team, *jsonOut, out)
 	}
 
 	c, err := resolveClient(cf)
@@ -168,6 +182,8 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 			StepName:  *stepName,
 			MockHTTP:  *mockHTTP,
 			LiveHTTP:  *liveHTTP,
+			MockFused: *mockFused,
+			LiveFused: *liveFused,
 			JSONOut:   *jsonOut,
 		}, out)
 	case "sync":
@@ -373,6 +389,8 @@ type workflowTestOpts struct {
 	StepName  string
 	MockHTTP  string
 	LiveHTTP  bool
+	MockFused string
+	LiveFused bool
 	JSONOut   bool
 }
 
@@ -393,10 +411,31 @@ func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workf
 			return fmt.Errorf("invalid --mock-http JSON: %w", err)
 		}
 	}
+	var mockFusedMap map[string]any
+	if rawMockFused := strings.TrimSpace(opts.MockFused); rawMockFused != "" && rawMockFused != "{}" {
+		fusedBytes := []byte(rawMockFused)
+		if strings.HasPrefix(rawMockFused, "@") {
+			fBytes, rErr := os.ReadFile(strings.TrimPrefix(rawMockFused, "@"))
+			if rErr != nil {
+				return fmt.Errorf("read --mock-fused file: %w", rErr)
+			}
+			fusedBytes = fBytes
+		} else if !strings.HasPrefix(rawMockFused, "{") {
+			fBytes, rErr := os.ReadFile(rawMockFused)
+			if rErr != nil {
+				return fmt.Errorf("read --mock-fused file %q: %w", rawMockFused, rErr)
+			}
+			fusedBytes = fBytes
+		}
+		if err := json.Unmarshal(fusedBytes, &mockFusedMap); err != nil {
+			return fmt.Errorf("invalid --mock-fused JSON: %w", err)
+		}
+	}
 	req := map[string]any{
-		"compiled": compiled.Compiled,
-		"source":   compiled.Source,
-		"liveHttp": opts.LiveHTTP,
+		"compiled":  compiled.Compiled,
+		"source":    compiled.Source,
+		"liveHttp":  opts.LiveHTTP,
+		"liveFused": opts.LiveFused,
 	}
 	if opts.ThreadID != "" {
 		req["threadId"] = opts.ThreadID
@@ -415,6 +454,9 @@ func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workf
 	}
 	if len(mockMap) > 0 {
 		req["mockHttp"] = mockMap
+	}
+	if len(mockFusedMap) > 0 {
+		req["mockFused"] = mockFusedMap
 	}
 
 	resp, err := c.workflowTest(ctx, req)
@@ -449,6 +491,22 @@ func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workf
 				mode = "simulated"
 			}
 			fmt.Fprintf(out, "    - [%s] %s %s -> %d (%s)\n", call.StepName, call.Method, call.URL, call.Status, mode)
+		}
+	}
+	if len(resp.FusedCalls) > 0 {
+		fmt.Fprintf(out, "  Outbound Fused calls (%d):\n", len(resp.FusedCalls))
+		for _, call := range resp.FusedCalls {
+			mode := "live"
+			if call.Mocked {
+				mode = "mocked"
+			} else if call.Simulated {
+				mode = "simulated"
+			}
+			kind := call.Kind
+			if kind == "" {
+				kind = "physical"
+			}
+			fmt.Fprintf(out, "    - [%s] %s (%s) -> %d (%s) key=%s\n", call.StepName, call.Operation, kind, call.Status, mode, call.IdempotencyKey)
 		}
 	}
 	if len(resp.ExtractedRefs) > 0 {

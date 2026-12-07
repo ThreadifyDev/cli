@@ -64,7 +64,7 @@ func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
 			{
 				Name: "forbid-other-threadify-packages",
 				Setup: func(build esbuild.PluginBuild) {
-					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
+					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles|webhooks)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
 						return esbuild.OnResolveResult{
 							Errors: []esbuild.Message{{
 								Text: forbiddenWorkflowImportMessage(args.Path),
@@ -113,9 +113,9 @@ func forbiddenWorkflowImportError(filePath, pkg string) error {
 }
 
 var (
-	reWfForbiddenImportFrom    = regexp.MustCompile(`(?:^|[\s;}])from\s*["'](@threadify/(?:sdk|rules|profiles)(?:/[^"']*)?)["']`)
-	reWfForbiddenBareImport    = regexp.MustCompile(`(?:^|[\s;])import\s*["'](@threadify/(?:sdk|rules|profiles)(?:/[^"']*)?)["']`)
-	reWfForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles)(?:/[^"']*)?)["']\s*\)`)
+	reWfForbiddenImportFrom    = regexp.MustCompile(`(?:^|[\s;}])from\s*["'](@threadify/(?:sdk|rules|profiles|webhooks)(?:/[^"']*)?)["']`)
+	reWfForbiddenBareImport    = regexp.MustCompile(`(?:^|[\s;])import\s*["'](@threadify/(?:sdk|rules|profiles|webhooks)(?:/[^"']*)?)["']`)
+	reWfForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles|webhooks)(?:/[^"']*)?)["']\s*\)`)
 )
 
 func detectForbiddenWorkflowImport(source string) string {

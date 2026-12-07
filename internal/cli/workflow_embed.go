@@ -6,7 +6,7 @@ const embeddedWorkflowsDTS = `// Types for "@threadify/workflows", the Threadify
 // runs workflows in a QuickJS sandbox; the CLI downloads this file so editors
 // can autocomplete. The implementation is sdk.js in the same engine package.
 declare module "@threadify/workflows" {
-  /** Plain JSON data, as stored on steps and returned from HTTP APIs. */
+  /** Plain JSON data, as stored on steps and returned from HTTP and Fused APIs. */
   export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
   export interface Step {
@@ -67,6 +67,65 @@ declare module "@threadify/workflows" {
     readonly text: string;
   }
 
+  /**
+   * Extensible map of Fused App operations for compile-time autocomplete.
+   * ` + "`threadify workflow init`" + ` generates ` + "`.threadify/types/fused-operations.d.ts`" + `
+   * to augment this interface from the team's connected Fused App OpenAPI schema.
+   */
+  export interface FusedOperations {}
+
+  export type FusedOperationInput<K extends string> =
+    K extends keyof FusedOperations
+      ? FusedOperations[K] extends { input: infer I }
+        ? I
+        : Record<string, Json>
+      : Record<string, Json>;
+
+  export type FusedOperationOutput<K extends string> =
+    K extends keyof FusedOperations
+      ? FusedOperations[K] extends { output: infer O }
+        ? O
+        : Json
+      : Json;
+
+  export interface FusedSelector {
+    readonly endUserRef?: string;
+    readonly authType?: "api_key" | "oauth" | "oidc" | "basic" | "bearer" | "mtls" | (string & {});
+    readonly authName?: string;
+    readonly resourceId?: string;
+    readonly environment?: string;
+  }
+
+  export interface FusedPagination {
+    readonly maxPages: number;
+  }
+
+  export interface WorkflowFusedOptions {
+    /** Physical operation connected-user or runtime environment selector. */
+    readonly selector?: FusedSelector;
+    /** Optional runtime Fused bucket UUID override. */
+    readonly bucketId?: string;
+    /** Physical operation page limit tightening (` + "`{ maxPages }`" + `). */
+    readonly pagination?: FusedPagination;
+    /** Unified operation explicit target binding keys. */
+    readonly targets?: readonly string[];
+    /** Unified operation service-keyed selectors. */
+    readonly selectors?: Readonly<Record<string, FusedSelector>>;
+    /** Unified operation target-keyed pagination bounds. */
+    readonly targetPagination?: Readonly<Record<string, FusedPagination>>;
+    /** Optional timeout override in milliseconds. */
+    readonly timeoutMs?: number;
+    /** Optional explicit idempotency key override (defaults to deterministic step key). */
+    readonly idempotencyKey?: string;
+  }
+
+  export interface WorkflowFusedResponse<T = Json> {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly kind?: string;
+    readonly data: T;
+  }
+
   export interface WorkflowStepOptions<T = Json> {
     /** Shapes the context written to the thread ledger (defaults to the step return value). */
     readonly context?: (res: T) => Record<string, Json>;
@@ -89,6 +148,20 @@ declare module "@threadify/workflows" {
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
      */
     http<T = Json>(url: string, options?: WorkflowHttpOptions): Promise<WorkflowHttpResponse<T>>;
+    /**
+     * Executes an operation on the team's connected Fused App (` + "`POST /v1/apps/{app_id}/executions`" + `).
+     * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed with a deterministic ` + "`Idempotency-Key`" + `.
+     */
+    fused<K extends keyof FusedOperations & string>(
+      operation: K,
+      input?: FusedOperationInput<K>,
+      options?: WorkflowFusedOptions
+    ): Promise<WorkflowFusedResponse<FusedOperationOutput<K>>>;
+    fused<T = Json>(
+      operation: string,
+      input?: Record<string, Json>,
+      options?: WorkflowFusedOptions
+    ): Promise<WorkflowFusedResponse<T>>;
     /**
      * Checkpointed step: returns the persisted ledger result immediately on replay
      * without re-executing ` + "`fn()`" + `, or runs ` + "`fn()`" + ` and records the step onto the thread ledger.

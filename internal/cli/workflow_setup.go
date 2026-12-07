@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -20,12 +21,53 @@ const workflowEditorConfig = `{
     "strict": true,
     "noEmit": true
   },
-  "include": ["./workflows.d.ts", "../**/*.workflow.ts"],
+  "include": ["./workflows.d.ts", "./types/**/*.d.ts", "../**/*.workflow.ts"],
   "exclude": ["../node_modules"]
 }
 `
 
-func workflowDirEditorConfig(typesPath string) string {
+const fallbackFusedOperationsDTS = `// Auto-generated placeholder for @threadify/workflows FusedOperations.
+// Connect a Fused App in /u/connectors/providers/fused and run ` + "`threadify workflow init`" + ` to populate typed operations.
+
+import "@threadify/workflows";
+
+declare module "@threadify/workflows" {
+  interface FusedOperations {}
+}
+`
+
+type fusedOpenAPIGraphQLDTO struct {
+	Connected          bool   `json:"connected"`
+	AppName            string `json:"appName"`
+	ActiveVersionID    string `json:"activeVersionId"`
+	ActiveVersionLabel string `json:"activeVersionLabel"`
+	Operations         []struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	} `json:"operations"`
+	Types string `json:"types"`
+}
+
+func (c client) fetchFusedOpenAPI(ctx context.Context, team string) (fusedOpenAPIGraphQLDTO, error) {
+	const query = `query FusedOpenAPI($team: String) { fusedOpenApi(team: $team) }`
+	vars := map[string]any{}
+	if strings.TrimSpace(team) != "" {
+		vars["team"] = strings.TrimSpace(team)
+	}
+	raw, err := c.graphql(ctx, query, vars)
+	if err != nil {
+		return fusedOpenAPIGraphQLDTO{}, err
+	}
+	var out struct {
+		FusedOpenAPI fusedOpenAPIGraphQLDTO `json:"fusedOpenApi"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fusedOpenAPIGraphQLDTO{}, err
+	}
+	return out.FusedOpenAPI, nil
+}
+
+func workflowDirEditorConfig(typesPath, fusedTypesGlob string) string {
 	return fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2020",
@@ -34,13 +76,17 @@ func workflowDirEditorConfig(typesPath string) string {
     "strict": true,
     "noEmit": true
   },
-  "include": [%q, "./**/*.workflow.ts"]
+  "include": [%q, %q, "./**/*.workflow.ts"]
 }
-`, typesPath)
+`, typesPath, fusedTypesGlob)
 }
 
 type workflowSetupResult struct {
 	TypesFile               string `json:"typesFile"`
+	FusedTypesFile          string `json:"fusedTypesFile,omitempty"`
+	FusedConnected          bool   `json:"fusedConnected,omitempty"`
+	FusedAppName            string `json:"fusedAppName,omitempty"`
+	FusedOperationCount     int    `json:"fusedOperationCount,omitempty"`
 	ETag                    string `json:"etag"`
 	Source                  string `json:"source"`
 	TSConfigFile            string `json:"tsconfigFile"`
@@ -50,7 +96,7 @@ type workflowSetupResult struct {
 	typesInstalled          bool
 }
 
-func (c client) workflowSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
+func (c client) workflowSetup(ctx context.Context, projectDir, team string, jsonOut bool, out io.Writer) error {
 	wfDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultWorkflowsDir)); err == nil && info.IsDir() {
 		wfDir = filepath.Join(projectDir, defaultWorkflowsDir)
@@ -59,7 +105,7 @@ func (c client) workflowSetup(ctx context.Context, projectDir string, jsonOut bo
 	if c.base != "" {
 		clientPtr = &c
 	}
-	result, err := installWorkflowEditorFiles(ctx, clientPtr, projectDir, wfDir, true)
+	result, err := installWorkflowEditorFilesWithTeam(ctx, clientPtr, projectDir, wfDir, team, true)
 	if err != nil {
 		return err
 	}
@@ -67,6 +113,13 @@ func (c client) workflowSetup(ctx context.Context, projectDir string, jsonOut bo
 		return encodeJSON(out, result)
 	}
 	fmt.Fprintf(out, "Installed @threadify/workflows types at %s (%s)\n", result.TypesFile, result.Source)
+	if result.FusedTypesFile != "" {
+		if result.FusedConnected {
+			fmt.Fprintf(out, "Generated Fused operation types (%d ops) at %s\n", result.FusedOperationCount, result.FusedTypesFile)
+		} else {
+			fmt.Fprintf(out, "Installed Fused operation type stub at %s\n", result.FusedTypesFile)
+		}
+	}
 	if result.TSConfigCreated {
 		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
 	}
@@ -77,12 +130,16 @@ func (c client) workflowSetup(ctx context.Context, projectDir string, jsonOut bo
 }
 
 func autoWorkflowSetup(ctx context.Context, c *client, wfDir string, stderr io.Writer) {
+	autoWorkflowSetupWithTeam(ctx, c, wfDir, "", stderr)
+}
+
+func autoWorkflowSetupWithTeam(ctx context.Context, c *client, wfDir, team string, stderr io.Writer) {
 	projectDir, err := workflowEditorProjectDir(wfDir)
 	if err == nil {
 		setupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		var result workflowSetupResult
-		result, err = installWorkflowEditorFiles(setupCtx, c, projectDir, wfDir, false)
+		result, err = installWorkflowEditorFilesWithTeam(setupCtx, c, projectDir, wfDir, team, c != nil && c.base != "" && c.key != "")
 		if err == nil && result.typesInstalled {
 			fmt.Fprintf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
@@ -96,10 +153,16 @@ func autoWorkflowSetup(ctx context.Context, c *client, wfDir string, stderr io.W
 }
 
 func installWorkflowEditorFiles(ctx context.Context, c *client, projectDir, wfDir string, refresh bool) (workflowSetupResult, error) {
+	return installWorkflowEditorFilesWithTeam(ctx, c, projectDir, wfDir, "", refresh)
+}
+
+func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectDir, wfDir, team string, refresh bool) (workflowSetupResult, error) {
 	sdkDir := filepath.Join(projectDir, ".threadify")
+	typesDir := filepath.Join(sdkDir, "types")
 	result := workflowSetupResult{
-		TypesFile:    filepath.Join(sdkDir, "workflows.d.ts"),
-		TSConfigFile: filepath.Join(sdkDir, "workflows.tsconfig.json"),
+		TypesFile:      filepath.Join(sdkDir, "workflows.d.ts"),
+		FusedTypesFile: filepath.Join(typesDir, "fused-operations.d.ts"),
+		TSConfigFile:   filepath.Join(sdkDir, "workflows.tsconfig.json"),
 	}
 	_, err := os.Stat(result.TypesFile)
 	if err != nil && !os.IsNotExist(err) {
@@ -141,12 +204,64 @@ func installWorkflowEditorFiles(ctx context.Context, c *client, projectDir, wfDi
 			result.ETag = strings.TrimSpace(string(etag))
 		}
 	}
-	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(workflowEditorConfig), false)
+
+	// Write `.threadify/types/fused-operations.d.ts` from Engine's connected Fused App when available.
+	if err := os.MkdirAll(typesDir, 0755); err != nil {
+		return result, err
+	}
+	_, fusedStatErr := os.Stat(result.FusedTypesFile)
+	if refresh || os.IsNotExist(fusedStatErr) {
+		fusedDTS := fallbackFusedOperationsDTS
+		if c != nil && c.base != "" && c.key != "" {
+			if info, fErr := c.fetchFusedOpenAPI(ctx, team); fErr == nil && strings.TrimSpace(info.Types) != "" {
+				fusedDTS = info.Types
+				result.FusedConnected = info.Connected
+				result.FusedAppName = info.AppName
+				result.FusedOperationCount = len(info.Operations)
+			}
+		}
+		if _, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), refresh); err != nil {
+			return result, err
+		}
+	}
+
+	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(workflowEditorConfig), refresh)
 	if err != nil {
 		return result, err
 	}
+	_, _, _ = syncRulebookWorkflowsTypes(ctx, c, projectDir, refresh)
+	ensureProjectTSConfigIncludesTypes(projectDir)
 	result.WorkflowTSConfigFile, result.WorkflowTSConfigCreated, err = installWorkflowDirConfig(projectDir, wfDir, result.TypesFile)
 	return result, err
+}
+
+// ensureProjectTSConfigIncludesTypes adds `.threadify/types` to an existing root `tsconfig.json`'s
+// `include` array when `include` is explicitly present and does not yet mention `.threadify/types`.
+func ensureProjectTSConfigIncludesTypes(projectDir string) {
+	rootTSConfig := filepath.Join(projectDir, "tsconfig.json")
+	raw, err := os.ReadFile(rootTSConfig)
+	if err != nil {
+		return
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return
+	}
+	incRaw, ok := doc["include"].([]any)
+	if !ok {
+		return
+	}
+	for _, entry := range incRaw {
+		if s, ok := entry.(string); ok && strings.Contains(s, ".threadify/types") {
+			return
+		}
+	}
+	doc["include"] = append(incRaw, ".threadify/types/**/*.d.ts")
+	updated, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(rootTSConfig, append(updated, '\n'), 0644)
 }
 
 // installWorkflowDirConfig adds tsconfig.json to wfDir only when safe:
@@ -182,7 +297,15 @@ func installWorkflowDirConfig(projectDir, wfDir, typesFile string) (string, bool
 			return "", false, nil
 		}
 	}
-	types, err := filepath.Rel(dir, typesFile)
+	absTypesFile, err := filepath.Abs(typesFile)
+	if err != nil {
+		return "", false, err
+	}
+	types, err := filepath.Rel(dir, absTypesFile)
+	if err != nil {
+		return "", false, err
+	}
+	typesDirRel, err := filepath.Rel(dir, filepath.Join(filepath.Dir(absTypesFile), "types"))
 	if err != nil {
 		return "", false, err
 	}
@@ -190,7 +313,11 @@ func installWorkflowDirConfig(projectDir, wfDir, typesFile string) (string, bool
 		return "", false, err
 	}
 	target := filepath.Join(dir, "tsconfig.json")
-	created, err := writeRuleEditorFile(target, []byte(workflowDirEditorConfig(filepath.ToSlash(types))), false)
+	created, err := writeRuleEditorFile(
+		target,
+		[]byte(workflowDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(typesDirRel)+"/**/*.d.ts")),
+		false,
+	)
 	return target, created, err
 }
 

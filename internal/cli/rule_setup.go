@@ -19,7 +19,7 @@ const ruleEditorConfig = `{
     "strict": true,
     "noEmit": true
   },
-  "include": ["./rules.d.ts", "../**/*.rulebook.ts"],
+  "include": ["./rules.d.ts", "./types/rulebook-workflows.d.ts", "../**/*.rulebook.ts"],
   "exclude": ["../node_modules"]
 }
 `
@@ -27,7 +27,7 @@ const ruleEditorConfig = `{
 // Editors only look for tsconfig.json in a file's own folder and the folders
 // above it, never in the sibling .threadify folder. The rule folder therefore
 // gets its own small tsconfig.json pointing at the downloaded types.
-func ruleDirEditorConfig(typesPath string) string {
+func ruleDirEditorConfig(typesPath, workflowTypesPath string) string {
 	return fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2020",
@@ -36,13 +36,15 @@ func ruleDirEditorConfig(typesPath string) string {
     "strict": true,
     "noEmit": true
   },
-  "include": [%q, "./**/*.rulebook.ts"]
+  "include": [%q, %q, "./**/*.rulebook.ts"]
 }
-`, typesPath)
+`, typesPath, workflowTypesPath)
 }
 
 type ruleSetupResult struct {
 	TypesFile           string `json:"typesFile"`
+	WorkflowTypesFile   string `json:"workflowTypesFile,omitempty"`
+	WorkflowCount       int    `json:"workflowCount,omitempty"`
 	ETag                string `json:"etag"`
 	TSConfigFile        string `json:"tsconfigFile"`
 	TSConfigCreated     bool   `json:"tsconfigCreated"`
@@ -65,6 +67,9 @@ func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, 
 		return encodeJSON(out, result)
 	}
 	fmt.Fprintf(out, "Installed @threadify/rules types at %s\n", result.TypesFile)
+	if result.WorkflowTypesFile != "" {
+		fmt.Fprintf(out, "Generated rulebook workflow types (%d workflows) at %s\n", result.WorkflowCount, result.WorkflowTypesFile)
+	}
 	if result.TSConfigCreated {
 		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
 	}
@@ -133,18 +138,22 @@ func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir 
 	} else if etag, err := os.ReadFile(filepath.Join(sdkDir, "sdk.etag")); err == nil {
 		result.ETag = strings.TrimSpace(string(etag))
 	}
+	if wfTypesPath, wfCount, wfErr := syncRulebookWorkflowsTypes(ctx, c, projectDir, refresh); wfErr == nil {
+		result.WorkflowTypesFile = wfTypesPath
+		result.WorkflowCount = wfCount
+	}
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(ruleEditorConfig), false)
 	if err != nil {
 		return result, err
 	}
-	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile)
+	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile, result.WorkflowTypesFile)
 	return result, err
 }
 
 // installRuleDirConfig adds tsconfig.json to the rule folder when it's safe:
 // never at the project root, never over an existing file, and only in a folder
 // that holds nothing but rulebooks, so the app's own TypeScript setup is untouched.
-func installRuleDirConfig(projectDir, ruleDir, typesFile string) (string, bool, error) {
+func installRuleDirConfig(projectDir, ruleDir, typesFile, workflowTypesFile string) (string, bool, error) {
 	if ruleDir == "" {
 		return "", false, nil
 	}
@@ -178,11 +187,18 @@ func installRuleDirConfig(projectDir, ruleDir, typesFile string) (string, bool, 
 	if err != nil {
 		return "", false, err
 	}
+	if workflowTypesFile == "" {
+		workflowTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-workflows.d.ts")
+	}
+	wfTypes, err := filepath.Rel(dir, workflowTypesFile)
+	if err != nil {
+		return "", false, err
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", false, err
 	}
 	target := filepath.Join(dir, "tsconfig.json")
-	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(filepath.ToSlash(types))), false)
+	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(wfTypes))), false)
 	return target, created, err
 }
 
