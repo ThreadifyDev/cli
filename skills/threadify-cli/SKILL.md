@@ -1,6 +1,6 @@
 ---
 name: threadify-cli
-description: Model, test, and sync TypeScript code rulebooks (@threadify/rules) and entity profiles (@threadify/profiles) in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, backtesting/diffing/syncing rulebooks or entity profiles, defining an entity profile type, creating or finding an entity profile, or connecting customer and business identities to Threads through refs. Do not use as a generic CLI command reference or for Engine administration.
+description: Model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted workflows (@threadify/workflows), and inbound webhooks (@threadify/webhooks) in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, building hosted workflows with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or backtesting/diffing/syncing Threadify resources. Do not use as a generic CLI command reference or for Engine administration.
 ---
 
 # Deliver outcomes with Threadify
@@ -20,6 +20,11 @@ when the user explicitly asks for a draft.
 - To model a customer or business entity, define its identity keys, create its
   profile type, or create/find a profile, read
   [references/entity-profiles.md](references/entity-profiles.md).
+- To build a durable async hosted workflow (`@threadify/workflows`) triggered by
+  a rulebook's `ctx.triggerWorkflow(...)` (using `ctx.http` or `ctx.fused`),
+  read [references/workflows.md](references/workflows.md).
+- To map inbound external provider webhooks (`@threadify/webhooks`) onto
+  Threadify thread steps, read [references/webhooks.md](references/webhooks.md).
 - If the task includes both, create the profile type first when its reference
   keys should automatically associate future Threads with that entity.
 
@@ -43,6 +48,13 @@ when the user explicitly asks for a draft.
      from `@threadify/profiles`. Use `threadify profile init <slug>` for a
      starter scaffold; connected profile commands automatically fetch missing
      `.threadify/profiles.d.ts` editor types.
+   - For hosted workflows, write a `.workflow.ts` file under `threadify/workflows/`
+     importing `workflow` from `@threadify/workflows`. Use `threadify workflow init <name>`
+     to scaffold and install `.threadify/workflows.d.ts`, `.threadify/types/fused-operations.d.ts`,
+     and `.threadify/types/rulebook-workflows.d.ts`.
+   - For inbound webhooks, write a `.webhook.ts` file under `threadify/webhooks/`
+     importing `webhook` from `@threadify/webhooks`. Use `threadify webhook init <name>`
+     to scaffold and install `.threadify/webhooks.d.ts` + `.threadify/types/webhook-events.d.ts`.
 4. Validate before publishing:
    - For rulebooks, run `threadify rule test <file>` to backtest against
      historical threads and `threadify rule diff <file>` to inspect changes
@@ -64,10 +76,19 @@ when the user explicitly asks for a draft.
      promote it live. `threadify profile sync <folder>` (default
      `threadify/profiles`) previews changes and asks once (`--yes` confirms);
      `threadify profile pull [slug]` pulls remote definitions locally.
+   - For hosted workflows, run `threadify workflow test <file>` (with `--mock-fused`
+     or `--mock-http` for safe dry runs) and `threadify workflow diff <file>` before
+     `threadify workflow sync <file>` (`draft` by default; pass `--publish` or run
+     `threadify workflow publish <name> --version N` only when asked). Verify wiring
+     with `threadify workflow graph`.
+   - For inbound webhooks, run `threadify webhook test <file> --event <service.event> --payload '...'`
+     to verify step mapping and dry-run thread resolution (`join_existing` vs `start_new`)
+     before `threadify webhook sync <file>` (`draft` by default; `--publish` when asked).
 5. After a successful write, verify the stored result (`contracts list` /
-   `contracts versions`, `profile pull` / `profile diff`, or `profiles list` /
-   `profiles get` / `profiles history`). Report the business result and stable
-   identifier, not a transcript of commands.
+   `contracts versions`, `profile pull` / `profile diff`, `profiles list` /
+   `profiles get` / `profiles history`, `workflow graph` / `workflow runs`, or
+   `webhook list`). Report the business result and stable identifier, not a
+   transcript of commands.
 
 ## Operational invariants
 
@@ -82,8 +103,9 @@ when the user explicitly asks for a draft.
 - Use the Threadify SDKs or OTLP to record runtime events (use the CLI to model,
   backtest, sync, inspect, and verify resources):
   - Node.js / TypeScript: `npm install @threadify/sdk` (`Threadify.connect`,
-    `thread.can({ action })`, `thread.waitFor(step)` which throws
-    `THREADIFY_PERMISSION_DENIED` when a `before` rule denies, and
+    `thread.can(step, { context })` which throws
+    `THREADIFY_PERMISSION_DENIED` when a `before` rule denies,
+    `thread.waitFor(step)` which waits until a step happened and passed, and
     `step.success(..., { waitFor: true })` which throws
     `THREADIFY_VALIDATION_VIOLATED` on rule violation).
   - Python: `pip install threadify-sdk`; Go: `github.com/ThreadifyDev/go-sdk`.

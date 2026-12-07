@@ -160,7 +160,7 @@ export default rulebook(
 - `trigger`: `"step" | "before" | "thread_end" | "after"` (`"thread_end"` for thread events; read `thread.status` to see how it ended)
 - `deadlineAt` (`string | null`): ISO-8601 timer expiry for `after` rules; `null` otherwise.
 - `violate(message, { severity?, evidence? })`: records a violation. **Only the first `violate()` call in a `check` is kept** — aggregate multiple issues into one message (as shown above) or split them into separate `buildRule(...)` definitions.
-- `deny(message)`: blocks the step in `before` rules (`waitFor` rejects; `can` reports denied).
+- `deny(message)`: blocks the step in `before` rules (`can` throws `THREADIFY_PERMISSION_DENIED`).
 
 ### Sandbox constraints
 
