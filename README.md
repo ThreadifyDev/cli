@@ -110,10 +110,14 @@ threadify rule setup                                  # Refresh editor types (op
 threadify rule pull [name] [--version N]              # Pull rulebook(s) into threadify/rulebooks/ and update lockfile
 threadify rule diff threadify/rulebooks/refunds.rulebook.ts [--against N]
 threadify rule diff refunds@1 refunds@2               # Compare two remote versions
-threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --fail-on new-violations>0
+threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --fail-on new-violations>0 --fail-on deprecated-imports
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
-threadify rule sync [threadify/rulebooks] [--y]                      # Syncs every changed rulebook in a folder after one preview
+threadify rule sync [threadify/rulebooks] [--y] [--fail-on deprecated-imports]
+threadify rule share refunds --teams billing,support [--yes]         # Share with specific teams (--private | --engine for admins)
+threadify rule deprecate refunds --message "Use refunds-v2" --date 2027-01-31
+threadify rule deprecate refunds --clear                             # Remove deprecation notice
+threadify rule delete refunds [--version N] [--yes]                  # Delete rulebook or version (blocked while active importers exist)
 ```
 
 To start from scratch, run `threadify rule init refunds` in your repository.
@@ -230,9 +234,12 @@ threadify contracts get --id CONTRACT_ID --version 1
 threadify contracts delete --id CONTRACT_ID --yes
 ```
 
-Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks.
-Deletion requires `--yes`. Rulebook validation and permissions are enforced by
-the Engine.
+Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks,
+and `threadify rule share` / `rule deprecate` / `rule delete` to manage
+cross-team sharing, deprecation notices, and deletion.
+Deletion requires `--yes` and is refused (`409`) while any active importer
+(`live`, `testing`, or `draft`) still imports the rulebook or version. Rulebook
+validation and permissions are enforced by the Engine.
 
 ### Entity profile definitions and profiles
 
@@ -317,27 +324,32 @@ threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help
 ```
 
-### Trace ingestion rules
+### OpenTelemetry operations
 
-Engine administrators can exclude span names from OTLP/HTTP ingestion:
+Each team chooses which operations sent to `/v1/traces` become steps. Nothing is
+captured until it's ticked (spans marked in code with `threadify.step_name` or
+`threadify.thread_key` are captured by default):
 
 ```sh
-threadify ingestion-rules get > rules.json
-# Edit filters, preserving revision. [] disables filtering.
-threadify ingestion-rules set --file rules.json
-threadify ingestion-rules preview --file preview.yaml
+threadify otel-operations get --team payments > operations.json
+# Edit "ticked", "step_name" or "thread_key_attribute" on the operations you want.
+threadify otel-operations preview --file operations.json --team payments
+threadify otel-operations set --file operations.json --team payments
 ```
 
-`preview.yaml`:
+`set` and `preview` accept the `get` output as is: operations you changed, and
+existing rows, are saved. A hand-written file works too:
 
 ```yaml
-filters: [healthcheck, "internal.*"]
-span_names: [healthcheck, internal.cache, refund]
+revision: "..."
+rows:
+  - { service: payments, operation: POST /refunds, ticked: true, step_name: issue_refund, thread_key_attribute: order.id }
+advanced: { include: [], exclude: [] }
 ```
 
-Matching is case-sensitive: exact names or a trailing `*` prefix. Rules affect
-future `/v1/traces` batches only; SDK WebSocket events are unaffected. Preview
-does not save or count spans. Concurrent edits return 409; reload before retrying.
+Without `--team`, your own team is used. Preview never saves and reports up to
+how many threads a day the selection would create. Concurrent edits return 409;
+reload before retrying.
 Rules and diagnostic counters persist in PostgreSQL. Filtered
 traffic still counts toward input bandwidth. Field redaction is not supported.
 

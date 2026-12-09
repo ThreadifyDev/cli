@@ -30,8 +30,11 @@ const help = `Threadify management CLI
   threadify rule setup [--dir .]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0] [--json]
-  threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
+  threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--fail-on deprecated-imports] [--json]
+  threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
+  threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]
+  threadify rule delete <name> [--version N] [--yes] [--json]
   threadify profile init <slug> [--dir threadify/profiles] [--json]
   threadify profile setup [--dir .] [--json]
   threadify profile pull [slug] [--version N] [--dir threadify/profiles] [--force] [--json]
@@ -59,9 +62,9 @@ const help = `Threadify management CLI
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai reset [--json]
-  threadify ingestion-rules get
-  threadify ingestion-rules set --file rules.json
-  threadify ingestion-rules preview --file preview.yaml
+  threadify otel-operations get [--team <slug>]
+  threadify otel-operations set --file operations.json [--team <slug>]
+  threadify otel-operations preview --file operations.json [--team <slug>]
   threadify contracts list [--search TEXT] [--limit 50] [--offset 0]
   threadify contracts create --file rulebook.js
   threadify contracts get --id ID [--version N]
@@ -202,6 +205,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	refs := f.String("refs", "{}", "reference object JSON")
 	tags := f.String("tags", "[]", "tag array JSON")
 	variables := f.String("variables", "{}", "GraphQL variables JSON")
+	team := f.String("team", "", "team slug, name or ID (defaults to your own team)")
 	yes := f.Bool("yes", false, "confirm deletion")
 	loginAPIKey := f.String("api-key", "", "API key for non-interactive login (prefer --api-key-stdin or THREADIFY_API_KEY)")
 	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
@@ -213,7 +217,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
 		"skills install":      "agent project user force",
-		"ingestion-rules get": "", "ingestion-rules set": "file", "ingestion-rules preview": "file",
+		"otel-operations get": "team", "otel-operations set": "file team", "otel-operations preview": "file team",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status reason",
 		"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
@@ -400,8 +404,8 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	var result json.RawMessage
 	switch group {
-	case "ingestion-rules":
-		result, err = c.ingestionRules(ctx, action, readFile)
+	case "otel-operations":
+		result, err = c.otelOperations(ctx, action, *team, readFile)
 	case "whoami":
 		result, err = c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
 		if err == nil {
@@ -443,13 +447,25 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			if action == "update" {
 				method = "PUT"
 			}
+			result, err = c.request(ctx, method, path, "application/yaml", body)
 		case "delete":
 			if !*yes {
 				return fmt.Errorf("deletion requires --yes")
 			}
-			method = "DELETE"
+			status, _, data, reqErr := c.requestRaw(ctx, "DELETE", path, "application/json", nil)
+			if reqErr != nil {
+				return reqErr
+			}
+			if status == 409 {
+				if msg, ok := formatRulebookHasImportersError(data); ok {
+					return errors.New(msg)
+				}
+			}
+			if status < 200 || status >= 300 {
+				return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+			}
+			result = data
 		}
-		result, err = c.request(ctx, method, path, "application/yaml", body)
 	case "profiles":
 		if action == "create" {
 			if e := require(*typeID, "type-id"); e != nil {

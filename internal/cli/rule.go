@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +49,36 @@ type rulebookVersionDTO struct {
 	Imports      []rulebookImportSpec `json:"imports,omitempty"`
 }
 
+type rulebookTeamRefDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Slug      string `json:"slug"`
+	IsDefault bool   `json:"isDefault"`
+	Deleted   bool   `json:"deleted"`
+}
+
+type rulebookDeprecationDTO struct {
+	Message      string  `json:"message"`
+	Date         *string `json:"date,omitempty"`
+	DeprecatedAt string  `json:"deprecatedAt"`
+	DeprecatedBy *string `json:"deprecatedBy,omitempty"`
+}
+
+type deprecatedImportWarningDTO struct {
+	Name        string                  `json:"name"`
+	Version     *int                    `json:"version,omitempty"`
+	Deprecation *rulebookDeprecationDTO `json:"deprecation,omitempty"`
+}
+
 type rulebookImporterDTO struct {
-	Name          string `json:"name"`
-	Version       int    `json:"version"`
-	Status        string `json:"status"`
-	PinnedVersion *int   `json:"pinnedVersion,omitempty"`
+	Name          string              `json:"name"`
+	Version       int                 `json:"version"`
+	Status        string              `json:"status"`
+	PinnedVersion *int                `json:"pinnedVersion,omitempty"`
+	Team          *rulebookTeamRefDTO `json:"team,omitempty"`
+	TeamID        string              `json:"teamId,omitempty"`
+	TeamName      string              `json:"teamName,omitempty"`
+	TeamSlug      string              `json:"teamSlug,omitempty"`
 }
 
 type rulebookReachDTO struct {
@@ -68,11 +94,13 @@ type rulebookDetailDTO struct {
 }
 
 type rulebookSyncRespDTO struct {
-	Contract  rulebookContractDTO `json:"contract"`
-	Version   rulebookVersionDTO  `json:"version"`
-	Reach     *rulebookReachDTO   `json:"reach,omitempty"`
-	Created   bool                `json:"created"`
-	Unchanged bool                `json:"unchanged"`
+	Contract          rulebookContractDTO          `json:"contract"`
+	Version           rulebookVersionDTO           `json:"version"`
+	Reach             *rulebookReachDTO            `json:"reach,omitempty"`
+	DeprecatedImports []deprecatedImportWarningDTO `json:"deprecatedImports,omitempty"`
+	Warnings          []string                     `json:"warnings,omitempty"`
+	Created           bool                         `json:"created"`
+	Unchanged         bool                         `json:"unchanged"`
 }
 
 type rulebookConflictDTO struct {
@@ -120,8 +148,10 @@ type backtestRespDTO struct {
 	CandidateViolations int                  `json:"candidateViolations"`
 	NewViolations       int                  `json:"newViolations"`
 	ResolvedViolations  int                  `json:"resolvedViolations"`
-	UnchangedViolations int                  `json:"unchangedViolations"`
-	Examples            []backtestExampleDTO `json:"examples"`
+	UnchangedViolations int                          `json:"unchangedViolations"`
+	Examples            []backtestExampleDTO         `json:"examples"`
+	DeprecatedImports   []deprecatedImportWarningDTO `json:"deprecatedImports,omitempty"`
+	Warnings            []string                     `json:"warnings,omitempty"`
 }
 
 const ruleHelp = `Threadify code rulebook commands
@@ -132,8 +162,12 @@ const ruleHelp = `Threadify code rulebook commands
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
   threadify rule test <file> [--contract NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
-                      [--limit 100] [--against N] [--fail-on new-violations>0] [--json]
-  threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force] [--json]
+                      [--limit 100] [--against N] [--fail-on new-violations>0 | deprecated-imports] [--json]
+  threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force]
+                      [--fail-on deprecated-imports] [--json]
+  threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
+  threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]
+  threadify rule delete <name> [--version N] [--yes] [--json]
 
 rule sync with a folder (default threadify/rulebooks) finds every .rulebook.ts,
 shows which rulebooks changed and the versions that would be created, then asks
@@ -150,7 +184,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		return err
 	}
 	switch action {
-	case "init", "setup", "pull", "diff", "test", "sync":
+	case "init", "setup", "pull", "diff", "test", "sync", "share", "deprecate", "delete":
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
 	}
@@ -168,6 +202,12 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	yesShort := f.Bool("y", false, "same as --yes")
 	force := f.Bool("force", false, "override local or remote conflicts")
 	team := f.String("team", "", "team slug for new rulebooks (admins; defaults to caller's team)")
+	privateSharing := f.Bool("private", false, "set rulebook sharing to private (owning team only)")
+	teamsSharing := f.String("teams", "", "comma-separated team slugs or IDs to share with")
+	engineSharing := f.Bool("engine", false, "share rulebook with every team in the company (admins only)")
+	depMessage := f.String("message", "", "deprecation notice message")
+	depDate := f.String("date", "", "optional deprecation target date (YYYY-MM-DD)")
+	depRemove := f.Bool("remove", false, "remove deprecation notice")
 	contract := f.String("contract", "", "filter threads by rulebook/contract name")
 	var refs stringSliceFlag
 	f.Var(&refs, "ref", "filter threads by key=value ref (repeatable)")
@@ -177,7 +217,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	since := f.String("since", "", "filter threads created since relative duration (e.g. 7d, 24h) or RFC3339 timestamp")
 	until := f.String("until", "", "filter threads created before RFC3339 timestamp")
 	limit := f.Int("limit", 100, "maximum threads to evaluate (1-500)")
-	failOn := f.String("fail-on", "", "exit nonzero when threshold is exceeded (e.g. new-violations>0)")
+	failOn := f.String("fail-on", "", "exit nonzero when threshold is exceeded (e.g. new-violations>0, deprecated-imports)")
 	f.Usage = func() { fmt.Fprint(stderr, ruleHelp) }
 
 	// Reorder positional arguments after flags so both `rule sync file.ts --publish`
@@ -196,9 +236,13 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		return fmt.Errorf("timeout must be positive")
 	}
 	teamSet := false
+	teamsFlagSet := false
 	f.Visit(func(fl *flag.Flag) {
-		if fl.Name == "team" {
+		switch fl.Name {
+		case "team":
 			teamSet = true
+		case "teams":
+			teamsFlagSet = true
 		}
 	})
 	if teamSet && action != "sync" {
@@ -288,10 +332,25 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 		confirmed := *yes || *yesShort
 		if isDir(target) {
 			autoRuleSetup(ctx, &c, target, stderr)
-			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
+			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
 		}
 		autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
-		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
+		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
+	case "share":
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]")
+		}
+		return c.ruleShare(ctx, pos[0], *privateSharing, teamsFlagSet, *teamsSharing, *engineSharing, *yes || *yesShort, *jsonOut, in, out)
+	case "deprecate":
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: threadify rule deprecate <name> (--message \"...\" [--date YYYY-MM-DD] | --remove) [--json]")
+		}
+		return c.ruleDeprecate(ctx, pos[0], *depMessage, *depDate, *depRemove, *jsonOut, out)
+	case "delete":
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: threadify rule delete <name> [--version N] [--yes] [--json]")
+		}
+		return c.ruleDelete(ctx, pos[0], *version, *yes || *yesShort, *jsonOut, in, out)
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
 	}
@@ -634,6 +693,9 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		if len(resp.OverridesUsed) > 0 {
 			fmt.Fprintf(out, "Local import overrides: %s\n", strings.Join(resp.OverridesUsed, ", "))
 		}
+		for _, w := range resp.Warnings {
+			fmt.Fprintf(out, "Warning: %s\n", w)
+		}
 		for _, ex := range resp.Examples {
 			fmt.Fprintf(out, "  thread %s (%s): +%d new, -%d resolved, %d unchanged\n",
 				ex.ThreadID, ex.Status, len(ex.Added), len(ex.Resolved), len(ex.Unchanged))
@@ -655,7 +717,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 	return nil
 }
 
-func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
+func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
 	compiled, err := compileRulebookFile(filePath)
 	if err != nil {
 		return err
@@ -775,15 +837,291 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		summary := resp
 		summary.Version.Source = ""
 		summary.Version.Content = ""
-		return encodeJSON(out, summary)
+		if err := encodeJSON(out, summary); err != nil {
+			return err
+		}
+	} else {
+		switch {
+		case resp.Unchanged:
+			fmt.Fprintf(out, "%s v%d (%s) is already up to date.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
+		case resp.Version.Status == "live":
+			fmt.Fprintf(out, "Published %s v%d (live).\n", resp.Contract.Name, resp.Version.Version)
+		default:
+			fmt.Fprintf(out, "Synced %s v%d (%s). Run with --publish to make it live.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
+		}
+		for _, w := range resp.Warnings {
+			fmt.Fprintf(out, "Warning: %s\n", w)
+		}
 	}
-	switch {
-	case resp.Unchanged:
-		fmt.Fprintf(out, "%s v%d (%s) is already up to date.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
-	case resp.Version.Status == "live":
-		fmt.Fprintf(out, "Published %s v%d (live).\n", resp.Contract.Name, resp.Version.Version)
+	if failOn != "" {
+		tripped, msg, err := evaluateSyncFailOn(failOn, resp)
+		if err != nil {
+			return err
+		}
+		if tripped {
+			return errors.New(msg)
+		}
+	}
+	return nil
+}
+
+func formatImporterLine(imp rulebookImporterDTO) string {
+	teamLabel := ""
+	if imp.Team != nil && imp.Team.Name != "" {
+		teamLabel = imp.Team.Name
+	} else if imp.Team != nil && imp.Team.Slug != "" {
+		teamLabel = imp.Team.Slug
+	} else if imp.TeamName != "" {
+		teamLabel = imp.TeamName
+	} else if imp.TeamSlug != "" {
+		teamLabel = imp.TeamSlug
+	} else if imp.TeamID != "" {
+		teamLabel = imp.TeamID
+	}
+	pin := "follows live"
+	if imp.PinnedVersion != nil {
+		pin = fmt.Sprintf("pinned to v%d", *imp.PinnedVersion)
+	}
+	status := imp.Status
+	if status == "" {
+		status = "live"
+	}
+	if teamLabel != "" {
+		return fmt.Sprintf("%s (%s, v%d %s, %s)", imp.Name, teamLabel, imp.Version, status, pin)
+	}
+	return fmt.Sprintf("%s (v%d %s, %s)", imp.Name, imp.Version, status, pin)
+}
+
+func formatRulebookHasImportersError(data []byte) (string, bool) {
+	var parsed struct {
+		Error     string                `json:"error"`
+		Message   string                `json:"message"`
+		Importers []rulebookImporterDTO `json:"importers"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil || parsed.Error != "rulebook_has_importers" {
+		return "", false
+	}
+	var b strings.Builder
+	msg := parsed.Message
+	if msg == "" {
+		msg = "Cannot delete rulebook while it has active importers."
+	}
+	b.WriteString(msg)
+	b.WriteString(" Remove these imports first:\n")
+	for _, imp := range parsed.Importers {
+		b.WriteString("  - ")
+		b.WriteString(formatImporterLine(imp))
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n"), true
+}
+
+func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMode bool, teamsCSV string, engineMode, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	modes := 0
+	var sharing string
+	var teamList []string
+	if privateMode {
+		modes++
+		sharing = "private"
+	}
+	if teamsMode {
+		modes++
+		sharing = "teams"
+		for _, part := range strings.Split(teamsCSV, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				teamList = append(teamList, t)
+			}
+		}
+	}
+	if engineMode {
+		modes++
+		sharing = "engine"
+	}
+	if modes != 1 {
+		return fmt.Errorf("specify exactly one of --private, --teams a,b, or --engine")
+	}
+
+	// Check which active importers would lose access before mutating sharing.
+	impact, err := c.rulebookSharingImpact(ctx, name, sharing, teamList)
+	if err != nil {
+		return err
+	}
+	if len(impact) > 0 && !yes {
+		if jsonOut {
+			return fmt.Errorf("%d active importer(s) would lose access; pass --yes to confirm when using --json", len(impact))
+		}
+		fmt.Fprintf(out, "Changing sharing for %q will block %d active importer(s):\n", name, len(impact))
+		fmt.Fprintln(out, "Threads already running will finish. New threads under these rulebooks will be refused, and their teams can't publish until they remove the import.")
+		for _, imp := range impact {
+			fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
+		}
+		fmt.Fprint(out, "Continue and block new threads? [y/N]: ")
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "y" && ans != "yes" {
+			return errors.New("sharing change cancelled")
+		}
+	}
+
+	payload := map[string]any{"sharing": sharing}
+	if sharing == "teams" {
+		payload["teams"] = teamList
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	status, _, data, err := c.requestRaw(ctx, "PUT", "/v1/rulebooks/"+url.PathEscape(name)+"/sharing", "application/json", body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	if jsonOut {
+		var raw any
+		if json.Unmarshal(data, &raw) == nil {
+			return encodeJSON(out, raw)
+		}
+		_, err = out.Write(data)
+		return err
+	}
+
+	var resp struct {
+		Sharing           string                `json:"sharing"`
+		SharedTeams       []string              `json:"sharedTeams"`
+		AffectedImporters []rulebookImporterDTO `json:"affectedImporters"`
+	}
+	_ = json.Unmarshal(data, &resp)
+	switch resp.Sharing {
+	case "engine":
+		fmt.Fprintf(out, "Shared %q with every team in the engine.\n", name)
+	case "teams":
+		fmt.Fprintf(out, "Shared %q with %d team(s).\n", name, len(resp.SharedTeams))
 	default:
-		fmt.Fprintf(out, "Synced %s v%d (%s). Run with --publish to make it live.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
+		fmt.Fprintf(out, "Set %q sharing to private.\n", name)
+	}
+	if len(resp.AffectedImporters) > 0 {
+		fmt.Fprintf(out, "Affected active importers (%d):\n", len(resp.AffectedImporters))
+		for _, imp := range resp.AffectedImporters {
+			fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
+		}
+	}
+	return nil
+}
+
+func (c client) ruleDeprecate(ctx context.Context, name, message, date string, remove, jsonOut bool, out io.Writer) error {
+	endpoint := "/v1/rulebooks/" + url.PathEscape(name) + "/deprecation"
+	if remove {
+		if strings.TrimSpace(message) != "" || strings.TrimSpace(date) != "" {
+			return fmt.Errorf("--remove cannot be combined with --message or --date")
+		}
+		status, _, data, err := c.requestRaw(ctx, "DELETE", endpoint, "application/json", nil)
+		if err != nil {
+			return err
+		}
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+		}
+		if jsonOut {
+			var raw any
+			if json.Unmarshal(data, &raw) == nil {
+				return encodeJSON(out, raw)
+			}
+			_, err = out.Write(data)
+			return err
+		}
+		fmt.Fprintf(out, "Removed deprecation notice from %q.\n", name)
+		return nil
+	}
+
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return fmt.Errorf("--message is required (or pass --remove to clear deprecation)")
+	}
+	payload := map[string]any{"message": msg}
+	if d := strings.TrimSpace(date); d != "" {
+		payload["date"] = d
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	status, _, data, err := c.requestRaw(ctx, "PUT", endpoint, "application/json", body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	if jsonOut {
+		var raw any
+		if json.Unmarshal(data, &raw) == nil {
+			return encodeJSON(out, raw)
+		}
+		_, err = out.Write(data)
+		return err
+	}
+	if d := strings.TrimSpace(date); d != "" {
+		fmt.Fprintf(out, "Deprecated %q (%s): %s\n", name, d, msg)
+	} else {
+		fmt.Fprintf(out, "Deprecated %q: %s\n", name, msg)
+	}
+	return nil
+}
+
+func (c client) ruleDelete(ctx context.Context, name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	contractID, err := c.rulebookIDByName(ctx, name)
+	if err != nil {
+		return err
+	}
+	if contractID == "" {
+		return fmt.Errorf("rulebook %q not found", name)
+	}
+	if !yes {
+		if jsonOut {
+			return errors.New("add --yes to confirm deletion when using --json")
+		}
+		targetDesc := fmt.Sprintf("rulebook %q", name)
+		if version > 0 {
+			targetDesc = fmt.Sprintf("rulebook %q v%d", name, version)
+		}
+		fmt.Fprintf(out, "Delete %s? [y/N]: ", targetDesc)
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "y" && ans != "yes" {
+			return errors.New("delete cancelled")
+		}
+	}
+
+	path := "/v1/contracts/" + url.PathEscape(contractID)
+	if version > 0 {
+		path += fmt.Sprintf("/versions/%d", version)
+	}
+	status, _, data, err := c.requestRaw(ctx, "DELETE", path, "application/json", nil)
+	if err != nil {
+		return err
+	}
+	if status == 409 {
+		if msg, ok := formatRulebookHasImportersError(data); ok {
+			return errors.New(msg)
+		}
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	if jsonOut {
+		var raw any
+		if json.Unmarshal(data, &raw) == nil {
+			return encodeJSON(out, raw)
+		}
+		_, err = out.Write(data)
+		return err
+	}
+	if version > 0 {
+		fmt.Fprintf(out, "Deleted %q v%d.\n", name, version)
+	} else {
+		fmt.Fprintf(out, "Deleted %q.\n", name)
 	}
 	return nil
 }
@@ -869,10 +1207,54 @@ func parseSinceFlag(raw string, now time.Time) (time.Time, error) {
 
 var reFailOn = regexp.MustCompile(`^\s*([a-z-]+)\s*(>=|<=|>|<|==)\s*([0-9]+)\s*$`)
 
+func evaluateSyncFailOn(expr string, resp rulebookSyncRespDTO) (bool, string, error) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "deprecated-imports" {
+		if n := len(resp.DeprecatedImports); n > 0 {
+			return true, fmt.Sprintf("sync failed --fail-on deprecated-imports (%d deprecated import(s))", n), nil
+		}
+		return false, "", nil
+	}
+	m := reFailOn.FindStringSubmatch(trimmed)
+	if len(m) != 4 || m[1] != "deprecated-imports" {
+		return false, "", fmt.Errorf("invalid --fail-on %q for rule sync (use deprecated-imports)", expr)
+	}
+	threshold, _ := strconv.Atoi(m[3])
+	actual := len(resp.DeprecatedImports)
+	if compareThreshold(actual, m[2], threshold) {
+		return true, fmt.Sprintf("sync failed threshold %s (actual: %d)", expr, actual), nil
+	}
+	return false, "", nil
+}
+
+func compareThreshold(actual int, op string, threshold int) bool {
+	switch op {
+	case ">":
+		return actual > threshold
+	case ">=":
+		return actual >= threshold
+	case "<":
+		return actual < threshold
+	case "<=":
+		return actual <= threshold
+	case "==":
+		return actual == threshold
+	default:
+		return false
+	}
+}
+
 func evaluateFailOn(expr string, resp backtestRespDTO) (bool, string, error) {
-	m := reFailOn.FindStringSubmatch(expr)
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "deprecated-imports" {
+		if n := len(resp.DeprecatedImports); n > 0 {
+			return true, fmt.Sprintf("backtest failed --fail-on deprecated-imports (%d deprecated import(s))", n), nil
+		}
+		return false, "", nil
+	}
+	m := reFailOn.FindStringSubmatch(trimmed)
 	if len(m) != 4 {
-		return false, "", fmt.Errorf("invalid --fail-on %q (expected e.g. new-violations>0)", expr)
+		return false, "", fmt.Errorf("invalid --fail-on %q (expected e.g. new-violations>0 or deprecated-imports)", expr)
 	}
 	metric, op := m[1], m[2]
 	threshold, _ := strconv.Atoi(m[3])
@@ -884,23 +1266,12 @@ func evaluateFailOn(expr string, resp backtestRespDTO) (bool, string, error) {
 		actual = resp.CandidateViolations
 	case "would-fail":
 		actual = resp.WouldFail
+	case "deprecated-imports":
+		actual = len(resp.DeprecatedImports)
 	default:
-		return false, "", fmt.Errorf("unknown --fail-on metric %q (use new-violations, violations, or would-fail)", metric)
+		return false, "", fmt.Errorf("unknown --fail-on metric %q (use new-violations, violations, would-fail, or deprecated-imports)", metric)
 	}
-	var tripped bool
-	switch op {
-	case ">":
-		tripped = actual > threshold
-	case ">=":
-		tripped = actual >= threshold
-	case "<":
-		tripped = actual < threshold
-	case "<=":
-		tripped = actual <= threshold
-	case "==":
-		tripped = actual == threshold
-	}
-	if tripped {
+	if compareThreshold(actual, op, threshold) {
 		return true, fmt.Sprintf("backtest failed threshold %s (actual: %d)", expr, actual), nil
 	}
 	return false, "", nil

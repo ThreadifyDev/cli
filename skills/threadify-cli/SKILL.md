@@ -65,7 +65,12 @@ when the user explicitly asks for a draft.
      `Default`, or pass `--team <slug>` to assign a specific team).
      `threadify rule sync <folder>` (default `threadify/rulebooks`) previews
      which rulebooks changed and their new versions, then asks once; `--y`
-     confirms.
+     confirms. Use `threadify rule share <name> --private | --teams a,b | --engine`
+     to share a rulebook for cross-team imports (imports only; never shares
+     threads), `threadify rule deprecate <name> --message "..." [--date YYYY-MM-DD]`
+     (or `--remove`) for notice-only deprecation warnings (`--fail-on deprecated-imports`
+     in CI), and `threadify rule delete <name> [--version N] --yes` to remove
+     unused rulebooks or versions.
    - For entity profiles, run `threadify profile test <file>` to backtest entity
      matching and metric queries against historical threads and
      `threadify profile diff <file>` to inspect changes before syncing.

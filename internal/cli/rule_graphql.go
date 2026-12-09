@@ -11,11 +11,13 @@ import (
 
 const rulebookVersionFields = `id version name status origin gitCommit source sourceFormat compiled contentHash createdBy imports { name version }`
 
+const rulebookImporterFields = `name version status pinnedVersion team { id name slug isDefault deleted }`
+
 const rulebookQuery = `query Rulebook($name: String, $version: Int, $status: String) {
   rulebook(name: $name, version: $version, status: $status) {
     rulebook { id name latestVersion liveVersion }
     version { ` + rulebookVersionFields + ` }
-    reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } hiddenImporters }
+    reach { followingLatest { ` + rulebookImporterFields + ` } pinned { ` + rulebookImporterFields + ` } hiddenImporters }
   }
 }`
 
@@ -25,9 +27,15 @@ const rulebookNamesQuery = `query Rulebooks($limit: Int, $offset: Int) {
 
 const rulebookReachQuery = `query RulebookReach($name: String!) {
   rulebookReach(name: $name) {
-    followingLatest { name version status pinnedVersion }
-    pinned { name version status pinnedVersion }
+    followingLatest { ` + rulebookImporterFields + ` }
+    pinned { ` + rulebookImporterFields + ` }
     hiddenImporters
+  }
+}`
+
+const rulebookSharingImpactQuery = `query RulebookSharingImpact($name: String!, $sharing: String!, $teams: [String!]) {
+  rulebookSharingImpact(name: $name, sharing: $sharing, teams: $teams) {
+    ` + rulebookImporterFields + `
   }
 }`
 
@@ -35,6 +43,8 @@ const rulebookTestQuery = `query RulebookTest($input: RulebookTestInput!) {
   rulebookTest(input: $input) {
     rulebook baselineVersion overridesUsed threadsEvaluated wouldPass wouldFail
     baselineViolations candidateViolations newViolations resolvedViolations unchangedViolations
+    deprecatedImports { name version deprecation { message date deprecatedAt deprecatedBy } }
+    warnings
     examples {
       threadId status refs tags wouldPass
       added { step rule sourceRulebook sourceVersion severity outcome message }
@@ -144,6 +154,43 @@ func (c client) rulebookReach(ctx context.Context, name string) (rulebookReachDT
 	}
 	err = json.Unmarshal(raw, &data)
 	return data.Reach, err
+}
+
+func (c client) rulebookSharingImpact(ctx context.Context, name, sharing string, teams []string) ([]rulebookImporterDTO, error) {
+	vars := map[string]any{
+		"name":    name,
+		"sharing": sharing,
+	}
+	if len(teams) > 0 {
+		vars["teams"] = teams
+	}
+	raw, err := c.graphql(ctx, rulebookSharingImpactQuery, vars)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Impact []rulebookImporterDTO `json:"rulebookSharingImpact"`
+	}
+	err = json.Unmarshal(raw, &data)
+	return data.Impact, err
+}
+
+func (c client) rulebookIDByName(ctx context.Context, name string) (string, error) {
+	raw, err := c.graphql(ctx, `query RulebookID($name: String) { rulebook(name: $name) { rulebook { id } } }`, map[string]any{"name": name})
+	if err != nil {
+		return "", err
+	}
+	var data struct {
+		Rulebook struct {
+			Rulebook struct {
+				ID string `json:"id"`
+			} `json:"rulebook"`
+		} `json:"rulebook"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return "", err
+	}
+	return data.Rulebook.Rulebook.ID, nil
 }
 
 func (c client) rulebookTest(ctx context.Context, input map[string]any) (backtestRespDTO, error) {

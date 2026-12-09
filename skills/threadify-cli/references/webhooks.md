@@ -48,4 +48,4 @@ threadify webhook sync threadify/webhooks/stripe-charges.webhook.ts --publish  #
 threadify webhook list
 ```
 
-`threadify webhook test` performs a read-only active-thread lookup and reports whether the event would `join_existing` (with `threadId`, `contract`, `label`) or `start_new`. Operators can pause or resume live handlers in **Connectors → Webhooks** (`/u/connectors?tab=webhooks`).
+`threadify webhook test` performs a read-only active-thread lookup and reports whether the event would `join_existing` (with `threadId`, `contract`, `label`) or `start_new`. Operators can pause or resume live handlers on **Connectors → Inbound webhooks** (`/u/connectors/webhooks`).
