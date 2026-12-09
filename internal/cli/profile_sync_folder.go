@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"text/tabwriter"
 )
 
 // profileFolderSyncItem is one .profile.ts file and what syncing it would do.
@@ -120,30 +119,11 @@ func (c client) planProfileFolderSync(ctx context.Context, files []string, publi
 }
 
 func printProfileFolderSyncPreview(out io.Writer, dir string, items []profileFolderSyncItem) {
-	fmt.Fprintf(out, "%d profile%s in %s:\n", len(items), plural(len(items)), dir)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	rows := make([]syncPreviewRow, 0, len(items))
 	for _, item := range items {
-		var change string
-		switch item.Action {
-		case syncNew:
-			change = fmt.Sprintf("new → v%d (%s)", item.ToVersion, item.Status)
-		case syncUpdate:
-			change = fmt.Sprintf("v%d → v%d (%s)", item.FromVersion, item.ToVersion, item.Status)
-		case syncPublish:
-			change = fmt.Sprintf("v%d → live", item.ToVersion)
-		case syncUnchanged:
-			change = fmt.Sprintf("v%d (%s)", item.ToVersion, item.Status)
-		case syncConflict:
-			change = fmt.Sprintf("v%d → v%d", item.FromVersion, item.ToVersion)
-		}
-		label := map[string]string{syncNew: "new", syncUpdate: "changed", syncPublish: "publish", syncUnchanged: "unchanged", syncConflict: "conflict"}[item.Action]
-		line := fmt.Sprintf("  %s\t%s\t%s", item.Slug, change, label)
-		if item.Note != "" {
-			line += ": " + item.Note
-		}
-		fmt.Fprintln(tw, line)
+		rows = append(rows, syncPreviewRow{name: item.Slug, action: item.Action, status: item.Status, note: item.Note, from: item.FromVersion, to: item.ToVersion})
 	}
-	_ = tw.Flush()
+	printSyncPreview(out, "profile", dir, "", rows)
 }
 
 // profileSyncFolder syncs every changed profile in dir after one confirmation.
@@ -194,8 +174,11 @@ func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes,
 		}
 		fmt.Fprintf(out, "%s %d profile%s? [y/N]: ", verb, pending, plural(pending))
 		line, _ := bufio.NewReader(in).ReadString('\n')
+		if !strings.HasSuffix(line, "\n") {
+			fmt.Fprintln(out)
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-			return errors.New("sync cancelled")
+			return errors.New("sync cancelled; nothing was uploaded")
 		}
 	}
 	failed, synced := 0, 0
@@ -213,7 +196,7 @@ func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes,
 			failed++
 			item.Error = err.Error()
 			if !jsonOut {
-				fmt.Fprintf(out, "%s: %v\n", item.Slug, err)
+				fmt.Fprintf(out, "Failed %s: %s\n", item.Slug, errorText(err))
 			}
 			continue
 		}

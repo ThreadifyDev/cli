@@ -27,7 +27,7 @@ def verify_archive(archive):
         "skills/threadify-cli/references/entity-profiles.md",
         "skills/threadify-cli/references/instrumentation.md",
         "skills/threadify-cli/references/webhooks.md",
-        "skills/threadify-cli/references/workflows.md",
+        "skills/threadify-cli/references/jobs.md",
     }
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
@@ -70,9 +70,10 @@ def main():
             return result.stdout
 
         assert run("--version").strip() == f"threadify {args.version} ({args.commit})"
-        assert "contracts create" in run("--help")
+        assert "threadify help all" in run("--help")
+        assert "contracts create" in run("help", "all")
         assert "login" in run()
-        installed = json.loads(run("skills", "install", "--agent", "all"))
+        installed = json.loads(run("skills", "install", "--agent", "all", "--json"))
         assert {item["agent"] for item in installed["installations"]} == {"claude", "codex", "copilot", "cursor"}
         assert all(item["status"] == "installed" for item in installed["installations"])
         assert (home / ".claude/skills/threadify-cli/SKILL.md").is_file()
@@ -80,20 +81,20 @@ def main():
         assert (home / ".claude/skills/threadify-cli/references/entity-profiles.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/instrumentation.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/webhooks.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/workflows.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/jobs.md").is_file()
         assert (home / ".copilot/skills/threadify-cli/SKILL.md").is_file()
         assert (home / ".cursor/skills/threadify-cli/SKILL.md").is_file()
         assert (codex_home / "skills/threadify-cli/SKILL.md").is_file()
-        repeated = json.loads(run("skills", "install", "--agent", "all"))
+        repeated = json.loads(run("skills", "install", "--agent", "all", "--json"))
         assert all(item["status"] == "unchanged" for item in repeated["installations"])
         run("config", "set", "api-url", "https://engine.example.test/prefix")
         run("config", "set", "--api-key-stdin", input="smoke-secret\n")
         assert run("config", "get", "api-url").strip() == "https://engine.example.test/prefix"
-        shown = json.loads(run("config", "show"))
+        shown = json.loads(run("config", "show", "--json"))
         assert shown["api_key"] == "[redacted]"
         # Exercise atomic replacement on Windows too; replacing config must work.
         run("config", "set", "api-url", "https://other.example.test")
-        assert not json.loads(run("config", "show")).get("api_key")
+        assert not json.loads(run("config", "show", "--json")).get("api_key")
         if os.name != "nt":
             assert config.stat().st_mode & 0o777 == 0o600
         run("does-not-exist", "list", success=False)

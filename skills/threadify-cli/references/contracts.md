@@ -6,8 +6,8 @@ the thread (`steps` scope with `threadify.*` enums), which actions must be gated
 (`on`), which next steps should be guided or strictly enforced (`ctx.next`), which
 deadlines must be met while a thread is active (`after` / `maxDuration`), and what
 must be true when a thread starts or ends (`"$thread.started"`, `"$thread.completed"`,
-`"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`) or when a hosted workflow
-finishes (`"$workflow.completed"`, `"$workflow.failed"`, `"$workflow.*"`).
+`"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`) or when a hosted job
+finishes (`"$job.completed"`, `"$job.failed"`, `"$job.*"`).
 
 Rulebooks live in the repository as TypeScript files under
 `threadify/rulebooks/<name>.rulebook.ts`, compiled by `threadify rule sync` and
@@ -22,9 +22,9 @@ Determine or infer:
 - pre-action gates (`before` + `deny`, supports `*`/`?` globs such as `"mcp:stripe:*"` or `"*"`)
   vs. post-step checks (`on` + `violate`, supports `*`/`?` globs)
   vs. next-step guidance or strict sequencing (`ctx.next(steps, { mode: threadify.GUIDED | threadify.STRICT, reason? })`)
-  vs. deadline/SLA timers (`after` + `violate` / `closeThread` / `triggerWorkflow` / `next`, plus thread-level `maxDuration`)
-  vs. start/completion/cancellation/workflow hooks (`on: "$thread.started"`, `"$thread.completed"`,
-  `"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`, `"$workflow.*"`);
+  vs. deadline/SLA timers (`after` + `violate` / `closeThread` / `triggerJob` / `next`, plus thread-level `maxDuration`)
+  vs. start/completion/cancellation/job hooks (`on: "$thread.started"`, `"$thread.completed"`,
+  `"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`, `"$job.*"`);
 - closed step vocabularies and anti-bloat noise filtering via `RulebookOptions.steps`
   (`allow: threadify.ALL | threadify.DECLARED | string[]`, `ignore: string[]`,
   `onUnknown: threadify.DENY | threadify.IGNORE`);
@@ -208,17 +208,17 @@ Always import and use the frozen `threadify` enum constants (raw strings like `"
   - `has(name)`: true if `name` has been recorded
   - `succeeded(name)`: true if the latest step with `name` succeeded
   - `parent()`, `children(contract?)`, `child(contract?)`: lazily load linked parent/child threads (cached for the evaluation)
-- `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for thread events (`$thread.started`, `$thread.completed`, `$thread.cancelled`, `$thread.closed`, `$thread.*`), `$workflow.*`, and thread-start `after`:
+- `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for thread events (`$thread.started`, `$thread.completed`, `$thread.cancelled`, `$thread.closed`, `$thread.*`), `$job.*`, and thread-start `after`:
   - `name`, `status`, `context`, `actor`, `service`, `at` (ISO-8601 string), `retries`
   - **`actor` vs. `service` vs. `context`:** `step.actor` is the authenticated API-key / principal ID (NOT the SDK service name or end-user ID). Use `step.service` for the SDK `serviceName`, and put human/business actor IDs in `step.context` (e.g., `booked_by`, `approver_id`) when enforcing separation of duties across services that share an API key.
-- `trigger`: `"step" | "before" | "thread_start" | "thread_end" | "after" | "workflow"`
-- `workflow` (`WorkflowOutcome | null`): finished hosted workflow outcome for `$workflow.*` rules; `null` otherwise.
+- `trigger`: `"step" | "before" | "thread_start" | "thread_end" | "after" | "job"`
+- `job` (`JobOutcome | null`): finished hosted job outcome for `$job.*` rules; `null` otherwise.
 - `deadlineAt` (`string | null`): ISO-8601 timer expiry for `after` rules; `null` otherwise.
 - `violate(message, { severity?, evidence? })`: records a violation. **Only the first `violate()` call in a `check` is kept** — aggregate multiple issues into one message (as shown above) or split them into separate `buildRule(...)` definitions.
 - `deny(message)`: blocks the step in `before` rules (`can` throws `THREADIFY_PERMISSION_DENIED`) and records a coalesced denial on the thread.
-- `next(steps, { reason?, mode? })`: declares the expected next step(s) (exact name, `*`/`?` glob, or array; `mode`: `threadify.GUIDED` default or `threadify.STRICT`). Cleared when a matching step succeeds; allowed in `on` (step, `$thread.started`, `$workflow.*`), `after`, and `before` rules; disallowed in terminal `$thread.*` rules.
+- `next(steps, { reason?, mode? })`: declares the expected next step(s) (exact name, `*`/`?` glob, or array; `mode`: `threadify.GUIDED` default or `threadify.STRICT`). Cleared when a matching step succeeds; allowed in `on` (step, `$thread.started`, `$job.*`), `after`, and `before` rules; disallowed in terminal `$thread.*` rules.
 - `closeThread(reason?, { status? })`: ends the thread with `"closed"` (default), `"completed"`, or `"cancelled"` (`on` step and `after` rules only).
-- `triggerWorkflow(workflow, input?)`: triggers a hosted `@threadify/workflows` workflow asynchronously (`on`, `after`, `$thread.*`, `$workflow.*`; disallowed in `before`).
+- `triggerJob(job, input?)`: triggers a hosted `@threadify/jobs` job asynchronously (`on`, `after`, `$thread.*`, `$job.*`; disallowed in `before`).
 
 ### Sandbox constraints
 

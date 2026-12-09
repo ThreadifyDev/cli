@@ -1,6 +1,6 @@
 ---
 name: threadify-cli
-description: Instrument applications with Threadify (JS/TS, Python, Go, Browser SDKs, and standalone threadify-otel) and model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted workflows (@threadify/workflows), and inbound webhooks (@threadify/webhooks) using the threadify CLI. Use when adding Threadify step tracking or pre-action gates to a codebase, configuring threadify-otel, turning a business workflow or observed Thread into a rulebook, building hosted workflows with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or verifying/syncing Threadify resources. Do not use as a generic Engine administration reference.
+description: Instrument applications with Threadify (JS/TS, Python, Go, Browser SDKs, and standalone threadify-otel) and model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted jobs (@threadify/jobs), and inbound webhooks (@threadify/webhooks) using the threadify CLI. Use when adding Threadify step tracking or pre-action gates to a codebase, configuring threadify-otel, turning a business job or observed Thread into a rulebook, building hosted jobs with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or verifying/syncing Threadify resources. Do not use as a generic Engine administration reference.
 ---
 
 # Deliver outcomes with Threadify
@@ -24,9 +24,9 @@ when the user explicitly asks for a draft.
 - To model a customer or business entity, define its identity keys, create its
   profile type, or create/find a profile, read
   [references/entity-profiles.md](references/entity-profiles.md).
-- To build a durable async hosted workflow (`@threadify/workflows`) triggered by
-  a rulebook's `ctx.triggerWorkflow(...)` (using `ctx.http` or `ctx.fused`),
-  read [references/workflows.md](references/workflows.md).
+- To build a durable async hosted job (`@threadify/jobs`) triggered by
+  a rulebook's `ctx.triggerJob(...)` (using `ctx.http` or `ctx.fused`),
+  read [references/jobs.md](references/jobs.md).
 - To map inbound external provider webhooks (`@threadify/webhooks`) onto
   Threadify thread steps, read [references/webhooks.md](references/webhooks.md).
 - If the task includes both, create the profile type first when its reference
@@ -52,10 +52,10 @@ when the user explicitly asks for a draft.
      from `@threadify/profiles`. Use `threadify profile init <slug>` for a
      starter scaffold; connected profile commands automatically fetch missing
      `.threadify/profiles.d.ts` editor types.
-   - For hosted workflows, write a `.workflow.ts` file under `threadify/workflows/`
-     importing `workflow` from `@threadify/workflows`. Use `threadify workflow init <name>`
-     to scaffold and install `.threadify/workflows.d.ts`, `.threadify/types/fused-operations.d.ts`,
-     and `.threadify/types/rulebook-workflows.d.ts`.
+   - For hosted jobs, write a `.job.ts` file under `threadify/jobs/`
+     importing `job` from `@threadify/jobs`. Use `threadify job init <name>`
+     to scaffold and install `.threadify/jobs.d.ts`, `.threadify/types/fused-operations.d.ts`,
+     and `.threadify/types/rulebook-jobs.d.ts`.
    - For inbound webhooks, write a `.webhook.ts` file under `threadify/webhooks/`
      importing `webhook` from `@threadify/webhooks`. Use `threadify webhook init <name>`
      to scaffold and install `.threadify/webhooks.d.ts` + `.threadify/types/webhook-events.d.ts`.
@@ -85,17 +85,17 @@ when the user explicitly asks for a draft.
      promote it live. `threadify profile sync <folder>` (default
      `threadify/profiles`) previews changes and asks once (`--yes` confirms);
      `threadify profile pull [slug]` pulls remote definitions locally.
-   - For hosted workflows, run `threadify workflow test <file>` (with `--mock-fused`
-     or `--mock-http` for safe dry runs) and `threadify workflow diff <file>` before
-     `threadify workflow sync <file>` (`draft` by default; pass `--publish` or run
-     `threadify workflow publish <name> --version N` only when asked). Verify wiring
-     with `threadify workflow graph`.
+   - For hosted jobs, run `threadify job test <file>` (with `--mock-fused`
+     or `--mock-http` for safe dry runs) and `threadify job diff <file>` before
+     `threadify job sync <file>` (`draft` by default; pass `--publish` or run
+     `threadify job publish <name> --version N` only when asked). Verify wiring
+     with `threadify job graph`.
    - For inbound webhooks, run `threadify webhook test <file> --event <service.event> --payload '...'`
      to verify step mapping and dry-run thread resolution (`join_existing` vs `start_new`)
      before `threadify webhook sync <file>` (`draft` by default; `--publish` when asked).
 5. After a successful write, verify the stored result (`contracts list` /
    `contracts versions`, `profile pull` / `profile diff`, `profiles list` /
-   `profiles get` / `profiles history`, `workflow graph` / `workflow runs`, or
+   `profiles get` / `profiles history`, `job graph` / `job runs`, or
    `webhook list`). Report the business result and stable identifier, not a
    transcript of commands.
 

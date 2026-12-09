@@ -62,7 +62,7 @@ func compileWebhookSource(source, filePath string) (compiledWebhook, error) {
 			{
 				Name: "forbid-other-threadify-packages",
 				Setup: func(build esbuild.PluginBuild) {
-					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles|workflows)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
+					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles|jobs)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
 						return esbuild.OnResolveResult{
 							Errors: []esbuild.Message{{
 								Text: forbiddenWebhookImportMessage(args.Path),
@@ -77,12 +77,12 @@ func compileWebhookSource(source, filePath string) (compiledWebhook, error) {
 		var msgs []string
 		for _, e := range res.Errors {
 			if e.Location != nil {
-				msgs = append(msgs, fmt.Sprintf("%s:%d:%d: %s", e.Location.File, e.Location.Line, e.Location.Column, e.Text))
+				msgs = append(msgs, fmt.Sprintf("  line %d, column %d: %s", e.Location.Line, e.Location.Column, e.Text))
 			} else {
 				msgs = append(msgs, e.Text)
 			}
 		}
-		return compiledWebhook{}, fmt.Errorf("compile %s:\n%s", filePath, strings.Join(msgs, "\n"))
+		return compiledWebhook{}, fmt.Errorf("couldn't compile %s\n%s", relPath(filePath), strings.Join(msgs, "\n"))
 	}
 	if len(res.OutputFiles) == 0 {
 		return compiledWebhook{}, fmt.Errorf("compile %s: esbuild produced no output", filePath)
@@ -106,9 +106,9 @@ func forbiddenWebhookImportError(filePath, pkg string) error {
 }
 
 var (
-	reWhForbiddenImportFrom    = regexp.MustCompile(`(?:^|[\s;}])from\s*["'](@threadify/(?:sdk|rules|profiles|workflows)(?:/[^"']*)?)["']`)
-	reWhForbiddenBareImport    = regexp.MustCompile(`(?:^|[\s;])import\s*["'](@threadify/(?:sdk|rules|profiles|workflows)(?:/[^"']*)?)["']`)
-	reWhForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles|workflows)(?:/[^"']*)?)["']\s*\)`)
+	reWhForbiddenImportFrom    = regexp.MustCompile(`(?:^|[\s;}])from\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']`)
+	reWhForbiddenBareImport    = regexp.MustCompile(`(?:^|[\s;])import\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']`)
+	reWhForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']\s*\)`)
 	reWebhookName              = regexp.MustCompile(`(?:^|[^\w$])webhook\s*\)?\s*\(\s*["']([^"']+)["']`)
 )
 

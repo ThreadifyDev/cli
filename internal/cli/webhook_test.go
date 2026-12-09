@@ -145,9 +145,9 @@ func TestWebhookInitTestSyncAndPullCLI(t *testing.T) {
 	}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatalf("webhook test failed: %v\nstderr: %s", err, errOut.String())
 	}
-	if !strings.Contains(out.String(), `step "charge_disputed" [failed]`) ||
-		!strings.Contains(out.String(), `order_id = ord_1`) ||
-		!strings.Contains(out.String(), `would join existing thread th_ord_1 (rulebook: order_flow, label: Order #1)`) {
+	if !strings.Contains(out.String(), `would record step charge_disputed (failed`) ||
+		!strings.Contains(out.String(), `order_id=ord_1`) ||
+		!strings.Contains(out.String(), `joins existing thread th_ord_1 (rulebook: order_flow, label: Order #1)`) {
 		t.Fatalf("unexpected webhook test output:\n%s", out.String())
 	}
 
@@ -160,12 +160,12 @@ func TestWebhookInitTestSyncAndPullCLI(t *testing.T) {
 	}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatalf("webhook sync failed: %v\nstderr: %s", err, errOut.String())
 	}
-	if syncedCompiled == "" || !strings.Contains(out.String(), `Synced webhook "stripe-charges" v1 [live]`) {
+	if syncedCompiled == "" || !strings.Contains(out.String(), `Published stripe-charges v1 (live)`) {
 		t.Fatalf("unexpected webhook sync output:\n%s", out.String())
 	}
 
 	// 4. Forbidden cross-package import is rejected by esbuild compiler
-	if _, err := compileWebhookSource(`import { workflow } from "@threadify/workflows";`, "bad.webhook.ts"); err == nil {
-		t.Fatal("expected importing @threadify/workflows inside a webhook to fail")
+	if _, err := compileWebhookSource(`import { job } from "@threadify/jobs";`, "bad.webhook.ts"); err == nil {
+		t.Fatal("expected importing @threadify/jobs inside a webhook to fail")
 	}
 }

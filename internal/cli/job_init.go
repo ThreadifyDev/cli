@@ -7,16 +7,16 @@ import (
 	"path/filepath"
 )
 
-// workflowInit creates a local starter <name>.workflow.ts without requiring an
+// jobInit creates a local starter <name>.job.ts without requiring an
 // Engine login and never overwrites an existing file.
-func workflowInit(name, dir string, jsonOut bool, out io.Writer) error {
+func jobInit(name, dir string, jsonOut bool, out io.Writer) error {
 	if !scaffoldName.MatchString(name) {
-		return fmt.Errorf("use a workflow name starting with a letter or number and containing only letters, numbers, underscores or hyphens")
+		return fmt.Errorf("use a job name starting with a letter or number and containing only letters, numbers, underscores or hyphens")
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	target := filepath.Join(dir, name+".workflow.ts")
+	target := filepath.Join(dir, name+".job.ts")
 	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if os.IsExist(err) {
 		return fmt.Errorf("%s already exists; choose another name or edit the existing file", target)
@@ -25,12 +25,17 @@ func workflowInit(name, dir string, jsonOut bool, out io.Writer) error {
 		return err
 	}
 
-	source := fmt.Sprintf(`import { workflow } from "@threadify/workflows";
+	source := fmt.Sprintf(`import { job } from "@threadify/jobs";
 
-// Trigger this workflow from any rulebook rule using:
-//   ctx.triggerWorkflow(%q, { ...input })
-export default workflow(%q, {
-  description: "%s hosted workflow",
+// A job is work Threadify runs for you when a rule asks for it. Its steps are
+// written back to the thread, so they are judged like every other step.
+// Your app still receives every step's validation result through SDK
+// subscriptions, whether or not a job runs.
+//
+// Trigger this job from any rulebook rule using:
+//   ctx.triggerJob(%q, { ...input })
+export default job(%q, {
+  description: "%s hosted job",
   async run(ctx) {
     const result = await ctx.step("notify_downstream", async () => {
       const token = ctx.secret("WEBHOOK_TOKEN");
@@ -67,9 +72,8 @@ export default workflow(%q, {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"name": name, "file": target, "created": true})
 	}
-	fmt.Fprintf(out, "Created %s (local only).\n", target)
-	fmt.Fprintln(out, "Trigger it from a rulebook via ctx.triggerWorkflow(...), and dry-run before syncing.")
-	fmt.Fprintf(out, "Dry-run with: threadify workflow test %q --input '{\"orderId\":\"ord_1\"}' --mock-http '{\"https://api.example.com/webhooks/threadify\":{\"status\":200,\"body\":{\"ok\":true}}}'\n", target)
-	fmt.Fprintf(out, "Upload a draft with: threadify workflow sync %q\n", target)
+	fmt.Fprintf(out, "Created %s\n", relPath(target))
+	nextStep(out, "dry-run it", "threadify job test "+shellArg(relPath(target))+` --input '{"orderId":"ord_1"}' \
+    --mock-http '{"https://api.example.com/webhooks/threadify":{"status":200,"body":{"ok":true}}}'`)
 	return nil
 }

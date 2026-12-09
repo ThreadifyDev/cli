@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	defaultWorkflowsDir = "threadify/workflows"
-	workflowLockPath    = ".threadify/workflows.lock.json"
+	defaultJobsDir = "threadify/jobs"
+	jobLockPath    = ".threadify/jobs.lock.json"
 )
 
-type workflowLockEntry struct {
+type jobLockEntry struct {
 	Name        string    `json:"name"`
 	File        string    `json:"file"`
 	BaseVersion int       `json:"baseVersion"`
@@ -20,13 +20,13 @@ type workflowLockEntry struct {
 	SyncedAt    time.Time `json:"syncedAt"`
 }
 
-type workflowLockFile struct {
-	Version   int                          `json:"version"`
-	Workflows map[string]workflowLockEntry `json:"workflows"`
+type jobLockFile struct {
+	Version int                     `json:"version"`
+	Jobs    map[string]jobLockEntry `json:"jobs"`
 }
 
-func readWorkflowLock(path string) (workflowLockFile, error) {
-	lock := workflowLockFile{Version: 1, Workflows: map[string]workflowLockEntry{}}
+func readJobLock(path string) (jobLockFile, error) {
+	lock := jobLockFile{Version: 1, Jobs: map[string]jobLockEntry{}}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return lock, nil
@@ -37,13 +37,13 @@ func readWorkflowLock(path string) (workflowLockFile, error) {
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return lock, err
 	}
-	if lock.Workflows == nil {
-		lock.Workflows = map[string]workflowLockEntry{}
+	if lock.Jobs == nil {
+		lock.Jobs = map[string]jobLockEntry{}
 	}
 	return lock, nil
 }
 
-func writeWorkflowLock(path string, lock workflowLockFile) error {
+func writeJobLock(path string, lock jobLockFile) error {
 	if lock.Version == 0 {
 		lock.Version = 1
 	}

@@ -54,9 +54,7 @@ export default rulebook(%q, [
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"name": name, "file": target, "created": true})
 	}
-	fmt.Fprintf(out, "Created %s (local only).\n", target)
-	fmt.Fprintln(out, "Add at least one rule or import before syncing; copy the commented example into the rules array to get started.")
-	fmt.Fprintln(out, "Sign in with `threadify login` before uploading. Missing editor types are installed automatically when connected.")
-	fmt.Fprintf(out, "Upload a draft with: threadify rule sync %q\n", target)
+	fmt.Fprintf(out, "Created %s\n", relPath(target))
+	nextStep(out, "add a rule (there's an example in the file), then upload it", "threadify rule sync "+shellArg(relPath(target)))
 	return nil
 }

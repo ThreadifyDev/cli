@@ -62,7 +62,7 @@ func TestOtelAdminOperationsAndStatus(t *testing.T) {
 	defer srv.Close()
 
 	var out, errOut bytes.Buffer
-	require.NoError(t, Run(context.Background(), []string{"otel", "status", "--admin-url", srv.URL}, strings.NewReader(""), &out, &errOut))
+	require.NoError(t, Run(context.Background(), []string{"otel", "status", "--admin-url", srv.URL, "--json"}, strings.NewReader(""), &out, &errOut))
 	require.Contains(t, out.String(), `"forwarded_spans":5`)
 
 	out.Reset()

@@ -91,7 +91,7 @@ var semverRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0
 func runOtelCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	switch action {
 	case "", "help", "-h", "--help":
-		_, err := io.WriteString(out, otelHelp)
+		err := writeWrappedHelp(out, otelHelp)
 		return err
 	case "install":
 		return runOtelInstall(ctx, args, out)
@@ -225,7 +225,7 @@ func runOtelValidate(args []string, out io.Writer) error {
 			"strip_attributes": len(cfg.StripAttributes),
 		})
 	}
-	_, err = fmt.Fprintf(out, "Valid %s (%d rows, %d ticked, %d strip_attributes)\n", cfgFile, len(cfg.Rows), ticked, len(cfg.StripAttributes))
+	_, err = fmt.Fprintf(out, "%s is valid: %s listed, %d captured, %s stripped\n", relPath(cfgFile), countOf(len(cfg.Rows), "operation"), ticked, countOf(len(cfg.StripAttributes), "attribute"))
 	return err
 }
 
@@ -295,6 +295,12 @@ func runOtelAdminQuery(ctx context.Context, args []string, path string, out io.W
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("threadify-otel admin HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	if !asJSON && path == "/status" {
+		var m map[string]any
+		if json.Unmarshal(body, &m) == nil {
+			return renderFallback(out, m)
+		}
+	}
 	if asJSON || path == "/status" {
 		_, err = out.Write(body)
 		if err == nil && len(body) > 0 && body[len(body)-1] != '\n' {
@@ -322,7 +328,7 @@ func runOtelAdminQuery(ctx context.Context, args []string, path string, out io.W
 		_, err = io.WriteString(out, "No OpenTelemetry operations observed yet.\n")
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8s %s\n", "SERVICE", "OPERATION", "TICKED", "SPANS", "ATTRIBUTES")
+	rows := [][]string{}
 	for _, op := range view.Operations {
 		attrs := make([]string, 0, len(op.Attributes))
 		for i, a := range op.Attributes {
@@ -336,8 +342,9 @@ func runOtelAdminQuery(ctx context.Context, args []string, path string, out io.W
 		if op.Ticked {
 			ticked = "yes"
 		}
-		_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8d %s\n", op.Service, op.Operation, ticked, op.SpanCount, strings.Join(attrs, ", "))
+		rows = append(rows, []string{op.Service, op.Operation, ticked, fmt.Sprint(op.SpanCount), strings.Join(attrs, ", ")})
 	}
+	writeTable(out, []string{"SERVICE", "OPERATION", "CAPTURED", "SPANS", "ATTRIBUTES"}, rows)
 	return nil
 }
 

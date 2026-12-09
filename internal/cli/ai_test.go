@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -90,7 +91,7 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 	if lastBody["auth"] != "custom" || lastBody["api_key"] != "gateway-secret" || lastBody["ca_cert_pem"] != "CA-PEM" || lastBody["client_cert_pem"] != "CLIENT-CERT-PEM" || lastBody["client_key_pem"] != "CLIENT-KEY-PEM" {
 		t.Fatalf("unexpected payload: %+v", lastBody)
 	}
-	if !strings.Contains(out.String(), "mTLS:        true") {
+	if !regexp.MustCompile(`TLS\s+custom CA, mTLS`).MatchString(out.String()) {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 
@@ -104,7 +105,7 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 	if lastMethod != http.MethodPost || lastPath != "/v1/engine/settings/ai/test" {
 		t.Fatalf("unexpected test request %s %s", lastMethod, lastPath)
 	}
-	if !strings.Contains(out.String(), "[OK]") || !strings.Contains(out.String(), "mTLS") {
+	if !strings.Contains(out.String(), "AI gateway answered") || !strings.Contains(out.String(), "mTLS") {
 		t.Fatalf("unexpected test output: %s", out.String())
 	}
 

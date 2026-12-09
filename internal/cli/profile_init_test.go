@@ -13,6 +13,7 @@ import (
 )
 
 func TestProfileInitWorksOfflineAndProducesCompilableScaffold(t *testing.T) {
+	enableVerbose(t)
 	profileInitOffline(t)
 	t.Chdir(t.TempDir())
 	// Even a broken saved config must not block this local command.
@@ -56,13 +57,14 @@ func TestProfileInitWorksOfflineAndProducesCompilableScaffold(t *testing.T) {
 }
 
 func TestProfileInitTextMentionsAutoInstallWhenOffline(t *testing.T) {
+	enableVerbose(t)
 	profileInitOffline(t)
 	t.Chdir(t.TempDir())
 	var out, stderr bytes.Buffer
 	err := Run(context.Background(), []string{"profile", "init", "order-accounts"}, strings.NewReader(""), &out, &stderr)
 	require.NoError(t, err)
-	require.Contains(t, out.String(), "Created threadify/profiles/order-accounts.profile.ts (local only).")
-	require.Contains(t, out.String(), "editor types install automatically")
+	require.Contains(t, out.String(), "Created threadify/profiles/order-accounts.profile.ts\n")
+	require.Contains(t, out.String(), "Next: edit its refs and metrics")
 	require.Contains(t, stderr.String(), "Editor setup deferred")
 }
 
@@ -71,7 +73,7 @@ func TestProfileInitPreservesExistingFileEvenWithForce(t *testing.T) {
 	dir := t.TempDir()
 	out, err := invoke(t, "", "profile", "init", "customer_accounts", "--dir", dir)
 	require.NoError(t, err)
-	require.Contains(t, out, "local only")
+	require.Contains(t, out, "Created ")
 	target := filepath.Join(dir, "customer_accounts.profile.ts")
 	require.NoError(t, os.WriteFile(target, []byte("my unsaved work"), 0644))
 	_, err = invoke(t, "", "profile", "init", "customer_accounts", "--dir", dir, "--force")

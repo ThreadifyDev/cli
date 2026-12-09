@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"text/tabwriter"
 )
 
 // Folder sync actions, as shown in the preview.
@@ -164,31 +163,12 @@ func orderByImports(items []folderSyncItem) []folderSyncItem {
 	return ordered
 }
 
-func printFolderSyncPreview(out io.Writer, dir string, items []folderSyncItem) {
-	fmt.Fprintf(out, "%d rulebook%s in %s:\n", len(items), plural(len(items)), dir)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+func printFolderSyncPreview(out io.Writer, dir, engine string, items []folderSyncItem) {
+	rows := make([]syncPreviewRow, 0, len(items))
 	for _, item := range items {
-		var change string
-		switch item.Action {
-		case syncNew:
-			change = fmt.Sprintf("new → v%d (%s)", item.ToVersion, item.Status)
-		case syncUpdate:
-			change = fmt.Sprintf("v%d → v%d (%s)", item.FromVersion, item.ToVersion, item.Status)
-		case syncPublish:
-			change = fmt.Sprintf("v%d → live", item.ToVersion)
-		case syncUnchanged:
-			change = fmt.Sprintf("v%d (%s)", item.ToVersion, item.Status)
-		case syncConflict:
-			change = fmt.Sprintf("v%d → v%d", item.FromVersion, item.ToVersion)
-		}
-		label := map[string]string{syncNew: "new", syncUpdate: "changed", syncPublish: "publish", syncUnchanged: "unchanged", syncConflict: "conflict"}[item.Action]
-		line := fmt.Sprintf("  %s\t%s\t%s", item.Name, change, label)
-		if item.Note != "" {
-			line += ": " + item.Note
-		}
-		fmt.Fprintln(tw, line)
+		rows = append(rows, syncPreviewRow{name: item.Name, action: item.Action, status: item.Status, note: item.Note, from: item.FromVersion, to: item.ToVersion})
 	}
-	_ = tw.Flush()
+	printSyncPreview(out, "rulebook", dir, displayEngineURL(engine), rows)
 }
 
 func plural(n int) string {
@@ -200,6 +180,8 @@ func plural(n int) string {
 
 // ruleSyncFolder syncs every changed rulebook in dir after one confirmation.
 func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
+	inFolderSync = true
+	defer func() { inFolderSync = false }()
 	files, err := findRulebookFiles(dir)
 	if err != nil {
 		return err
@@ -221,7 +203,7 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		}
 	}
 	if !jsonOut {
-		printFolderSyncPreview(out, dir, items)
+		printFolderSyncPreview(out, dir, c.base, items)
 	}
 	if conflicts > 0 {
 		if jsonOut {
@@ -246,8 +228,11 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		}
 		fmt.Fprintf(out, "%s %d rulebook%s? [y/N]: ", verb, pending, plural(pending))
 		line, _ := bufio.NewReader(in).ReadString('\n')
+		if !strings.HasSuffix(line, "\n") {
+			fmt.Fprintln(out)
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-			return errors.New("sync cancelled")
+			return errors.New("sync cancelled; nothing was uploaded")
 		}
 	}
 	failed, synced := 0, 0
@@ -266,7 +251,7 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 			failed++
 			item.Error = err.Error()
 			if !jsonOut {
-				fmt.Fprintf(out, "%s: %v\n", item.Name, err)
+				fmt.Fprintf(out, "Failed %s: %s\n", item.Name, errorText(err))
 			}
 			continue
 		}
@@ -279,6 +264,9 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		if err := encodeJSON(out, map[string]any{"rulebooks": items, "synced": synced}); err != nil {
 			return err
 		}
+	}
+	if !jsonOut && !publish && synced > 0 {
+		nextStep(out, "make them live", "threadify rule sync "+shellArg(relPath(dir))+" --publish")
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d rulebook%s failed to sync", failed, pending, plural(pending))

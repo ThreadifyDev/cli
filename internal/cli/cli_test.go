@@ -81,7 +81,7 @@ func TestGraphQLVariablesAndVerificationExit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `quote"value`, body.Variables["value"])
 	require.NotContains(t, body.Query, `quote"value`)
-	output, err := invoke(t, "", "threads", "verify", "--id", "123")
+	output, err := invoke(t, "", "threads", "verify", "--id", "123", "--json")
 	require.ErrorContains(t, err, "integrity verification failed")
 	require.Contains(t, output, `"verified": false`)
 }
@@ -143,7 +143,7 @@ func TestSkillInstallCommand(t *testing.T) {
 	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(t.TempDir(), "invalid.yaml"))
 	require.NoError(t, os.WriteFile(os.Getenv("THREADIFY_CLI_CONFIG"), []byte("not: [valid"), 0600))
 
-	output, err := invoke(t, "", "skills", "install", "--agent", "codex")
+	output, err := invoke(t, "", "skills", "install", "--agent", "codex", "--json")
 	require.NoError(t, err, "local skill installation must not load Engine configuration")
 	var result skillInstallResult
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
@@ -234,7 +234,7 @@ func TestWebSocketAuthenticationAndNotificationFiltering(t *testing.T) {
 		require.NoError(t, conn.WriteJSON(map[string]any{"action": "notification"}))
 		require.NoError(t, conn.WriteJSON(map[string]any{"action": "startThread", "status": "success", "threadId": "123"}))
 	})
-	output, err := invoke(t, "", "threads", "start", "--refs", `{"order_id":"ORD-1001"}`)
+	output, err := invoke(t, "", "threads", "start", "--refs", `{"order_id":"ORD-1001"}`, "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"threadId": "123"`)
 }
@@ -326,10 +326,10 @@ func TestKeyedThreadCreateAndResume(t *testing.T) {
 		calls++
 		require.NoError(t, conn.WriteJSON(map[string]any{"action": "thread", "status": "success", "threadId": "internal", "threadKey": "order:123", "contractName": "checkout", "contractVersion": 1}))
 	})
-	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--contract", "checkout:1", "--label", "Order")
+	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--contract", "checkout:1", "--label", "Order", "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"threadId": "internal"`)
-	output, err = invoke(t, "", "threads", "resolve", "--thread-key", "order:123")
+	output, err = invoke(t, "", "threads", "resolve", "--thread-key", "order:123", "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"contractVersion": 1`)
 	require.Equal(t, 2, calls)
@@ -582,7 +582,7 @@ func TestThreadsCloseRESTAnd403WebSocketFallback(t *testing.T) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			json.NewEncoder(w).Encode(map[string]any{"threadId": "thr/1", "status": body["status"]})
 		})
-		output, err := invoke(t, "", "threads", "close", "--id", "thr/1", "--reason", "stuck job")
+		output, err := invoke(t, "", "threads", "close", "--id", "thr/1", "--reason", "stuck job", "--json")
 		require.NoError(t, err)
 		require.Equal(t, "POST", method)
 		require.Equal(t, "/proxy/v1/threads/thr%2F1/end", path)
@@ -615,7 +615,7 @@ func TestThreadsCloseRESTAnd403WebSocketFallback(t *testing.T) {
 			require.Equal(t, "done", command["reason"])
 			require.NoError(t, conn.WriteJSON(map[string]any{"action": "threadEnd", "status": "success", "threadId": "thr-2"}))
 		})
-		output, err := invoke(t, "", "threads", "close", "--id", "thr-2", "--status", "completed", "--reason", "done")
+		output, err := invoke(t, "", "threads", "close", "--id", "thr-2", "--status", "completed", "--reason", "done", "--json")
 		require.NoError(t, err)
 		require.Equal(t, 1, restCalls)
 		require.Equal(t, 1, wsCalls)

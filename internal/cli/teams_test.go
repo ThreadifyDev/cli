@@ -167,7 +167,7 @@ func TestWhoamiPassesThroughTeamFields(t *testing.T) {
 		})
 	})
 
-	out, err := invoke(t, "", "whoami")
+	out, err := invoke(t, "", "whoami", "--json")
 	require.NoError(t, err)
 
 	var resp map[string]any
@@ -267,7 +267,7 @@ func TestRuleSyncTeamFlagSingleFileAndFolder(t *testing.T) {
 }
 
 func TestHelpDocumentsTeamsAndRuleSyncTeamFlag(t *testing.T) {
-	out, err := invoke(t, "", "help")
+	out, err := invoke(t, "", "help", "all")
 	require.NoError(t, err)
 	require.Contains(t, out, "threadify teams list")
 	require.Contains(t, out, "--team <slug>")

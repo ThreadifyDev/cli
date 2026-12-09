@@ -1,11 +1,11 @@
 package cli
 
-const embeddedWorkflowsDTS = `// Types for "@threadify/workflows", the Threadify hosted workflows SDK.
+const embeddedJobsDTS = `// Types for "@threadify/jobs", the Threadify hosted jobs SDK.
 //
 // The SDK isn't published to npm. It ships inside the Threadify engine, which
-// runs workflows in a QuickJS sandbox; the CLI downloads this file so editors
+// runs jobs in a QuickJS sandbox; the CLI downloads this file so editors
 // can autocomplete. The implementation is sdk.js in the same engine package.
-declare module "@threadify/workflows" {
+declare module "@threadify/jobs" {
   /** Plain JSON data, as stored on steps and returned from HTTP and Fused APIs. */
   export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -41,25 +41,25 @@ declare module "@threadify/workflows" {
     succeeded(name: string): boolean;
   }
 
-  export type WorkflowTriggerType = "step" | "after" | "thread_end" | "manual";
+  export type JobTriggerType = "step" | "after" | "thread_end" | "manual";
 
-  export interface WorkflowTriggerInfo {
+  export interface JobTriggerInfo {
     readonly rulebook: string;
     readonly rulebookVersion: number;
     readonly rule: string;
-    readonly triggerType: WorkflowTriggerType;
+    readonly triggerType: JobTriggerType;
     readonly eventId: string;
     readonly stepName?: string;
   }
 
-  export interface WorkflowHttpOptions {
+  export interface JobHttpOptions {
     readonly method?: string;
     readonly headers?: Readonly<Record<string, string>>;
     readonly body?: Json;
     readonly timeoutMs?: number;
   }
 
-  export interface WorkflowHttpResponse<T = Json> {
+  export interface JobHttpResponse<T = Json> {
     readonly ok: boolean;
     readonly status: number;
     readonly headers: Readonly<Record<string, string>>;
@@ -69,7 +69,7 @@ declare module "@threadify/workflows" {
 
   /**
    * Extensible map of Fused App operations for compile-time autocomplete.
-   * ` + "`threadify workflow init`" + ` generates ` + "`.threadify/types/fused-operations.d.ts`" + `
+   * ` + "`threadify job init`" + ` generates ` + "`.threadify/types/fused-operations.d.ts`" + `
    * to augment this interface from the team's connected Fused App OpenAPI schema.
    */
   export interface FusedOperations {}
@@ -100,7 +100,7 @@ declare module "@threadify/workflows" {
     readonly maxPages: number;
   }
 
-  export interface WorkflowFusedOptions {
+  export interface JobFusedOptions {
     /** Physical operation connected-user or runtime environment selector. */
     readonly selector?: FusedSelector;
     /** Optional runtime Fused bucket UUID override. */
@@ -119,14 +119,14 @@ declare module "@threadify/workflows" {
     readonly idempotencyKey?: string;
   }
 
-  export interface WorkflowFusedResponse<T = Json> {
+  export interface JobFusedResponse<T = Json> {
     readonly ok: boolean;
     readonly status: number;
     readonly kind?: string;
     readonly data: T;
   }
 
-  export interface WorkflowStepOptions<T = Json> {
+  export interface JobStepOptions<T = Json> {
     /** Shapes the context written to the thread ledger (defaults to the step return value). */
     readonly context?: (res: T) => Record<string, Json>;
     /** Attaches business refs to the thread from the step result. */
@@ -135,19 +135,19 @@ declare module "@threadify/workflows" {
     readonly privateKeys?: readonly string[];
   }
 
-  export interface WorkflowContext {
+  export interface JobContext {
     readonly runId: string;
-    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerWorkflow(name, input)`" + `. */
+    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerJob(name, input)`" + `. */
     readonly input: Readonly<Record<string, Json>>;
-    readonly trigger: WorkflowTriggerInfo;
+    readonly trigger: JobTriggerInfo;
     readonly thread: ThreadSnapshot;
-    /** Resolves a secret from Engine-configured workflow secrets / env allowlist. */
+    /** Resolves a secret from Engine-configured job secrets / env allowlist. */
     secret(name: string): string | undefined;
     /**
      * Makes an outbound HTTP (` + "`http://`" + ` or ` + "`https://`" + `) request.
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
      */
-    http<T = Json>(url: string, options?: WorkflowHttpOptions): Promise<WorkflowHttpResponse<T>>;
+    http<T = Json>(url: string, options?: JobHttpOptions): Promise<JobHttpResponse<T>>;
     /**
      * Executes an operation on the team's connected Fused App (` + "`POST /v1/apps/{app_id}/executions`" + `).
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed with a deterministic ` + "`Idempotency-Key`" + `.
@@ -155,13 +155,13 @@ declare module "@threadify/workflows" {
     fused<K extends keyof FusedOperations & string>(
       operation: K,
       input?: FusedOperationInput<K>,
-      options?: WorkflowFusedOptions
-    ): Promise<WorkflowFusedResponse<FusedOperationOutput<K>>>;
+      options?: JobFusedOptions
+    ): Promise<JobFusedResponse<FusedOperationOutput<K>>>;
     fused<T = Json>(
       operation: string,
       input?: Record<string, Json>,
-      options?: WorkflowFusedOptions
-    ): Promise<WorkflowFusedResponse<T>>;
+      options?: JobFusedOptions
+    ): Promise<JobFusedResponse<T>>;
     /**
      * Checkpointed step: returns the persisted ledger result immediately on replay
      * without re-executing ` + "`fn()`" + `, or runs ` + "`fn()`" + ` and records the step onto the thread ledger.
@@ -169,20 +169,20 @@ declare module "@threadify/workflows" {
     step<T = Json>(
       name: string,
       fn: () => Promise<T> | T,
-      options?: WorkflowStepOptions<T>
+      options?: JobStepOptions<T>
     ): Promise<T>;
   }
 
-  export interface WorkflowOptions {
+  export interface JobOptions {
     readonly description?: string;
-    run(ctx: WorkflowContext): Promise<void> | void;
+    run(ctx: JobContext): Promise<void> | void;
   }
 
-  export interface Workflow {
+  export interface Job {
     readonly name: string;
     readonly description: string;
   }
 
-  export function workflow(name: string, options: WorkflowOptions): Workflow;
+  export function job(name: string, options: JobOptions): Job;
 }
 `

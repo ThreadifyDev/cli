@@ -142,7 +142,8 @@ you pull and merge, or pass `--force`. `--json` needs `--y`.
 types into `.threadify/rules.d.ts` and create a missing `.threadify/tsconfig.json`.
 Existing files are reused. Offline `init` still creates the scaffold; a later
 connected rule command retries the download. Editor setup failures never block
-the main command, and setup notices go to stderr so JSON output stays valid.
+the main command, and setup notices stay silent unless you pass `--verbose`
+(they go to stderr, so `--json` output stays valid).
 Use `threadify rule setup` only to refresh the types explicitly; it preserves
 your existing editor config.
 
@@ -170,8 +171,8 @@ threadify skills install --agent all
 Use `--project` to install into the current Git repository rather than the user
 profile. User scope is the default; `--user` makes it explicit. Existing local
 edits are preserved: installation stops if a different copy exists unless
-`--force` is supplied. The command prints JSON describing each target path and
-whether it was installed, unchanged, or replaced.
+`--force` is supplied. The command lists each target path and whether it was
+installed, unchanged, or replaced (`--json` for the same as JSON).
 
 The native destinations are:
 
@@ -321,7 +322,7 @@ For other Engine queries:
 
 ```sh
 threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
-threadify help
+threadify help all
 ```
 
 ### OpenTelemetry bridge (`threadify-otel`)

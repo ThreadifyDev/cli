@@ -18,6 +18,7 @@ import (
 const testProfileTypes = `declare module "@threadify/profiles" { export function profile(slug: string, def: any): any; }`
 
 func TestProfileCommandsInstallMissingEditorFilesAutomatically(t *testing.T) {
+	enableVerbose(t)
 	for _, command := range [][]string{
 		{"init", "orders"},
 		{"pull", "customers"},
@@ -86,6 +87,7 @@ func TestProfileCommandsInstallMissingEditorFilesAutomatically(t *testing.T) {
 }
 
 func TestProfileInitDefersEditorSetupAndRetriesWithoutBlockingScaffold(t *testing.T) {
+	enableVerbose(t)
 	for _, failedResponse := range []string{"unavailable", "empty"} {
 		t.Run(failedResponse, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -199,6 +201,7 @@ func TestExplicitProfileSetupRefreshesTypesAndKeepsCustomConfig(t *testing.T) {
 }
 
 func TestAutomaticProfileSetupHonorsCancellation(t *testing.T) {
+	enableVerbose(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stderr bytes.Buffer

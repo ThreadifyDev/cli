@@ -75,11 +75,8 @@ export default profile(%q, {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"slug": slug, "file": target, "created": true})
 	}
-	fmt.Fprintf(out, "Created %s (local only).\n", target)
-	fmt.Fprintln(out, "Edit refs, metrics, and overview blocks, then backtest against real threads before publishing.")
-	fmt.Fprintln(out, "Sign in with `threadify login` to enable testing and syncing — editor types install automatically once logged in.")
-	fmt.Fprintf(out, "Backtest with: threadify profile test %q\n", target)
-	fmt.Fprintf(out, "Upload a draft with: threadify profile sync %q\n", target)
+	fmt.Fprintf(out, "Created %s\n", relPath(target))
+	nextStep(out, "edit its refs and metrics, then backtest it against real threads", "threadify profile test "+shellArg(relPath(target)))
 	return nil
 }
 

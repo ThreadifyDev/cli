@@ -65,7 +65,7 @@ type webhookVersionDTO struct {
 
 func runWebhookCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		_, err := io.WriteString(out, webhookHelp)
+		err := writeWrappedHelp(out, webhookHelp)
 		return err
 	}
 	switch action {
@@ -319,7 +319,7 @@ func (c client) webhookPullCmd(ctx context.Context, name string, version int, di
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
 	for _, p := range pulled {
-		fmt.Fprintf(out, "Pulled %s v%d -> %s\n", p["name"], p["version"], p["file"])
+		fmt.Fprintf(out, "Pulled %v v%v to %s\n", p["name"], p["version"], relPath(fmt.Sprint(p["file"])))
 	}
 	return nil
 }
@@ -490,16 +490,16 @@ func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payload
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Webhook %q (%s) -> step %q [%s] (%dms)\n",
+	fmt.Fprintf(out, "%s: %s would record step %s (%s, %dms, nothing was sent)\n",
 		parsed.Handler.Name, parsed.Event, parsed.Output.Step, parsed.Output.Status, parsed.Output.DurationMs)
 	if parsed.Output.Thread.Value != "" {
-		fmt.Fprintf(out, "  Thread match: %s = %s", parsed.Output.Thread.RefKey, parsed.Output.Thread.Value)
+		match := fmt.Sprintf("%s=%s", parsed.Output.Thread.RefKey, parsed.Output.Thread.Value)
 		if parsed.Output.Thread.Rulebook != "" {
-			fmt.Fprintf(out, " (new-thread rulebook: %s)", parsed.Output.Thread.Rulebook)
+			match += " (new threads use rulebook " + parsed.Output.Thread.Rulebook + ")"
 		}
-		fmt.Fprintln(out)
+		fmt.Fprintf(out, "  Thread    %s\n", match)
 	} else {
-		fmt.Fprintln(out, "  Thread match: new thread per event")
+		fmt.Fprintln(out, "  Thread    a new thread for every event")
 	}
 	if res := parsed.ThreadResolution; res != nil {
 		if res.Action == "join_existing" && res.ThreadID != "" {
@@ -510,22 +510,28 @@ func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payload
 			if res.Label != "" {
 				desc += ", label: " + res.Label
 			}
-			fmt.Fprintf(out, "  Dry-run lookup: would join existing thread %s (%s)\n", res.ThreadID, desc)
+			fmt.Fprintf(out, "  Lookup    joins existing thread %s (%s)\n", shortID(res.ThreadID), desc)
 		} else if res.Action == "start_new" {
 			if res.Rulebook != "" {
-				fmt.Fprintf(out, "  Dry-run lookup: no active thread matched — would start a new thread under rulebook %q\n", res.Rulebook)
+				fmt.Fprintf(out, "  Lookup    no match, starts a new thread under %s\n", res.Rulebook)
 			} else {
-				fmt.Fprintln(out, "  Dry-run lookup: no active thread matched — would start a new general thread")
+				fmt.Fprintln(out, "  Lookup    no match, starts a new thread")
 			}
 		}
 	}
 	if len(parsed.Output.Context) > 0 {
-		ctxJSON, _ := json.Marshal(parsed.Output.Context)
-		fmt.Fprintf(out, "  Stored context: %s\n", string(ctxJSON))
+		ctxMap := map[string]any{}
+		for k, v := range parsed.Output.Context {
+			ctxMap[k] = v
+		}
+		fmt.Fprintf(out, "  Context   %s\n", refsText(ctxMap))
 	}
 	if len(parsed.Output.Refs) > 0 {
-		refsJSON, _ := json.Marshal(parsed.Output.Refs)
-		fmt.Fprintf(out, "  Refs: %s\n", string(refsJSON))
+		refMap := map[string]any{}
+		for k, v := range parsed.Output.Refs {
+			refMap[k] = v
+		}
+		fmt.Fprintf(out, "  Refs      %s\n", refsText(refMap))
 	}
 	return nil
 }
@@ -576,12 +582,16 @@ func (c client) webhookSyncFileCmd(ctx context.Context, filePath string, publish
 		_, err := out.Write(append(rawResp, '\n'))
 		return err
 	}
-	actionWord := "Up to date"
-	if res.Created {
-		actionWord = "Synced"
+	if res.Created && res.Version.Status == "live" {
+		fmt.Fprintf(out, "Published %s v%d (live)\n", res.Handler.Name, res.Version.Version)
+	} else if res.Created {
+		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", res.Handler.Name, res.Version.Version, res.Version.Status)
+	} else {
+		fmt.Fprintf(out, "%s is up to date (v%d, %s)\n", res.Handler.Name, res.Version.Version, res.Version.Status)
 	}
-	fmt.Fprintf(out, "%s webhook %q v%d [%s] (events: %s)\n",
-		actionWord, res.Handler.Name, res.Version.Version, res.Version.Status, strings.Join(res.Version.Events, ", "))
+	if len(res.Version.Events) > 0 {
+		fmt.Fprintf(out, "  Events  %s\n", strings.Join(res.Version.Events, ", "))
+	}
 	return nil
 }
 
@@ -627,16 +637,19 @@ func (c client) webhookSyncFolderCmd(ctx context.Context, folder string, publish
 	}
 
 	if !confirmed && !jsonOut {
-		fmt.Fprintf(out, "Sync %d webhook file(s) from %s", len(compiledList), folder)
+		fmt.Fprintf(out, "Sync %s from %s", countOf(len(compiledList), "webhook handler"), relPath(folder))
 		if publish {
 			fmt.Fprint(out, " and publish live")
 		}
 		fmt.Fprint(out, "? [y/N] ")
 		reader := bufio.NewReader(in)
 		line, _ := reader.ReadString('\n')
+		if !strings.HasSuffix(line, "\n") {
+			fmt.Fprintln(out)
+		}
 		ans := strings.ToLower(strings.TrimSpace(line))
 		if ans != "y" && ans != "yes" {
-			fmt.Fprintln(out, "Aborted.")
+			fmt.Fprintln(out, "Cancelled; nothing was uploaded.")
 			return nil
 		}
 	}
@@ -672,6 +685,6 @@ func (c client) webhookPublishCmd(ctx context.Context, name string, version int,
 		_, err := out.Write(append(rawResp, '\n'))
 		return err
 	}
-	fmt.Fprintf(out, "Published webhook %q v%d live.\n", name, version)
+	fmt.Fprintf(out, "Published %s v%d (live)\n", name, version)
 	return nil
 }

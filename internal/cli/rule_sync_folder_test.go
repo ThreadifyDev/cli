@@ -121,9 +121,9 @@ func TestFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	// First run: both are new; "n" changes nothing.
 	out, err := invoke(t, "n\n", "rule", "sync", defaultRulebooksDir)
 	require.ErrorContains(t, err, "sync cancelled")
-	require.Contains(t, out, "2 rulebooks in threadify/rulebooks:")
-	require.Regexp(t, `checkout\s+new → v1 \(draft\)\s+new`, out)
-	require.Regexp(t, `payments\s+new → v1 \(draft\)\s+new`, out)
+	require.Contains(t, out, "2 rulebooks in threadify/rulebooks, syncing to http://")
+	require.Regexp(t, `checkout\s+new: v1 as draft`, out)
+	require.Regexp(t, `payments\s+new: v1 as draft`, out)
 	require.Contains(t, out, "Sync 2 rulebooks? [y/N]")
 	require.Empty(t, engine.syncs)
 
@@ -136,7 +136,7 @@ func TestFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	engine.syncs = nil
 	out, err = invoke(t, "", "rule", "sync") // the folder is the default
 	require.NoError(t, err)
-	require.Regexp(t, `checkout\s+v1 \(draft\)\s+unchanged`, out)
+	require.Regexp(t, `checkout\s+up to date \(v1 draft\)`, out)
 	require.Contains(t, out, "Everything is up to date.")
 	require.NotContains(t, out, "[y/N]")
 	require.Empty(t, engine.syncs)
@@ -145,8 +145,8 @@ func TestFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(defaultRulebooksDir, "checkout.rulebook.ts"), []byte(rulebookTS("checkout", "b", "payments")), 0o644))
 	out, err = invoke(t, "", "rule", "sync", "--y")
 	require.NoError(t, err)
-	require.Regexp(t, `checkout\s+v1 → v2 \(draft\)\s+changed`, out)
-	require.Regexp(t, `payments\s+v1 \(draft\)\s+unchanged`, out)
+	require.Regexp(t, `checkout\s+v1 → v2 \(draft\)`, out)
+	require.Regexp(t, `payments\s+up to date \(v1 draft\)`, out)
 	require.NotContains(t, out, "[y/N]")
 	require.Equal(t, []string{"checkout"}, engine.syncs)
 	require.Len(t, engine.versions["checkout"], 2)
@@ -155,7 +155,7 @@ func TestFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	engine.syncs = nil
 	out, err = invoke(t, "", "rule", "sync", "--publish", "-y")
 	require.NoError(t, err)
-	require.Regexp(t, `checkout\s+v2 → live\s+publish`, out)
+	require.Regexp(t, `checkout\s+publish v2`, out)
 	require.Equal(t, []string{"payments", "checkout"}, engine.syncs)
 }
 
@@ -171,7 +171,7 @@ func TestFolderSyncStopsOnConflictsBeforeSyncingAnything(t *testing.T) {
 	engine.syncs = nil
 	out, err := invoke(t, "", "rule", "sync", "--y")
 	require.ErrorContains(t, err, "threadify rule pull")
-	require.Regexp(t, `checkout\s+v2 → v3\s+conflict: Engine is at v2, you last synced v1`, out)
+	require.Regexp(t, `checkout\s+conflict: Engine is at v2, you last synced v1`, out)
 	require.Empty(t, engine.syncs, "nothing is synced while a conflict is unresolved")
 
 	// --force overrides, like single-file sync.

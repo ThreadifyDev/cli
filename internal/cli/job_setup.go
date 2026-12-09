@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const workflowEditorConfig = `{
+const jobEditorConfig = `{
   "compilerOptions": {
     "target": "ES2020",
     "module": "ESNext",
@@ -21,17 +21,17 @@ const workflowEditorConfig = `{
     "strict": true,
     "noEmit": true
   },
-  "include": ["./workflows.d.ts", "./types/**/*.d.ts", "../**/*.workflow.ts"],
+  "include": ["./jobs.d.ts", "./types/**/*.d.ts", "../**/*.job.ts"],
   "exclude": ["../node_modules"]
 }
 `
 
-const fallbackFusedOperationsDTS = `// Auto-generated placeholder for @threadify/workflows FusedOperations.
-// Connect a Fused App in /u/connectors/providers/fused and run ` + "`threadify workflow init`" + ` to populate typed operations.
+const fallbackFusedOperationsDTS = `// Auto-generated placeholder for @threadify/jobs FusedOperations.
+// Connect a Fused App in /u/connectors/providers/fused and run ` + "`threadify job init`" + ` to populate typed operations.
 
-import "@threadify/workflows";
+import "@threadify/jobs";
 
-declare module "@threadify/workflows" {
+declare module "@threadify/jobs" {
   interface FusedOperations {}
 }
 `
@@ -67,7 +67,7 @@ func (c client) fetchFusedOpenAPI(ctx context.Context, team string) (fusedOpenAP
 	return out.FusedOpenAPI, nil
 }
 
-func workflowDirEditorConfig(typesPath, fusedTypesGlob string) string {
+func jobDirEditorConfig(typesPath, fusedTypesGlob string) string {
 	return fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2020",
@@ -76,93 +76,94 @@ func workflowDirEditorConfig(typesPath, fusedTypesGlob string) string {
     "strict": true,
     "noEmit": true
   },
-  "include": [%q, %q, "./**/*.workflow.ts"]
+  "include": [%q, %q, "./**/*.job.ts"]
 }
 `, typesPath, fusedTypesGlob)
 }
 
-type workflowSetupResult struct {
-	TypesFile               string `json:"typesFile"`
-	FusedTypesFile          string `json:"fusedTypesFile,omitempty"`
-	FusedConnected          bool   `json:"fusedConnected,omitempty"`
-	FusedAppName            string `json:"fusedAppName,omitempty"`
-	FusedOperationCount     int    `json:"fusedOperationCount,omitempty"`
-	ETag                    string `json:"etag"`
-	Source                  string `json:"source"`
-	TSConfigFile            string `json:"tsconfigFile"`
-	TSConfigCreated         bool   `json:"tsconfigCreated"`
-	WorkflowTSConfigFile    string `json:"workflowTsconfigFile,omitempty"`
-	WorkflowTSConfigCreated bool   `json:"workflowTsconfigCreated,omitempty"`
-	typesInstalled          bool
+type jobSetupResult struct {
+	TypesFile           string `json:"typesFile"`
+	FusedTypesFile      string `json:"fusedTypesFile,omitempty"`
+	FusedConnected      bool   `json:"fusedConnected,omitempty"`
+	FusedAppName        string `json:"fusedAppName,omitempty"`
+	FusedOperationCount int    `json:"fusedOperationCount,omitempty"`
+	ETag                string `json:"etag"`
+	Source              string `json:"source"`
+	TSConfigFile        string `json:"tsconfigFile"`
+	TSConfigCreated     bool   `json:"tsconfigCreated"`
+	JobTSConfigFile     string `json:"jobTsconfigFile,omitempty"`
+	JobTSConfigCreated  bool   `json:"jobTsconfigCreated,omitempty"`
+	typesInstalled      bool
 }
 
-func (c client) workflowSetup(ctx context.Context, projectDir, team string, jsonOut bool, out io.Writer) error {
+func (c client) jobSetup(ctx context.Context, projectDir, team string, jsonOut bool, out io.Writer) error {
 	wfDir := ""
-	if info, err := os.Stat(filepath.Join(projectDir, defaultWorkflowsDir)); err == nil && info.IsDir() {
-		wfDir = filepath.Join(projectDir, defaultWorkflowsDir)
+	if info, err := os.Stat(filepath.Join(projectDir, defaultJobsDir)); err == nil && info.IsDir() {
+		wfDir = filepath.Join(projectDir, defaultJobsDir)
 	}
 	var clientPtr *client
 	if c.base != "" {
 		clientPtr = &c
 	}
-	result, err := installWorkflowEditorFilesWithTeam(ctx, clientPtr, projectDir, wfDir, team, true)
+	result, err := installJobEditorFilesWithTeam(ctx, clientPtr, projectDir, wfDir, team, true)
 	if err != nil {
 		return err
 	}
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	fmt.Fprintf(out, "Installed @threadify/workflows types at %s (%s)\n", result.TypesFile, result.Source)
+	files := []editorFile{{path: result.TypesFile}}
 	if result.FusedTypesFile != "" {
+		note := "Fused not connected (stub)"
 		if result.FusedConnected {
-			fmt.Fprintf(out, "Generated Fused operation types (%d ops) at %s\n", result.FusedOperationCount, result.FusedTypesFile)
-		} else {
-			fmt.Fprintf(out, "Installed Fused operation type stub at %s\n", result.FusedTypesFile)
+			note = countOf(result.FusedOperationCount, "Fused operation")
 		}
+		files = append(files, editorFile{result.FusedTypesFile, note})
 	}
 	if result.TSConfigCreated {
-		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
+		files = append(files, editorFile{result.TSConfigFile, "created"})
 	}
-	if result.WorkflowTSConfigCreated {
-		fmt.Fprintf(out, "Created %s so editors resolve @threadify/workflows.\n", result.WorkflowTSConfigFile)
+	if result.JobTSConfigCreated {
+		files = append(files, editorFile{result.JobTSConfigFile, "created"})
 	}
+	printEditorSetup(out, "@threadify/jobs", files)
 	return nil
 }
 
-func autoWorkflowSetup(ctx context.Context, c *client, wfDir string, stderr io.Writer) {
-	autoWorkflowSetupWithTeam(ctx, c, wfDir, "", stderr)
+func autoJobSetup(ctx context.Context, c *client, wfDir string, stderr io.Writer) {
+	autoJobSetupWithTeam(ctx, c, wfDir, "", stderr)
 }
 
-func autoWorkflowSetupWithTeam(ctx context.Context, c *client, wfDir, team string, stderr io.Writer) {
-	projectDir, err := workflowEditorProjectDir(wfDir)
+func autoJobSetupWithTeam(ctx context.Context, c *client, wfDir, team string, stderr io.Writer) {
+	projectDir, err := jobEditorProjectDir(wfDir)
 	if err == nil {
 		setupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		var result workflowSetupResult
-		result, err = installWorkflowEditorFilesWithTeam(setupCtx, c, projectDir, wfDir, team, c != nil && c.base != "" && c.key != "")
+		var result jobSetupResult
+		result, err = installJobEditorFilesWithTeam(setupCtx, c, projectDir, wfDir, team, c != nil && c.base != "" && c.key != "")
 		if err == nil && result.typesInstalled {
-			fmt.Fprintf(stderr, "Installed editor types at %s\n", result.TypesFile)
+			logf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
-		if err == nil && result.WorkflowTSConfigCreated {
-			fmt.Fprintf(stderr, "Created %s so editors resolve @threadify/workflows\n", result.WorkflowTSConfigFile)
+		if err == nil && result.JobTSConfigCreated {
+			logf(stderr, "Created %s so editors resolve @threadify/jobs\n", result.JobTSConfigFile)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "Editor setup deferred: %v\n", err)
+		logf(stderr, "Editor setup deferred: %v\n", err)
 	}
 }
 
-func installWorkflowEditorFiles(ctx context.Context, c *client, projectDir, wfDir string, refresh bool) (workflowSetupResult, error) {
-	return installWorkflowEditorFilesWithTeam(ctx, c, projectDir, wfDir, "", refresh)
+func installJobEditorFiles(ctx context.Context, c *client, projectDir, wfDir string, refresh bool) (jobSetupResult, error) {
+	return installJobEditorFilesWithTeam(ctx, c, projectDir, wfDir, "", refresh)
 }
 
-func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectDir, wfDir, team string, refresh bool) (workflowSetupResult, error) {
+func installJobEditorFilesWithTeam(ctx context.Context, c *client, projectDir, wfDir, team string, refresh bool) (jobSetupResult, error) {
 	sdkDir := filepath.Join(projectDir, ".threadify")
 	typesDir := filepath.Join(sdkDir, "types")
-	result := workflowSetupResult{
-		TypesFile:      filepath.Join(sdkDir, "workflows.d.ts"),
+	result := jobSetupResult{
+		TypesFile:      filepath.Join(sdkDir, "jobs.d.ts"),
 		FusedTypesFile: filepath.Join(typesDir, "fused-operations.d.ts"),
-		TSConfigFile:   filepath.Join(sdkDir, "workflows.tsconfig.json"),
+		TSConfigFile:   filepath.Join(sdkDir, "jobs.tsconfig.json"),
 	}
 	_, err := os.Stat(result.TypesFile)
 	if err != nil && !os.IsNotExist(err) {
@@ -172,14 +173,14 @@ func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectD
 		types, etag := "", ""
 		source := "embedded"
 		if c != nil && c.base != "" {
-			if downloaded, dlEtag, dlErr := c.workflowsSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
+			if downloaded, dlEtag, dlErr := c.jobsSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
 				types = downloaded
 				etag = dlEtag
 				source = "engine"
 			}
 		}
 		if strings.TrimSpace(types) == "" {
-			types = embeddedWorkflowsDTS
+			types = embeddedJobsDTS
 			sum := sha256.Sum256([]byte(types))
 			etag = `"` + hex.EncodeToString(sum[:8]) + `"`
 			source = "embedded"
@@ -192,7 +193,7 @@ func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectD
 			return result, err
 		}
 		if result.typesInstalled && etag != "" {
-			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "workflows-sdk.etag"), []byte(etag+"\n"), true); err != nil {
+			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "jobs-sdk.etag"), []byte(etag+"\n"), true); err != nil {
 				return result, err
 			}
 		}
@@ -200,7 +201,7 @@ func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectD
 		result.Source = source
 	} else {
 		result.Source = "existing"
-		if etag, err := os.ReadFile(filepath.Join(sdkDir, "workflows-sdk.etag")); err == nil {
+		if etag, err := os.ReadFile(filepath.Join(sdkDir, "jobs-sdk.etag")); err == nil {
 			result.ETag = strings.TrimSpace(string(etag))
 		}
 	}
@@ -225,13 +226,13 @@ func installWorkflowEditorFilesWithTeam(ctx context.Context, c *client, projectD
 		}
 	}
 
-	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(workflowEditorConfig), refresh)
+	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(jobEditorConfig), refresh)
 	if err != nil {
 		return result, err
 	}
-	_, _, _ = syncRulebookWorkflowsTypes(ctx, c, projectDir, refresh)
+	_, _, _ = syncRulebookJobsTypes(ctx, c, projectDir, refresh)
 	ensureProjectTSConfigIncludesTypes(projectDir)
-	result.WorkflowTSConfigFile, result.WorkflowTSConfigCreated, err = installWorkflowDirConfig(projectDir, wfDir, result.TypesFile)
+	result.JobTSConfigFile, result.JobTSConfigCreated, err = installJobDirConfig(projectDir, wfDir, result.TypesFile)
 	return result, err
 }
 
@@ -264,10 +265,10 @@ func ensureProjectTSConfigIncludesTypes(projectDir string) {
 	_ = os.WriteFile(rootTSConfig, append(updated, '\n'), 0644)
 }
 
-// installWorkflowDirConfig adds tsconfig.json to wfDir only when safe:
+// installJobDirConfig adds tsconfig.json to wfDir only when safe:
 // never at project root, never over an existing file, and only in a folder
-// containing no non-workflow .ts/.js files.
-func installWorkflowDirConfig(projectDir, wfDir, typesFile string) (string, bool, error) {
+// containing no non-job .ts/.js files.
+func installJobDirConfig(projectDir, wfDir, typesFile string) (string, bool, error) {
 	if wfDir == "" {
 		return "", false, nil
 	}
@@ -289,7 +290,7 @@ func installWorkflowDirConfig(projectDir, wfDir, typesFile string) (string, bool
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".workflow.ts") {
+		if entry.IsDir() || strings.HasSuffix(name, ".job.ts") {
 			continue
 		}
 		switch filepath.Ext(name) {
@@ -315,13 +316,13 @@ func installWorkflowDirConfig(projectDir, wfDir, typesFile string) (string, bool
 	target := filepath.Join(dir, "tsconfig.json")
 	created, err := writeRuleEditorFile(
 		target,
-		[]byte(workflowDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(typesDirRel)+"/**/*.d.ts")),
+		[]byte(jobDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(typesDirRel)+"/**/*.d.ts")),
 		false,
 	)
 	return target, created, err
 }
 
-func workflowEditorProjectDir(wfDir string) (string, error) {
+func jobEditorProjectDir(wfDir string) (string, error) {
 	start, err := filepath.Abs(wfDir)
 	if err != nil {
 		return "", err
@@ -333,7 +334,7 @@ func workflowEditorProjectDir(wfDir string) (string, error) {
 			}
 		}
 		parent := filepath.Dir(current)
-		if filepath.Base(current) == "workflows" && filepath.Base(parent) == "threadify" {
+		if filepath.Base(current) == "jobs" && filepath.Base(parent) == "threadify" {
 			return filepath.Dir(parent), nil
 		}
 		if parent == current {

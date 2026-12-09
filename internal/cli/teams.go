@@ -32,7 +32,7 @@ type teamDTO struct {
 
 func runTeamsCommand(ctx context.Context, action string, args []string, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		_, err := io.WriteString(out, teamsHelp)
+		err := writeWrappedHelp(out, teamsHelp)
 		return err
 	}
 	if action != "list" {

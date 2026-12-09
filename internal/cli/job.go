@@ -11,70 +11,69 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 )
 
-const workflowHelp = `Threadify hosted workflow commands
+const jobHelp = `Threadify hosted job commands
 
-  threadify workflow init [name] [--dir threadify/workflows] [--team <slug>] [--json]
-  threadify workflow pull [name] [--version N] [--dir threadify/workflows] [--force] [--json]
-  threadify workflow diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify workflow test <file> [--input JSON] [--thread-id ID] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
-  threadify workflow sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
-  threadify workflow publish <name> --version N [--json]
-  threadify workflow runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
-  threadify workflow graph [--contract <name>] [--include-drafts] [--json]
+  threadify job init [name] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
+  threadify job diff [file | name@v1 name@v2] [--against N] [--json]
+  threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
+  threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify job publish <name> --version N [--json]
+  threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
+  threadify job graph [--contract <name>] [--include-drafts] [--json]
 
-workflow sync creates a draft version by default; pass --publish or run
-'threadify workflow publish <name> --version N' to promote a version to live.
-workflow sync with a folder (default threadify/workflows) finds every .workflow.ts,
-shows which workflows changed and the versions that would be created, then asks
+job sync creates a draft version by default; pass --publish or run
+'threadify job publish <name> --version N' to promote a version to live.
+job sync with a folder (default threadify/jobs) finds every .job.ts,
+shows which jobs changed and the versions that would be created, then asks
 once. --yes (or --y) skips the prompt.
-workflow init <name> scaffolds a starter .workflow.ts and installs/refreshes local
-@threadify/workflows + connected Fused App editor types; run 'threadify workflow init'
+job init <name> scaffolds a starter .job.ts and installs/refreshes local
+@threadify/jobs + connected Fused App editor types; run 'threadify job init'
 without a name to refresh types in-place.
 `
 
-// runWorkflowCommand executes `threadify workflow <action> ...`.
-func runWorkflowCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
+// runJobCommand executes `threadify job <action> ...`.
+func runJobCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		_, err := io.WriteString(out, workflowHelp)
+		err := writeWrappedHelp(out, jobHelp)
 		return err
 	}
 	switch action {
 	case "init", "setup", "pull", "diff", "test", "sync", "publish", "runs", "graph":
 	default:
-		return fmt.Errorf("unknown workflow subcommand %q; run `threadify workflow help`", action)
+		return fmt.Errorf("unknown job subcommand %q; run `threadify job help`", action)
 	}
 
-	f := flag.NewFlagSet("threadify workflow "+action, flag.ContinueOnError)
+	f := flag.NewFlagSet("threadify job "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	cf := clientFlags{timeout: 60 * time.Second}
 	addClientFlags(f, &cf)
 	jsonOut := f.Bool("json", false, "output JSON")
 	dir := f.String("dir", "", "target directory")
-	version := f.Int("version", 0, "workflow version")
+	version := f.Int("version", 0, "job version")
 	against := f.Int("against", 0, "compare against specific version")
-	publish := f.Bool("publish", false, "publish synced workflow straight to live")
+	publish := f.Bool("publish", false, "publish synced job straight to live")
 	yes := f.Bool("yes", false, "confirm prompts without asking")
 	yesShort := f.Bool("y", false, "same as --yes")
 	force := f.Bool("force", false, "override local or remote conflicts")
-	team := f.String("team", "", "team slug for new workflows (admins; defaults to caller's team)")
+	team := f.String("team", "", "team slug for new jobs (admins; defaults to caller's team)")
 	threadID := f.String("thread-id", "", "thread ID for test dry-run or runs filter")
-	inputJSON := f.String("input", "{}", "JSON input object for ctx.input in workflow test")
-	rulebookFlag := f.String("rulebook", "", "synthetic rulebook name for workflow test")
-	ruleFlag := f.String("rule", "", "synthetic rule name for workflow test")
-	stepName := f.String("step", "", "synthetic trigger step name for workflow test")
-	contract := f.String("contract", "", "contract/rulebook filter for workflow graph")
+	inputJSON := f.String("input", "{}", "JSON input object for ctx.input in job test")
+	rulebookFlag := f.String("rulebook", "", "synthetic rulebook name for job test")
+	ruleFlag := f.String("rule", "", "synthetic rule name for job test")
+	stepName := f.String("step", "", "synthetic trigger step name for job test")
+	contract := f.String("contract", "", "contract/rulebook filter for job graph")
 	mockHTTP := f.String("mock-http", "{}", "mock HTTP responses JSON map")
 	liveHTTP := f.Bool("live-http", false, "allow real outbound HTTP during dry-run test")
 	mockFused := f.String("mock-fused", "", "mock Fused operation responses JSON file path or JSON map")
 	liveFused := f.Bool("live-fused", false, "allow real outbound Fused calls during dry-run test")
 	status := f.String("status", "", "filter runs by status (queued|running|completed|failed)")
 	limit := f.Int("limit", 50, "maximum runs to return")
-	includeDrafts := f.Bool("include-drafts", false, "include draft rulebooks and workflows in flow graph")
-	f.Usage = func() { fmt.Fprint(stderr, workflowHelp) }
+	includeDrafts := f.Bool("include-drafts", false, "include draft rulebooks and jobs in flow graph")
+	f.Usage = func() { fmt.Fprint(stderr, jobHelp) }
 
 	reordered, err := reorderRuleFlags(f, args)
 	if err != nil {
@@ -96,13 +95,13 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 		}
 	})
 	if teamSet && action != "sync" && action != "init" && action != "setup" {
-		return fmt.Errorf("--team is only supported by `threadify workflow sync` and `threadify workflow init`")
+		return fmt.Errorf("--team is only supported by `threadify job sync` and `threadify job init`")
 	}
 	pos := f.Args()
 
 	if action == "init" {
 		if len(pos) > 1 {
-			return fmt.Errorf("workflow init accepts at most one workflow name, for example: threadify workflow init notify-slack")
+			return fmt.Errorf("job init accepts at most one job name, for example: threadify job init notify-slack")
 		}
 		if len(pos) == 0 {
 			targetDir := *dir
@@ -113,20 +112,20 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 			if resolved, err := resolveClient(cf); err == nil {
 				c = resolved
 			}
-			return c.workflowSetup(ctx, targetDir, *team, *jsonOut, out)
+			return c.jobSetup(ctx, targetDir, *team, *jsonOut, out)
 		}
 		targetDir := *dir
 		if targetDir == "" {
-			targetDir = defaultWorkflowsDir
+			targetDir = defaultJobsDir
 		}
-		if err := workflowInit(pos[0], targetDir, *jsonOut, out); err != nil {
+		if err := jobInit(pos[0], targetDir, *jsonOut, out); err != nil {
 			return err
 		}
 		var connected *client
 		if c, err := resolveClient(cf); err == nil {
 			connected = &c
 		}
-		autoWorkflowSetupWithTeam(ctx, connected, targetDir, *team, stderr)
+		autoJobSetupWithTeam(ctx, connected, targetDir, *team, stderr)
 		return nil
 	}
 
@@ -139,7 +138,7 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 		if resolved, err := resolveClient(cf); err == nil {
 			c = resolved
 		}
-		return c.workflowSetup(ctx, targetDir, *team, *jsonOut, out)
+		return c.jobSetup(ctx, targetDir, *team, *jsonOut, out)
 	}
 
 	c, err := resolveClient(cf)
@@ -151,30 +150,30 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 	case "pull":
 		targetDir := *dir
 		if targetDir == "" {
-			targetDir = defaultWorkflowsDir
+			targetDir = defaultJobsDir
 		}
 		name := ""
 		if len(pos) > 0 {
 			name = pos[0]
 		}
 		if len(pos) > 1 {
-			return fmt.Errorf("workflow pull accepts at most one workflow name")
+			return fmt.Errorf("job pull accepts at most one job name")
 		}
-		autoWorkflowSetup(ctx, &c, targetDir, stderr)
-		return c.workflowPull(ctx, name, *version, targetDir, *force, *jsonOut, out)
+		autoJobSetup(ctx, &c, targetDir, stderr)
+		return c.jobPull(ctx, name, *version, targetDir, *force, *jsonOut, out)
 	case "diff":
 		if len(pos) == 1 {
-			autoWorkflowSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
+			autoJobSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
 		} else if len(pos) == 2 {
-			autoWorkflowSetup(ctx, &c, ".", stderr)
+			autoJobSetup(ctx, &c, ".", stderr)
 		}
-		return c.workflowDiff(ctx, pos, *against, *jsonOut, out)
+		return c.jobDiff(ctx, pos, *against, *jsonOut, out)
 	case "test":
 		if len(pos) != 1 {
-			return fmt.Errorf("workflow test requires a .workflow.ts file path")
+			return fmt.Errorf("job test requires a .job.ts file path")
 		}
-		autoWorkflowSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		return c.runWorkflowTest(ctx, pos[0], workflowTestOpts{
+		autoJobSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
+		return c.runJobTest(ctx, pos[0], jobTestOpts{
 			ThreadID:  *threadID,
 			InputJSON: *inputJSON,
 			Rulebook:  *rulebookFlag,
@@ -188,48 +187,48 @@ func runWorkflowCommand(ctx context.Context, action string, args []string, in io
 		}, out)
 	case "sync":
 		if len(pos) > 1 {
-			return fmt.Errorf("workflow sync takes one .workflow.ts file or a folder of workflows")
+			return fmt.Errorf("job sync takes one .job.ts file or a folder of jobs")
 		}
-		target := defaultWorkflowsDir
+		target := defaultJobsDir
 		if len(pos) == 1 {
 			target = pos[0]
 		}
 		confirmed := *yes || *yesShort
 		if isDir(target) {
-			autoWorkflowSetup(ctx, &c, target, stderr)
-			return c.workflowSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
+			autoJobSetup(ctx, &c, target, stderr)
+			return c.jobSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
 		}
-		autoWorkflowSetup(ctx, &c, filepath.Dir(target), stderr)
-		return c.workflowSync(ctx, target, *publish, *force, *jsonOut, *team, out)
+		autoJobSetup(ctx, &c, filepath.Dir(target), stderr)
+		return c.jobSync(ctx, target, *publish, *force, *jsonOut, *team, out)
 	case "publish":
 		if len(pos) != 1 {
-			return fmt.Errorf("workflow publish requires a workflow name, for example: threadify workflow publish notify-slack --version 2")
+			return fmt.Errorf("job publish requires a job name, for example: threadify job publish notify-slack --version 2")
 		}
 		if *version <= 0 {
-			return fmt.Errorf("workflow publish requires --version N (positive integer)")
+			return fmt.Errorf("job publish requires --version N (positive integer)")
 		}
-		return c.workflowPublishCmd(ctx, pos[0], *version, *jsonOut, out)
+		return c.jobPublishCmd(ctx, pos[0], *version, *jsonOut, out)
 	case "runs":
 		name := ""
 		if len(pos) > 0 {
 			name = pos[0]
 		}
 		if len(pos) > 1 {
-			return fmt.Errorf("workflow runs accepts at most one workflow name")
+			return fmt.Errorf("job runs accepts at most one job name")
 		}
-		return c.workflowRunsCmd(ctx, name, *threadID, *status, *limit, *jsonOut, out)
+		return c.jobRunsCmd(ctx, name, *threadID, *status, *limit, *jsonOut, out)
 	case "graph":
 		if len(pos) > 0 {
-			return fmt.Errorf("workflow graph does not take positional arguments; use --contract NAME")
+			return fmt.Errorf("job graph does not take positional arguments; use --contract NAME")
 		}
-		return c.workflowGraphCmd(ctx, *contract, *includeDrafts, *jsonOut, out)
+		return c.jobGraphCmd(ctx, *contract, *includeDrafts, *jsonOut, out)
 	default:
-		return fmt.Errorf("unknown workflow subcommand %q; run `threadify workflow help`", action)
+		return fmt.Errorf("unknown job subcommand %q; run `threadify job help`", action)
 	}
 }
 
-func (c client) workflowPull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
-	lock, err := readWorkflowLock(workflowLockPath)
+func (c client) jobPull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
+	lock, err := readJobLock(jobLockPath)
 	if err != nil {
 		return err
 	}
@@ -237,7 +236,7 @@ func (c client) workflowPull(ctx context.Context, name string, version int, dir 
 	if name != "" {
 		names = []string{name}
 	} else {
-		names, err = c.workflowNames(ctx)
+		names, err = c.jobNames(ctx)
 		if err != nil {
 			return err
 		}
@@ -253,11 +252,11 @@ func (c client) workflowPull(ctx context.Context, name string, version int, dir 
 	}
 	var pulled []pulledItem
 	for _, n := range names {
-		detail, err := c.fetchWorkflowVersion(ctx, n, version, "")
+		detail, err := c.fetchJobVersion(ctx, n, version, "")
 		if err != nil {
 			return err
 		}
-		resolvedName := detail.Workflow.Name
+		resolvedName := detail.Job.Name
 		if resolvedName == "" {
 			resolvedName = n
 		}
@@ -265,9 +264,9 @@ func (c client) workflowPull(ctx context.Context, name string, version int, dir 
 		if !strings.HasSuffix(source, "\n") {
 			source += "\n"
 		}
-		target := filepath.Join(dir, resolvedName+".workflow.ts")
+		target := filepath.Join(dir, resolvedName+".job.ts")
 		if existingBytes, err := os.ReadFile(target); err == nil && !force {
-			if prev, ok := lock.Workflows[resolvedName]; ok {
+			if prev, ok := lock.Jobs[resolvedName]; ok {
 				if hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != source {
 					return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
 				}
@@ -276,7 +275,7 @@ func (c client) workflowPull(ctx context.Context, name string, version int, dir 
 		if err := os.WriteFile(target, []byte(source), 0644); err != nil {
 			return err
 		}
-		lock.Workflows[resolvedName] = workflowLockEntry{
+		lock.Jobs[resolvedName] = jobLockEntry{
 			Name:        resolvedName,
 			File:        target,
 			BaseVersion: detail.Version.Version,
@@ -290,25 +289,25 @@ func (c client) workflowPull(ctx context.Context, name string, version int, dir 
 			File:    target,
 		})
 	}
-	if err := writeWorkflowLock(workflowLockPath, lock); err != nil {
+	if err := writeJobLock(jobLockPath, lock); err != nil {
 		return err
 	}
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
 	if len(pulled) == 0 {
-		fmt.Fprintln(out, "No workflows found.")
+		fmt.Fprintln(out, "No jobs found.")
 		return nil
 	}
 	for _, p := range pulled {
-		fmt.Fprintf(out, "Pulled %s v%d (%s) -> %s\n", p.Name, p.Version, p.Status, p.File)
+		fmt.Fprintf(out, "Pulled %s v%d (%s) to %s\n", p.Name, p.Version, p.Status, relPath(p.File))
 	}
 	return nil
 }
 
-func (c client) workflowDiff(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {
+func (c client) jobDiff(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {
 	if len(pos) == 0 || len(pos) > 2 {
-		return fmt.Errorf("usage: threadify workflow diff <file> [--against N]  OR  threadify workflow diff <name@v1> <name@v2>")
+		return fmt.Errorf("usage: threadify job diff <file> [--against N]  OR  threadify job diff <name@v1> <name@v2>")
 	}
 	var leftLabel, rightLabel, leftSource, rightSource string
 	var name string
@@ -323,14 +322,14 @@ func (c client) workflowDiff(ctx context.Context, pos []string, against int, jso
 			return err
 		}
 		if n1 != n2 {
-			return fmt.Errorf("diff requires two versions of the same workflow (%q vs %q)", n1, n2)
+			return fmt.Errorf("diff requires two versions of the same job (%q vs %q)", n1, n2)
 		}
 		name = n1
-		d1, err := c.fetchWorkflowVersion(ctx, n1, v1, "")
+		d1, err := c.fetchJobVersion(ctx, n1, v1, "")
 		if err != nil {
 			return err
 		}
-		d2, err := c.fetchWorkflowVersion(ctx, n2, v2, "")
+		d2, err := c.fetchJobVersion(ctx, n2, v2, "")
 		if err != nil {
 			return err
 		}
@@ -339,17 +338,17 @@ func (c client) workflowDiff(ctx context.Context, pos []string, against int, jso
 		leftSource = d1.Version.Source
 		rightSource = d2.Version.Source
 	} else {
-		compiled, err := compileWorkflowFile(pos[0])
+		compiled, err := compileJobFile(pos[0])
 		if err != nil {
 			return err
 		}
 		if compiled.Name == "" {
-			return fmt.Errorf("could not determine workflow name from %s", pos[0])
+			return fmt.Errorf("could not determine job name from %s", pos[0])
 		}
 		name = compiled.Name
 		rightLabel = pos[0] + " (local)"
 		rightSource = compiled.Source
-		remote, err := c.fetchWorkflowVersion(ctx, name, against, "")
+		remote, err := c.fetchJobVersion(ctx, name, against, "")
 		if err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "not found") {
 				leftLabel = name + " (not yet on Engine)"
@@ -366,11 +365,11 @@ func (c client) workflowDiff(ctx context.Context, pos []string, against int, jso
 	diffText := unifiedDiff(leftLabel, rightLabel, leftSource, rightSource)
 	if jsonOut {
 		return encodeJSON(out, map[string]any{
-			"workflow": name,
-			"from":     leftLabel,
-			"to":       rightLabel,
-			"changed":  diffText != "",
-			"diff":     diffText,
+			"job":     name,
+			"from":    leftLabel,
+			"to":      rightLabel,
+			"changed": diffText != "",
+			"diff":    diffText,
 		})
 	}
 	if diffText == "" {
@@ -381,7 +380,7 @@ func (c client) workflowDiff(ctx context.Context, pos []string, against int, jso
 	return nil
 }
 
-type workflowTestOpts struct {
+type jobTestOpts struct {
 	ThreadID  string
 	InputJSON string
 	Rulebook  string
@@ -394,8 +393,8 @@ type workflowTestOpts struct {
 	JSONOut   bool
 }
 
-func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workflowTestOpts, out io.Writer) error {
-	compiled, err := compileWorkflowFile(filePath)
+func (c client) runJobTest(ctx context.Context, filePath string, opts jobTestOpts, out io.Writer) error {
+	compiled, err := compileJobFile(filePath)
 	if err != nil {
 		return err
 	}
@@ -459,7 +458,7 @@ func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workf
 		req["mockFused"] = mockFusedMap
 	}
 
-	resp, err := c.workflowTest(ctx, req)
+	resp, err := c.jobTest(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -473,69 +472,77 @@ func (c client) runWorkflowTest(ctx context.Context, filePath string, opts workf
 		return nil
 	}
 
-	fmt.Fprintf(out, "Workflow %q dry-run (%dms)\n", resp.Workflow, resp.DurationMs)
+	outcome := "passed"
+	if resp.Error != "" {
+		outcome = "failed"
+	}
+	fmt.Fprintf(out, "%s: dry run %s (%dms, nothing was sent)\n", resp.Job, outcome, resp.DurationMs)
 	if len(resp.Steps) > 0 {
-		fmt.Fprintf(out, "  Planned steps (%d):\n", len(resp.Steps))
+		fmt.Fprintln(out, "  Steps it would record")
+		rows := [][]string{}
 		for _, st := range resp.Steps {
-			ctxBytes, _ := json.Marshal(st.Context)
-			fmt.Fprintf(out, "    %d. %s (key: %s) context=%s\n", st.Seq, st.StepName, st.IdempotencyKey, string(ctxBytes))
+			ctxMap := map[string]any{}
+			for k, v := range st.Context {
+				ctxMap[k] = v
+			}
+			rows = append(rows, []string{fmt.Sprintf("    %d", st.Seq), st.StepName, refsText(ctxMap)})
 		}
+		writeTable(out, nil, rows)
+	}
+	callMode := func(mocked, simulated bool) string {
+		switch {
+		case mocked:
+			return "mocked"
+		case simulated:
+			return "simulated"
+		}
+		return "live"
 	}
 	if len(resp.HTTPCalls) > 0 {
-		fmt.Fprintf(out, "  Outbound HTTP calls (%d):\n", len(resp.HTTPCalls))
+		fmt.Fprintln(out, "  HTTP calls")
+		rows := [][]string{}
 		for _, call := range resp.HTTPCalls {
-			mode := "live"
-			if call.Mocked {
-				mode = "mocked"
-			} else if call.Simulated {
-				mode = "simulated"
-			}
-			fmt.Fprintf(out, "    - [%s] %s %s -> %d (%s)\n", call.StepName, call.Method, call.URL, call.Status, mode)
+			rows = append(rows, []string{"    " + call.Method + " " + call.URL, fmt.Sprint(call.Status), callMode(call.Mocked, call.Simulated), "in " + call.StepName})
 		}
+		writeTable(out, nil, rows)
 	}
 	if len(resp.FusedCalls) > 0 {
-		fmt.Fprintf(out, "  Outbound Fused calls (%d):\n", len(resp.FusedCalls))
+		fmt.Fprintln(out, "  Fused calls")
+		rows := [][]string{}
 		for _, call := range resp.FusedCalls {
-			mode := "live"
-			if call.Mocked {
-				mode = "mocked"
-			} else if call.Simulated {
-				mode = "simulated"
-			}
-			kind := call.Kind
-			if kind == "" {
-				kind = "physical"
-			}
-			fmt.Fprintf(out, "    - [%s] %s (%s) -> %d (%s) key=%s\n", call.StepName, call.Operation, kind, call.Status, mode, call.IdempotencyKey)
+			rows = append(rows, []string{"    " + call.Operation, fmt.Sprint(call.Status), callMode(call.Mocked, call.Simulated), "in " + call.StepName})
 		}
+		writeTable(out, nil, rows)
 	}
 	if len(resp.ExtractedRefs) > 0 {
-		refBytes, _ := json.Marshal(resp.ExtractedRefs)
-		fmt.Fprintf(out, "  Extracted refs: %s\n", string(refBytes))
+		refs := map[string]any{}
+		for k, v := range resp.ExtractedRefs {
+			refs[k] = v
+		}
+		fmt.Fprintf(out, "  Refs it would add  %s\n", refsText(refs))
 	}
 	if resp.Error != "" {
-		fmt.Fprintf(out, "  Error: %s\n", resp.Error)
 		return errors.New(resp.Error)
 	}
 	return nil
 }
 
-func (c client) workflowSync(ctx context.Context, filePath string, publish, force, jsonOut bool, team string, out io.Writer) error {
-	compiled, err := compileWorkflowFile(filePath)
+func (c client) jobSync(ctx context.Context, filePath string, publish, force, jsonOut bool, team string, out io.Writer) error {
+	compiled, err := compileJobFile(filePath)
 	if err != nil {
 		return err
 	}
 	if compiled.Name == "" {
-		return fmt.Errorf("could not determine workflow name from %s", filePath)
+		return fmt.Errorf("could not determine job name from %s", filePath)
 	}
 
-	lock, err := readWorkflowLock(workflowLockPath)
+	lock, err := readJobLock(jobLockPath)
 	if err != nil {
 		return err
 	}
 	var baseVer *int
 	if !force {
-		if entry, ok := lock.Workflows[compiled.Name]; ok && entry.BaseVersion > 0 {
+		if entry, ok := lock.Jobs[compiled.Name]; ok && entry.BaseVersion > 0 {
 			v := entry.BaseVersion
 			baseVer = &v
 		}
@@ -545,7 +552,7 @@ func (c client) workflowSync(ctx context.Context, filePath string, publish, forc
 		gitCommitPtr = &sha
 	}
 
-	body, err := json.Marshal(workflowSyncRequest{
+	body, err := json.Marshal(jobSyncRequest{
 		Source:      compiled.Source,
 		Compiled:    compiled.Compiled,
 		BaseVersion: baseVer,
@@ -558,12 +565,12 @@ func (c client) workflowSync(ctx context.Context, filePath string, publish, forc
 	if err != nil {
 		return err
 	}
-	status, _, raw, err := c.requestRaw(ctx, "POST", "/v1/workflows/sync", "application/json", body)
+	status, _, raw, err := c.requestRaw(ctx, "POST", "/v1/jobs/sync", "application/json", body)
 	if err != nil {
 		return err
 	}
 	if status == 409 {
-		var conflict workflowConflictDTO
+		var conflict jobConflictDTO
 		if json.Unmarshal(raw, &conflict) == nil && conflict.Message != "" {
 			return errors.New(conflict.Message)
 		}
@@ -572,57 +579,61 @@ func (c client) workflowSync(ctx context.Context, filePath string, publish, forc
 	if status < 200 || status >= 300 {
 		return &httpError{Status: status, Body: redact(string(raw), c.key)}
 	}
-	var resp workflowSyncRespDTO
+	var resp jobSyncRespDTO
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return err
 	}
 
-	lock.Workflows[resp.Workflow.Name] = workflowLockEntry{
-		Name:        resp.Workflow.Name,
+	lock.Jobs[resp.Job.Name] = jobLockEntry{
+		Name:        resp.Job.Name,
 		File:        filePath,
 		BaseVersion: resp.Version.Version,
 		ContentHash: resp.Version.ContentHash,
 		SyncedAt:    time.Now().UTC(),
 	}
-	if err := writeWorkflowLock(workflowLockPath, lock); err != nil {
+	if err := writeJobLock(jobLockPath, lock); err != nil {
 		return err
 	}
 
 	if jsonOut {
 		return encodeJSON(out, resp)
 	}
-	verb := "Updated"
-	if resp.Created {
-		verb = "Created"
-	} else if resp.Unchanged {
-		verb = "Unchanged"
+	switch {
+	case resp.Unchanged:
+		fmt.Fprintf(out, "%s is up to date (v%d, %s)\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
+	case resp.Version.Status == "live":
+		fmt.Fprintf(out, "Published %s v%d (live)\n", resp.Job.Name, resp.Version.Version)
+	default:
+		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
+		if !inFolderSync {
+			nextStep(out, "make it live", fmt.Sprintf("threadify job publish %s --version %d", shellArg(resp.Job.Name), resp.Version.Version))
+		}
 	}
-	fmt.Fprintf(out, "%s workflow %q v%d (%s)\n", verb, resp.Workflow.Name, resp.Version.Version, resp.Version.Status)
 	return nil
 }
 
-func (c client) workflowPublishCmd(ctx context.Context, name string, version int, jsonOut bool, out io.Writer) error {
-	resp, err := c.workflowPublish(ctx, name, version)
+func (c client) jobPublishCmd(ctx context.Context, name string, version int, jsonOut bool, out io.Writer) error {
+	resp, err := c.jobPublish(ctx, name, version)
 	if err != nil {
 		return err
 	}
-	lock, lockErr := readWorkflowLock(workflowLockPath)
+	lock, lockErr := readJobLock(jobLockPath)
 	if lockErr == nil {
-		if entry, ok := lock.Workflows[resp.Workflow.Name]; ok && entry.BaseVersion < resp.Workflow.LatestVersion {
-			entry.BaseVersion = resp.Workflow.LatestVersion
-			lock.Workflows[resp.Workflow.Name] = entry
-			_ = writeWorkflowLock(workflowLockPath, lock)
+		if entry, ok := lock.Jobs[resp.Job.Name]; ok && entry.BaseVersion < resp.Job.LatestVersion {
+			entry.BaseVersion = resp.Job.LatestVersion
+			lock.Jobs[resp.Job.Name] = entry
+			_ = writeJobLock(jobLockPath, lock)
 		}
 	}
 	if jsonOut {
 		return encodeJSON(out, resp)
 	}
-	fmt.Fprintf(out, "Published workflow %q v%d (status: %s)\n", resp.Workflow.Name, resp.Version.Version, resp.Version.Status)
+	fmt.Fprintf(out, "Published %s v%d (%s)\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
 	return nil
 }
 
-func (c client) workflowRunsCmd(ctx context.Context, name, threadID, status string, limit int, jsonOut bool, out io.Writer) error {
-	runs, err := c.fetchWorkflowRuns(ctx, name, threadID, status, limit)
+func (c client) jobRunsCmd(ctx context.Context, name, threadID, status string, limit int, jsonOut bool, out io.Writer) error {
+	runs, err := c.fetchJobRuns(ctx, name, threadID, status, limit)
 	if err != nil {
 		return err
 	}
@@ -630,34 +641,42 @@ func (c client) workflowRunsCmd(ctx context.Context, name, threadID, status stri
 		return encodeJSON(out, map[string]any{"runs": runs})
 	}
 	if len(runs) == 0 {
-		fmt.Fprintln(out, "No workflow runs found.")
+		fmt.Fprintln(out, "No job runs found.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "RUN ID\tWORKFLOW\tVER\tSTATUS\tTRIGGER\tTHREAD\tTARGET\tSTEPS")
+	rows := make([][]string, 0, len(runs))
 	for _, r := range runs {
-		target := "-"
-		if r.TargetThreadID != nil && *r.TargetThreadID != "" {
-			target = *r.TargetThreadID
+		thread := shortID(r.TriggerThreadID)
+		if r.TargetThreadID != nil && *r.TargetThreadID != "" && *r.TargetThreadID != r.TriggerThreadID {
+			thread += " → " + shortID(*r.TargetThreadID)
 		}
-		fmt.Fprintf(tw, "%s\t%s\tv%d\t%s\t%s\t%s\t%s\t%d\n",
-			r.ID, r.WorkflowName, r.WorkflowVersion, r.Status, r.TriggerType, r.TriggerThreadID, target, len(r.Steps))
+		status := r.Status
+		if r.AttemptCount > 1 && r.Status != "completed" {
+			status += fmt.Sprintf(" (try %d)", r.AttemptCount)
+		}
+		rows = append(rows, []string{shortID(r.ID), r.JobName, fmt.Sprintf("v%d", r.JobVersion), status, thread, fmt.Sprint(len(r.Steps)), whenText(r.CreatedAt)})
 	}
-	return tw.Flush()
+	writeTable(out, []string{"RUN", "JOB", "VER", "STATUS", "THREAD", "STEPS", "WHEN"}, rows)
+	for _, r := range runs {
+		if r.Error != "" && r.Status != "completed" {
+			fmt.Fprintf(out, "\n%s\n", wrapProse(fmt.Sprintf("%s last error: %s", shortID(r.ID), strings.TrimPrefix(r.Error, fmt.Sprintf("job %q failed: ", r.JobName))), helpWidth()))
+		}
+	}
+	return nil
 }
 
-func (c client) workflowGraphCmd(ctx context.Context, contract string, includeDrafts, jsonOut bool, out io.Writer) error {
-	graph, err := c.fetchWorkflowFlowGraph(ctx, contract, includeDrafts)
+func (c client) jobGraphCmd(ctx context.Context, contract string, includeDrafts, jsonOut bool, out io.Writer) error {
+	graph, err := c.fetchJobFlowGraph(ctx, contract, includeDrafts)
 	if err != nil {
 		return err
 	}
 	if jsonOut {
 		return encodeJSON(out, graph)
 	}
-	return printWorkflowFlowGraph(out, graph)
+	return printJobFlowGraph(out, graph)
 }
 
-func printWorkflowFlowGraph(out io.Writer, g workflowFlowGraphDTO) error {
+func printJobFlowGraph(out io.Writer, g jobFlowGraphDTO) error {
 	nodeByID := make(map[string]flowGraphNodeDTO, len(g.Nodes))
 	for _, n := range g.Nodes {
 		nodeByID[n.ID] = n
@@ -667,21 +686,25 @@ func printWorkflowFlowGraph(out io.Writer, g workflowFlowGraphDTO) error {
 		edgesFrom[e.From] = append(edgesFrom[e.From], e)
 	}
 
-	title := "System Flow Graph"
+	title := "Flow graph"
 	if g.Contract != "" {
 		title += " (" + g.Contract + ")"
 	}
 	if g.IncludeDrafts {
 		title += " [including drafts]"
 	}
-	fmt.Fprintf(out, "%s — %d rulebooks, %d rules, %d workflows, %d inputs, %d steps\n",
-		title, g.Summary.Rulebooks, g.Summary.Rules, g.Summary.Workflows, g.Summary.Inputs, g.Summary.Steps)
+	parts := []string{countOf(g.Summary.Rulebooks, "rulebook"), countOf(g.Summary.Rules, "rule"), countOf(g.Summary.Jobs, "job")}
+	if g.Summary.Inputs > 0 {
+		parts = append(parts, countOf(g.Summary.Inputs, "input"))
+	}
+	parts = append(parts, countOf(g.Summary.Steps, "step"))
+	fmt.Fprintf(out, "%s: %s\n", title, strings.Join(parts, ", "))
 
 	if len(g.Nodes) == 0 {
-		fmt.Fprintln(out, "  (no live rulebooks or workflows found; pass --include-drafts to inspect drafts)")
+		fmt.Fprintln(out, "  (no live rulebooks or jobs found; pass --include-drafts to inspect drafts)")
 	}
 
-	// Render Inputs / Steps / Events -> Rules -> Workflows -> HTTP / Workflow Steps -> Downstream Rules
+	// Render Inputs / Steps / Events -> Rules -> Jobs -> HTTP / Job Steps -> Downstream Rules
 	var roots []flowGraphNodeDTO
 	for _, n := range g.Nodes {
 		if n.Kind == "input" || n.Kind == "step" || n.Kind == "event" {
@@ -690,7 +713,7 @@ func printWorkflowFlowGraph(out io.Writer, g workflowFlowGraphDTO) error {
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
 
-	printedWorkflow := map[string]bool{}
+	printedJob := map[string]bool{}
 
 	for _, root := range roots {
 		outEdges := edgesFrom[root.ID]
@@ -727,21 +750,21 @@ func printWorkflowFlowGraph(out io.Writer, g workflowFlowGraphDTO) error {
 			case "rule":
 				fmt.Fprintf(out, "  ├─ (%s) -> [rule] %s\n", e.Label, target.Label)
 				for _, re := range edgesFrom[target.ID] {
-					if wf, ok := nodeByID[re.To]; ok && wf.Kind == "workflow" {
-						printedWorkflow[wf.ID] = true
-						printWorkflowSubtree(out, "  │   ", re.Label, wf, edgesFrom, nodeByID)
+					if wf, ok := nodeByID[re.To]; ok && wf.Kind == "job" {
+						printedJob[wf.ID] = true
+						printJobSubtree(out, "  │   ", re.Label, wf, edgesFrom, nodeByID)
 					}
 				}
-			case "workflow":
-				printedWorkflow[target.ID] = true
-				printWorkflowSubtree(out, "  ", e.Label, target, edgesFrom, nodeByID)
+			case "job":
+				printedJob[target.ID] = true
+				printJobSubtree(out, "  ", e.Label, target, edgesFrom, nodeByID)
 			}
 		}
 	}
 
 	for _, n := range g.Nodes {
-		if n.Kind == "workflow" && !printedWorkflow[n.ID] {
-			printWorkflowSubtree(out, "", "unlinked", n, edgesFrom, nodeByID)
+		if n.Kind == "job" && !printedJob[n.ID] {
+			printJobSubtree(out, "", "unlinked", n, edgesFrom, nodeByID)
 		}
 	}
 
@@ -754,12 +777,12 @@ func printWorkflowFlowGraph(out io.Writer, g workflowFlowGraphDTO) error {
 	return nil
 }
 
-func printWorkflowSubtree(out io.Writer, indent, edgeLabel string, wf flowGraphNodeDTO, edgesFrom map[string][]flowGraphEdgeDTO, nodeByID map[string]flowGraphNodeDTO) {
+func printJobSubtree(out io.Writer, indent, edgeLabel string, wf flowGraphNodeDTO, edgesFrom map[string][]flowGraphEdgeDTO, nodeByID map[string]flowGraphNodeDTO) {
 	statusTag := ""
 	if wf.Status != "" {
 		statusTag = fmt.Sprintf(" v%d (%s)", wf.Version, wf.Status)
 	}
-	fmt.Fprintf(out, "%s└─ (%s) -> [workflow] %s%s\n", indent, fallbackStr(edgeLabel, "triggerWorkflow"), wf.Label, statusTag)
+	fmt.Fprintf(out, "%s└─ (%s) -> [job] %s%s\n", indent, fallbackStr(edgeLabel, "triggerJob"), wf.Label, statusTag)
 	for _, we := range edgesFrom[wf.ID] {
 		target, ok := nodeByID[we.To]
 		if !ok {

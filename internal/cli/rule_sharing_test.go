@@ -75,9 +75,9 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"data": map[string]any{"rulesSdk": map[string]any{"etag": "e1", "types": "// types"}},
 				})
-			case strings.Contains(req.Query, "workflows("):
+			case strings.Contains(req.Query, "jobs("):
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": map[string]any{"workflows": map[string]any{"totalCount": 0, "items": []any{}}},
+					"data": map[string]any{"jobs": map[string]any{"totalCount": 0, "items": []any{}}},
 				})
 			default:
 				http.Error(w, "unexpected graphql query: "+req.Query, 400)
@@ -150,7 +150,7 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 	// 1. rule share --teams a,b
 	out, err := invoke(t, "", "rule", "share", "payments", "--teams", "checkout,billing")
 	require.NoError(t, err)
-	require.Contains(t, out, `Shared "payments" with 2 team(s).`)
+	require.Contains(t, out, `Shared payments with 2 teams: checkout, billing`)
 	require.Equal(t, "teams", lastShareBody["sharing"])
 	require.Equal(t, []any{"checkout", "billing"}, lastShareBody["teams"])
 
@@ -172,7 +172,7 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 	out, err = invoke(t, "", "rule", "share", "payments", "--private", "--yes")
 	require.NoError(t, err)
 	require.Equal(t, "private", lastShareBody["sharing"])
-	require.Contains(t, out, "Affected active importers (1):")
+	require.Contains(t, out, "Affected importers (1):")
 
 	// 3. rule deprecate --message ... --date ... and --remove
 	out, err = invoke(t, "", "rule", "deprecate", "payments", "--message", "Use payments-v2", "--date", "2027-01-31")

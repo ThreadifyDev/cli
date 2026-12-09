@@ -37,7 +37,7 @@ Use profile setup to refresh them explicitly.
 // runProfileCommand executes `threadify profile <action> ...`.
 func runProfileCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		_, err := io.WriteString(out, profileHelp)
+		err := writeWrappedHelp(out, profileHelp)
 		return err
 	}
 	switch action {
@@ -263,7 +263,7 @@ func (c client) profilePull(ctx context.Context, slug string, version int, dir s
 		return nil
 	}
 	for _, p := range pulled {
-		fmt.Fprintf(out, "Pulled %s v%d (%s) -> %s\n", p.Slug, p.Version, p.Status, p.File)
+		fmt.Fprintf(out, "Pulled %s v%d (%s) to %s\n", p.Slug, p.Version, p.Status, relPath(p.File))
 	}
 	return nil
 }
@@ -455,21 +455,23 @@ func printProfileBacktest(out io.Writer, resp profileBacktestDTO, showSQL bool) 
 	if rng == "" {
 		rng = "30d"
 	}
-	fmt.Fprintf(out, "Backtest %s [range: %s]: %d entities matched (%d existing, %d would create)\n",
-		title, rng, resp.EntitiesMatched, resp.ExistingProfiles, resp.WouldCreateProfiles)
+	fmt.Fprintf(out, "%s: %s matched in the last %s (%d existing, %d would be created)\n",
+		title, countOf(resp.EntitiesMatched, "entity"), rng, resp.ExistingProfiles, resp.WouldCreateProfiles)
+	details := [][]string{}
 	if len(resp.Refs) > 0 {
-		fmt.Fprintf(out, "Refs: %s\n", strings.Join(resp.Refs, ", "))
+		details = append(details, []string{"  Refs", strings.Join(resp.Refs, ", ")})
 	}
 	if resp.LiveVersion != nil {
-		fmt.Fprintf(out, "Compared against live v%d\n", *resp.LiveVersion)
+		details = append(details, []string{"  Compared with", fmt.Sprintf("live v%d", *resp.LiveVersion)})
 	} else {
-		fmt.Fprintln(out, "No live baseline yet")
+		details = append(details, []string{"  Compared with", "nothing yet (no live version)"})
 	}
-	if resp.OverviewValid {
-		fmt.Fprintln(out, "Overview: valid")
-	} else {
-		fmt.Fprintln(out, "Overview: invalid")
+	overview := "valid"
+	if !resp.OverviewValid {
+		overview = "invalid"
 	}
+	details = append(details, []string{"  Overview", overview})
+	writeTable(out, nil, details)
 	if len(resp.Warnings) > 0 {
 		fmt.Fprintln(out, "Warnings:")
 		for _, w := range resp.Warnings {
@@ -631,12 +633,14 @@ func (c client) profileSync(ctx context.Context, filePath string, publish, force
 	}
 	switch {
 	case resp.Unchanged:
-		fmt.Fprintf(out, "%s v%d (%s) is already up to date.\n", slug, resp.Version.Version, resp.Version.Status)
+		fmt.Fprintf(out, "%s is up to date (v%d, %s)\n", slug, resp.Version.Version, resp.Version.Status)
 	case resp.Version.Status == "live":
-		fmt.Fprintf(out, "Published %s v%d (live).\n", slug, resp.Version.Version)
+		fmt.Fprintf(out, "Published %s v%d (live)\n", slug, resp.Version.Version)
 	default:
-		fmt.Fprintf(out, "Synced %s v%d (%s). Run with --publish or `threadify profile publish %s --version %d` to make it live.\n",
-			slug, resp.Version.Version, resp.Version.Status, slug, resp.Version.Version)
+		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", slug, resp.Version.Version, resp.Version.Status)
+		if !inFolderSync {
+			nextStep(out, "make it live", fmt.Sprintf("threadify profile publish %s --version %d", shellArg(slug), resp.Version.Version))
+		}
 	}
 	return nil
 }
@@ -664,6 +668,6 @@ func (c client) profilePublish(ctx context.Context, slug string, version int, js
 	if status == "" {
 		status = "live"
 	}
-	fmt.Fprintf(out, "Published %s v%d (%s).\n", resolvedSlug, ver, status)
+	fmt.Fprintf(out, "Published %s v%d (%s)\n", resolvedSlug, ver, status)
 	return nil
 }

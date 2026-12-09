@@ -155,8 +155,8 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 					},
 					"reach": map[string]any{"followingLatest": []any{}, "pinned": []any{}},
 				}})
-			case strings.Contains(req.Query, "workflows("):
-				reply(w, map[string]any{"workflows": map[string]any{"totalCount": 0, "items": []any{}}})
+			case strings.Contains(req.Query, "jobs("):
+				reply(w, map[string]any{"jobs": map[string]any{"totalCount": 0, "items": []any{}}})
 			default:
 				t.Errorf("unexpected GraphQL query: %s", req.Query)
 				reply(w, map[string]any{})
@@ -216,8 +216,8 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 
 	out, err = invoke(t, "", "rule", "test", refundsPath, "--contract", "refunds", "--ref", "tier=enterprise", "--since", "7d", "--fail-on", "new-violations>0")
 	require.ErrorContains(t, err, "backtest failed threshold new-violations>0")
-	require.Contains(t, out, "1 new violations")
-	require.Contains(t, out, "Local import overrides: payments")
+	require.Contains(t, out, "1 new, 0 resolved")
+	require.Contains(t, out, "Using local imports: payments")
 	overrides, ok := lastTestBody["overrides"].([]any)
 	require.True(t, ok)
 	require.Equal(t, "payments", overrides[0].(map[string]any)["name"])
@@ -232,7 +232,7 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.NoError(t, os.WriteFile(refundsPath, []byte(edited), 0644))
 	out, err = invoke(t, "", "rule", "sync", refundsPath)
 	require.NoError(t, err)
-	require.Contains(t, out, "Synced refunds v3 (draft)")
+	require.Contains(t, out, "Uploaded refunds v3 as a draft")
 	require.Equal(t, false, lastSyncBody["publish"])
 	require.Equal(t, float64(2), lastSyncBody["baseVersion"])
 

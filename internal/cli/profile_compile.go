@@ -80,12 +80,12 @@ func compileProfileSource(source, filePath string) (compiledProfile, error) {
 		var msgs []string
 		for _, e := range res.Errors {
 			if e.Location != nil {
-				msgs = append(msgs, fmt.Sprintf("%s:%d:%d: %s", e.Location.File, e.Location.Line, e.Location.Column, e.Text))
+				msgs = append(msgs, fmt.Sprintf("  line %d, column %d: %s", e.Location.Line, e.Location.Column, e.Text))
 			} else {
 				msgs = append(msgs, e.Text)
 			}
 		}
-		return compiledProfile{}, fmt.Errorf("compile %s:\n%s", filePath, strings.Join(msgs, "\n"))
+		return compiledProfile{}, fmt.Errorf("couldn't compile %s\n%s", relPath(filePath), strings.Join(msgs, "\n"))
 	}
 	if len(res.OutputFiles) == 0 {
 		return compiledProfile{}, fmt.Errorf("compile %s: esbuild produced no output", filePath)

@@ -42,14 +42,14 @@ const help = `Threadify management CLI
   threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
-  threadify workflow init [name] [--dir threadify/workflows] [--team <slug>] [--json]
-  threadify workflow pull [name] [--version N] [--dir threadify/workflows] [--force] [--json]
-  threadify workflow diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify workflow test <file> [--thread-id ID] [--event TYPE] [--step NAME] [--contract NAME] [--payload JSON] [--mock-http JSON] [--live-http] [--mock-fused <json-file>] [--live-fused] [--json]
-  threadify workflow sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
-  threadify workflow publish <name> --version N [--json]
-  threadify workflow runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
-  threadify workflow graph [--contract <name>] [--include-drafts] [--json]
+  threadify job init [name] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
+  threadify job diff [file | name@v1 name@v2] [--against N] [--json]
+  threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
+  threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
+  threadify job publish <name> --version N [--json]
+  threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
+  threadify job graph [--contract <name>] [--include-drafts] [--json]
   threadify webhook init [name] [--dir threadify/webhooks] [--team <slug>] [--json]
   threadify webhook pull [name] [--version N] [--dir threadify/webhooks] [--force] [--json]
   threadify webhook diff [file | name@v1 name@v2] [--against N] [--json]
@@ -91,12 +91,13 @@ const help = `Threadify management CLI
   threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
-Skill installation, rule init, profile init, workflow init and webhook init are local and do not require an Engine URL or credential.
+Skill installation, rule init, profile init, job init and webhook init are local and do not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
 (default $HOME/.config/threadify/cli.yaml; separate from server config.yaml).
-Use --file - to read stdin. Output is JSON; failures exit nonzero.
+Use --file - to read stdin. Output is readable text; add --json for the full result as JSON
+(graphql always prints JSON) and --verbose for editor setup details. Failures exit nonzero.
 Use 'threadify rule sync' for TypeScript rulebooks and 'threadify profile sync' for TypeScript entity profiles.
 Profiles can be created explicitly; repeated type/ref pairs update the name and retain their ID.
 Profiles also appear automatically from matching refs on threads.
@@ -110,9 +111,17 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if normalizeErr != nil {
 		return normalizeErr
 	}
+	args = stripGlobalFlags(args)
 	if len(args) == 0 || args[0] == "help" {
-		_, err := io.WriteString(out, help)
-		return err
+		var topic []string
+		if len(args) > 1 {
+			topic = args[1:]
+		}
+		handled, rewritten, err := runHelp(topic, out)
+		if handled {
+			return err
+		}
+		args = rewritten
 	}
 	group := args[0]
 	action := ""
@@ -129,11 +138,11 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		return runProfileCommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
-	if group == "workflow" {
+	if group == "job" {
 		if len(rest) == 0 {
-			return runWorkflowCommand(ctx, "help", nil, in, out, stderr)
+			return runJobCommand(ctx, "help", nil, in, out, stderr)
 		}
-		return runWorkflowCommand(ctx, rest[0], rest[1:], in, out, stderr)
+		return runJobCommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
 	if group == "webhook" {
 		if len(rest) == 0 {
@@ -221,6 +230,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	projectSkill := f.Bool("project", false, "install into the current project instead of the user profile")
 	userSkill := f.Bool("user", false, "install into the user profile (the default)")
 	force := f.Bool("force", false, "replace an existing different skill")
+	jsonOut := f.Bool("json", false, "print the full result as JSON")
 	allowed := map[string]string{
 		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
@@ -236,7 +246,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if known {
 			writeCommandUsage(stderr, group, action, f, flags)
 		} else {
-			fmt.Fprint(stderr, help)
+			fmt.Fprint(stderr, overview)
 		}
 	}
 	if err := f.Parse(rest); err != nil {
@@ -253,7 +263,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	var flagErr error
 	f.Visit(func(v *flag.Flag) {
-		if !strings.Contains(" "+flags+" engine-url api-url url key timeout ", " "+v.Name+" ") {
+		if !strings.Contains(" "+flags+" engine-url api-url url key timeout json ", " "+v.Name+" ") {
 			flagErr = fmt.Errorf("--%s is not supported by %s", v.Name, command)
 		}
 	})
@@ -275,7 +285,11 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if err != nil {
 			return err
 		}
-		return printJSON(result)
+		if *jsonOut {
+			return printJSON(result)
+		}
+		renderSkillInstall(out, result)
+		return nil
 	}
 	cfg, err := readConfig()
 	if err != nil {
@@ -332,7 +346,14 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if cfg.APIKey != "" {
 			cfg.APIKey = "[redacted]"
 		}
-		return printJSON(cfg)
+		if *jsonOut {
+			return printJSON(cfg)
+		}
+		if action == "set" {
+			fmt.Fprintln(out, "Saved.")
+		}
+		renderConfig(out, cfg)
+		return nil
 	}
 	if group == "logout" {
 		return logout(ctx, cfg, cf.timeout, out)
@@ -622,7 +643,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	if err = printJSON(result); err != nil {
+	if group == "graphql" || *jsonOut {
+		err = printJSON(result)
+	} else {
+		err = renderGeneric(out, group, action, result)
+	}
+	if err != nil {
 		return err
 	}
 	if group == "threads" && action == "verify" {
@@ -642,28 +668,36 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 }
 
 func groupHelp(group string) string {
-	prefix := "  threadify " + group + " "
+	prefix := "  threadify " + group
+	width := helpWidth()
 	var lines []string
 	for _, line := range strings.Split(help, "\n") {
-		if strings.HasPrefix(line, prefix) {
-			lines = append(lines, line)
+		if strings.HasPrefix(line, prefix+" ") || line == prefix {
+			lines = append(lines, wrapUsageLine(line, width))
 		}
 	}
 	if len(lines) == 0 {
-		return help
+		return overview
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Threadify %s commands\n\n", group)
+	if summary, ok := groupSummaries[group]; ok {
+		fmt.Fprintf(&b, "threadify %s: %s\n\n", group, summary)
+	} else {
+		fmt.Fprintf(&b, "Threadify %s commands\n\n", group)
+	}
 	for _, line := range lines {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	if group == "skills" {
+	switch group {
+	case "skills":
 		b.WriteString("\nSkill installation is local and does not require an Engine URL or credential.\n")
-	} else if group != "config" {
+	case "config", "login":
+		b.WriteString("\n" + connectionNotes)
+	default:
 		b.WriteString("\nEngine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.\n")
 	}
-	return b.String()
+	return renderHelpPage(b.String(), width)
 }
 
 func writeCommandUsage(w io.Writer, group, action string, f *flag.FlagSet, allowedFlags string) {
@@ -681,8 +715,9 @@ func writeCommandUsage(w io.Writer, group, action string, f *flag.FlagSet, allow
 	fmt.Fprintf(w, "Usage: threadify %s\n", title)
 	if len(matched) > 0 {
 		fmt.Fprintln(w)
+		width := helpWidth()
 		for _, line := range matched {
-			fmt.Fprintln(w, line)
+			fmt.Fprintln(w, wrapUsageLine(line, width))
 		}
 	}
 	flagNames := strings.Fields(allowedFlags)

@@ -10,7 +10,7 @@ import (
 	esbuild "github.com/evanw/esbuild/pkg/api"
 )
 
-type compiledWorkflow struct {
+type compiledJob struct {
 	File          string
 	Name          string
 	Source        string
@@ -18,25 +18,25 @@ type compiledWorkflow struct {
 	DeclaredSteps []string
 }
 
-// compileWorkflowFile reads and compiles a TypeScript .workflow.ts file into
+// compileJobFile reads and compiles a TypeScript .job.ts file into
 // CommonJS JavaScript in-process using embedded esbuild (no Node.js required).
-func compileWorkflowFile(filePath string) (compiledWorkflow, error) {
+func compileJobFile(filePath string) (compiledJob, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		return compiledWorkflow{}, fmt.Errorf("read workflow %q: %w", filePath, err)
+		return compiledJob{}, fmt.Errorf("read job %q: %w", filePath, err)
 	}
 	if len(data) > 4<<20 {
-		return compiledWorkflow{}, fmt.Errorf("workflow %q exceeds 4 MiB", filePath)
+		return compiledJob{}, fmt.Errorf("job %q exceeds 4 MiB", filePath)
 	}
-	return compileWorkflowSource(string(data), filePath)
+	return compileJobSource(string(data), filePath)
 }
 
-func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
+func compileJobSource(source, filePath string) (compiledJob, error) {
 	if strings.TrimSpace(source) == "" {
-		return compiledWorkflow{}, fmt.Errorf("workflow %q is empty", filePath)
+		return compiledJob{}, fmt.Errorf("job %q is empty", filePath)
 	}
-	if forbidden := detectForbiddenWorkflowImport(source); forbidden != "" {
-		return compiledWorkflow{}, forbiddenWorkflowImportError(filePath, forbidden)
+	if forbidden := detectForbiddenJobImport(source); forbidden != "" {
+		return compiledJob{}, forbiddenJobImportError(filePath, forbidden)
 	}
 	resolveDir := ""
 	sourceFile := filePath
@@ -59,7 +59,7 @@ func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
 		Format:   esbuild.FormatCommonJS,
 		Target:   esbuild.ES2020,
 		Platform: esbuild.PlatformNeutral,
-		External: []string{"@threadify/workflows"},
+		External: []string{"@threadify/jobs"},
 		Plugins: []esbuild.Plugin{
 			{
 				Name: "forbid-other-threadify-packages",
@@ -67,7 +67,7 @@ func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
 					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles|webhooks)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
 						return esbuild.OnResolveResult{
 							Errors: []esbuild.Message{{
-								Text: forbiddenWorkflowImportMessage(args.Path),
+								Text: forbiddenJobImportMessage(args.Path),
 							}},
 						}, nil
 					})
@@ -79,23 +79,23 @@ func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
 		var msgs []string
 		for _, e := range res.Errors {
 			if e.Location != nil {
-				msgs = append(msgs, fmt.Sprintf("%s:%d:%d: %s", e.Location.File, e.Location.Line, e.Location.Column, e.Text))
+				msgs = append(msgs, fmt.Sprintf("  line %d, column %d: %s", e.Location.Line, e.Location.Column, e.Text))
 			} else {
 				msgs = append(msgs, e.Text)
 			}
 		}
-		return compiledWorkflow{}, fmt.Errorf("compile %s:\n%s", filePath, strings.Join(msgs, "\n"))
+		return compiledJob{}, fmt.Errorf("couldn't compile %s\n%s", relPath(filePath), strings.Join(msgs, "\n"))
 	}
 	if len(res.OutputFiles) == 0 {
-		return compiledWorkflow{}, fmt.Errorf("compile %s: esbuild produced no output", filePath)
+		return compiledJob{}, fmt.Errorf("compile %s: esbuild produced no output", filePath)
 	}
 	compiled := string(res.OutputFiles[0].Contents)
-	name := extractWorkflowName(source, compiled)
-	steps := extractWorkflowDeclaredSteps(compiled)
+	name := extractJobName(source, compiled)
+	steps := extractJobDeclaredSteps(compiled)
 	if len(steps) == 0 {
-		steps = extractWorkflowDeclaredSteps(source)
+		steps = extractJobDeclaredSteps(source)
 	}
-	return compiledWorkflow{
+	return compiledJob{
 		File:          filePath,
 		Name:          name,
 		Source:        source,
@@ -104,12 +104,12 @@ func compileWorkflowSource(source, filePath string) (compiledWorkflow, error) {
 	}, nil
 }
 
-func forbiddenWorkflowImportMessage(pkg string) string {
-	return fmt.Sprintf(`workflows cannot import %q; use "@threadify/workflows" instead (keep @threadify/sdk for apps, @threadify/rules for rulebooks, and @threadify/profiles for entity profiles)`, pkg)
+func forbiddenJobImportMessage(pkg string) string {
+	return fmt.Sprintf(`jobs cannot import %q; use "@threadify/jobs" instead (keep @threadify/sdk for apps, @threadify/rules for rulebooks, and @threadify/profiles for entity profiles)`, pkg)
 }
 
-func forbiddenWorkflowImportError(filePath, pkg string) error {
-	return fmt.Errorf("compile %s: %s", filePath, forbiddenWorkflowImportMessage(pkg))
+func forbiddenJobImportError(filePath, pkg string) error {
+	return fmt.Errorf("compile %s: %s", filePath, forbiddenJobImportMessage(pkg))
 }
 
 var (
@@ -118,7 +118,7 @@ var (
 	reWfForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles|webhooks)(?:/[^"']*)?)["']\s*\)`)
 )
 
-func detectForbiddenWorkflowImport(source string) string {
+func detectForbiddenJobImport(source string) string {
 	stripped := stripJSComments(source)
 	for _, re := range []*regexp.Regexp{reWfForbiddenImportFrom, reWfForbiddenBareImport, reWfForbiddenRequireImport} {
 		if m := re.FindStringSubmatch(stripped); len(m) == 2 {
@@ -129,23 +129,23 @@ func detectForbiddenWorkflowImport(source string) string {
 }
 
 var (
-	reWorkflowName = regexp.MustCompile(`(?:^|[^\w$])workflow\s*\)?\s*\(\s*["']([^"']+)["']`)
-	reWorkflowStep = regexp.MustCompile(`\.step\s*(?:<[^>{}()]*>)?\s*\(\s*["']([^"']+)["']`)
+	reJobName = regexp.MustCompile(`(?:^|[^\w$])job\s*\)?\s*\(\s*["']([^"']+)["']`)
+	reJobStep = regexp.MustCompile(`\.step\s*(?:<[^>{}()]*>)?\s*\(\s*["']([^"']+)["']`)
 )
 
-func extractWorkflowName(source, compiled string) string {
-	if m := reWorkflowName.FindStringSubmatch(compiled); len(m) == 2 {
+func extractJobName(source, compiled string) string {
+	if m := reJobName.FindStringSubmatch(compiled); len(m) == 2 {
 		return strings.TrimSpace(m[1])
 	}
-	if m := reWorkflowName.FindStringSubmatch(stripJSComments(source)); len(m) == 2 {
+	if m := reJobName.FindStringSubmatch(stripJSComments(source)); len(m) == 2 {
 		return strings.TrimSpace(m[1])
 	}
 	return ""
 }
 
-func extractWorkflowDeclaredSteps(code string) []string {
+func extractJobDeclaredSteps(code string) []string {
 	stripped := stripJSComments(code)
-	matches := reWorkflowStep.FindAllStringSubmatch(stripped, -1)
+	matches := reJobStep.FindAllStringSubmatch(stripped, -1)
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range matches {

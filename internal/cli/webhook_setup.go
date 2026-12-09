@@ -155,9 +155,9 @@ export default webhook(%q, {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"name": name, "file": target, "created": true})
 	}
-	fmt.Fprintf(out, "Created %s (local only).\n", target)
-	fmt.Fprintf(out, "Dry-run with: threadify webhook test %q --event stripe.charge.disputed --payload '{\"data\":{\"object\":{\"id\":\"ch_1\",\"amount\":4200,\"metadata\":{\"order_id\":\"ord_1\"}}}}'\n", target)
-	fmt.Fprintf(out, "Deploy live with: threadify webhook sync %q --publish\n", target)
+	fmt.Fprintf(out, "Created %s\n", relPath(target))
+	nextStep(out, "dry-run it", "threadify webhook test "+shellArg(relPath(target))+` --event stripe.charge.disputed \
+    --payload '{"data":{"object":{"id":"ch_1","amount":4200,"metadata":{"order_id":"ord_1"}}}}'`)
 	return nil
 }
 
@@ -226,20 +226,21 @@ func (c client) webhookSetup(ctx context.Context, projectDir, team string, jsonO
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	fmt.Fprintf(out, "Installed @threadify/webhooks types at %s (%s)\n", result.TypesFile, result.Source)
+	files := []editorFile{{path: result.TypesFile}}
 	if result.EventTypesFile != "" {
+		note := "no providers connected (stub)"
 		if result.ProvidersConnected {
-			fmt.Fprintf(out, "Generated webhook event types (%d events) at %s\n", result.EventCount, result.EventTypesFile)
-		} else {
-			fmt.Fprintf(out, "Installed webhook event type stub at %s\n", result.EventTypesFile)
+			note = countOf(result.EventCount, "event type")
 		}
+		files = append(files, editorFile{result.EventTypesFile, note})
 	}
 	if result.TSConfigCreated {
-		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
+		files = append(files, editorFile{result.TSConfigFile, "created"})
 	}
 	if result.WebhookTSConfigCreated {
-		fmt.Fprintf(out, "Created %s so editors resolve @threadify/webhooks.\n", result.WebhookTSConfigFile)
+		files = append(files, editorFile{result.WebhookTSConfigFile, "created"})
 	}
+	printEditorSetup(out, "@threadify/webhooks", files)
 	return nil
 }
 
@@ -251,14 +252,14 @@ func autoWebhookSetupWithTeam(ctx context.Context, c *client, whDir, team string
 		var result webhookSetupResult
 		result, err = installWebhookEditorFilesWithTeam(setupCtx, c, projectDir, whDir, team, c != nil && c.base != "" && c.key != "")
 		if err == nil && result.typesInstalled {
-			fmt.Fprintf(stderr, "Installed editor types at %s\n", result.TypesFile)
+			logf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
 		if err == nil && result.WebhookTSConfigCreated {
-			fmt.Fprintf(stderr, "Created %s so editors resolve @threadify/webhooks\n", result.WebhookTSConfigFile)
+			logf(stderr, "Created %s so editors resolve @threadify/webhooks\n", result.WebhookTSConfigFile)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "Editor setup deferred: %v\n", err)
+		logf(stderr, "Editor setup deferred: %v\n", err)
 	}
 }
 

@@ -42,7 +42,7 @@ func printRawJSON(out io.Writer, raw []byte) error {
 
 func runAICommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" {
-		_, err := io.WriteString(out, aiHelp)
+		err := writeWrappedHelp(out, aiHelp)
 		return err
 	}
 
@@ -211,19 +211,45 @@ func printAISettings(out io.Writer, raw []byte, jsonOut bool) error {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "AI enabled:  %v\n", s.Enabled)
-	fmt.Fprintf(out, "Source:      %s\n", s.Source)
-	fmt.Fprintf(out, "Agent mode:  %s\n", s.AgentMode)
-	fmt.Fprintf(out, "Auth:        %s\n", s.Auth)
-	if s.BaseURL != "" {
-		fmt.Fprintf(out, "Gateway URL: %s\n", s.BaseURL)
+	if s.Enabled {
+		fmt.Fprintln(out, "AI is on")
+	} else {
+		fmt.Fprintln(out, "AI is off")
 	}
-	if s.Model != "" {
-		fmt.Fprintf(out, "Model:       %s\n", s.Model)
+	gateway := s.BaseURL
+	if gateway == "" {
+		gateway = "not set"
 	}
-	fmt.Fprintf(out, "API key:     %v\n", s.HasAPIKey)
-	fmt.Fprintf(out, "Custom CA:   %v\n", s.TLS.HasCACert)
-	fmt.Fprintf(out, "mTLS:        %v\n", s.TLS.MTLSConfigured)
+	model := s.Model
+	if model == "" {
+		model = "not set"
+	}
+	key := "no API key"
+	if s.HasAPIKey {
+		key = "API key set"
+	}
+	tls := []string{}
+	if s.TLS.HasCACert {
+		tls = append(tls, "custom CA")
+	}
+	if s.TLS.MTLSConfigured {
+		tls = append(tls, "mTLS")
+	}
+	if len(tls) == 0 {
+		tls = append(tls, "system defaults")
+	}
+	source := s.Source
+	if source == "" || source == "unset" {
+		source = "defaults (nothing configured yet)"
+	}
+	writeTable(out, nil, [][]string{
+		{"  Gateway", gateway},
+		{"  Model", model},
+		{"  Auth", s.Auth + ", " + key},
+		{"  Agent mode", orDash(s.AgentMode)},
+		{"  TLS", strings.Join(tls, ", ")},
+		{"  Settings", source},
+	})
 	return nil
 }
 
@@ -243,11 +269,11 @@ func printAITestResult(out io.Writer, raw []byte, jsonOut bool) error {
 			return err
 		}
 	} else {
-		status := "OK"
+		status := "AI gateway answered"
 		if !res.OK {
-			status = "FAILED"
+			status = "AI gateway test failed"
 		}
-		fmt.Fprintf(out, "[%s] %s (%d ms", status, res.Message, res.LatencyMs)
+		fmt.Fprintf(out, "%s: %s (%d ms", status, res.Message, res.LatencyMs)
 		if res.MTLS {
 			fmt.Fprint(out, ", mTLS")
 		}

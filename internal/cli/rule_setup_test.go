@@ -18,6 +18,7 @@ import (
 const testRuleTypes = `declare module "@threadify/rules" { export function rulebook(name: string, rules: any[]): any; }`
 
 func TestRuleCommandsInstallMissingEditorFilesAutomatically(t *testing.T) {
+	enableVerbose(t)
 	for _, command := range [][]string{
 		{"init", "checkout"},
 		{"pull", "payments"},
@@ -81,6 +82,7 @@ func TestRuleCommandsInstallMissingEditorFilesAutomatically(t *testing.T) {
 }
 
 func TestRuleInitDefersEditorSetupAndRetriesWithoutBlockingScaffold(t *testing.T) {
+	enableVerbose(t)
 	for _, failedResponse := range []string{"unavailable", "empty"} {
 		t.Run(failedResponse, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -198,6 +200,7 @@ func TestRuleEditorProjectDirFindsTheRuleProject(t *testing.T) {
 }
 
 func TestAutomaticRuleSetupHonorsCancellation(t *testing.T) {
+	enableVerbose(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stderr bytes.Buffer
@@ -272,11 +275,11 @@ func TestExplicitRuleSetupAddsTSConfigToDefaultRulebooks(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultRulebooksDir), 0755))
 	out, err := invoke(t, "", "rule", "setup", "--dir", root)
 	require.NoError(t, err)
-	require.Contains(t, out, "so editors resolve @threadify/rules")
+	require.Regexp(t, `rulebooks/tsconfig\.json\s+created`, out)
 	require.FileExists(t, filepath.Join(root, defaultRulebooksDir, "tsconfig.json"))
 }
 
-func TestRuleSetupGeneratesWorkflowTypesFromRemoteAndLocal(t *testing.T) {
+func TestRuleSetupGeneratesJobTypesFromRemoteAndLocal(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("THREADIFY_API_URL", "")
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +290,7 @@ func TestRuleSetupGeneratesWorkflowTypesFromRemoteAndLocal(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
-			"workflows": map[string]any{
+			"jobs": map[string]any{
 				"items": []map[string]any{
 					{"name": "page_finance", "description": "Page finance on dispute"},
 				},
@@ -295,19 +298,19 @@ func TestRuleSetupGeneratesWorkflowTypesFromRemoteAndLocal(t *testing.T) {
 			},
 		}})
 	})
-	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultWorkflowsDir), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultJobsDir), 0755))
 	require.NoError(t, os.WriteFile(
-		filepath.Join(root, defaultWorkflowsDir, "send-receipt.workflow.ts"),
-		[]byte(`import { workflow } from "@threadify/workflows"; export default workflow("send_receipt", { description: "Email order receipt", run() {} });`),
+		filepath.Join(root, defaultJobsDir, "send-receipt.job.ts"),
+		[]byte(`import { job } from "@threadify/jobs"; export default job("send_receipt", { description: "Email order receipt", run() {} });`),
 		0644,
 	))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, defaultRulebooksDir), 0755))
 
 	out, err := invoke(t, "", "rule", "setup", "--dir", root)
 	require.NoError(t, err)
-	require.Contains(t, out, "Generated rulebook workflow types (2 workflows)")
+	require.Contains(t, out, "rulebook-jobs.d.ts  2 jobs")
 
-	dts, err := os.ReadFile(filepath.Join(root, ".threadify", "types", "rulebook-workflows.d.ts"))
+	dts, err := os.ReadFile(filepath.Join(root, ".threadify", "types", "rulebook-jobs.d.ts"))
 	require.NoError(t, err)
 	require.Contains(t, string(dts), `/** Page finance on dispute */`)
 	require.Contains(t, string(dts), `"page_finance": Record<string, Json>;`)
@@ -316,5 +319,5 @@ func TestRuleSetupGeneratesWorkflowTypesFromRemoteAndLocal(t *testing.T) {
 
 	tsconfig, err := os.ReadFile(filepath.Join(root, defaultRulebooksDir, "tsconfig.json"))
 	require.NoError(t, err)
-	require.Contains(t, string(tsconfig), `../../.threadify/types/rulebook-workflows.d.ts`)
+	require.Contains(t, string(tsconfig), `../../.threadify/types/rulebook-jobs.d.ts`)
 }

@@ -138,16 +138,16 @@ type backtestExampleDTO struct {
 }
 
 type backtestRespDTO struct {
-	Rulebook            string               `json:"rulebook"`
-	BaselineVersion     *int                 `json:"baselineVersion,omitempty"`
-	OverridesUsed       []string             `json:"overridesUsed,omitempty"`
-	ThreadsEvaluated    int                  `json:"threadsEvaluated"`
-	WouldPass           int                  `json:"wouldPass"`
-	WouldFail           int                  `json:"wouldFail"`
-	BaselineViolations  int                  `json:"baselineViolations"`
-	CandidateViolations int                  `json:"candidateViolations"`
-	NewViolations       int                  `json:"newViolations"`
-	ResolvedViolations  int                  `json:"resolvedViolations"`
+	Rulebook            string                       `json:"rulebook"`
+	BaselineVersion     *int                         `json:"baselineVersion,omitempty"`
+	OverridesUsed       []string                     `json:"overridesUsed,omitempty"`
+	ThreadsEvaluated    int                          `json:"threadsEvaluated"`
+	WouldPass           int                          `json:"wouldPass"`
+	WouldFail           int                          `json:"wouldFail"`
+	BaselineViolations  int                          `json:"baselineViolations"`
+	CandidateViolations int                          `json:"candidateViolations"`
+	NewViolations       int                          `json:"newViolations"`
+	ResolvedViolations  int                          `json:"resolvedViolations"`
 	UnchangedViolations int                          `json:"unchangedViolations"`
 	Examples            []backtestExampleDTO         `json:"examples"`
 	DeprecatedImports   []deprecatedImportWarningDTO `json:"deprecatedImports,omitempty"`
@@ -180,7 +180,7 @@ Use rule setup to refresh them explicitly. Add at least one rule or import befor
 // runRuleCommand executes `threadify rule <action> ...`.
 func runRuleCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
 	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		_, err := io.WriteString(out, ruleHelp)
+		err := writeWrappedHelp(out, ruleHelp)
 		return err
 	}
 	switch action {
@@ -477,7 +477,7 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 		return nil
 	}
 	for _, p := range pulled {
-		fmt.Fprintf(out, "Pulled %s v%d (%s) -> %s\n", p.Name, p.Version, p.Status, p.File)
+		fmt.Fprintf(out, "Pulled %s v%d (%s) to %s\n", p.Name, p.Version, p.Status, relPath(p.File))
 	}
 	return nil
 }
@@ -682,25 +682,45 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 			return err
 		}
 	} else {
-		fmt.Fprintf(out, "Backtest %s: %d threads evaluated (%d would pass, %d would fail)\n",
-			resp.Rulebook, resp.ThreadsEvaluated, resp.WouldPass, resp.WouldFail)
-		if resp.BaselineVersion != nil {
-			fmt.Fprintf(out, "Compared against v%d: %d new violations, %d resolved, %d unchanged\n",
-				*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
+		if resp.ThreadsEvaluated == 0 {
+			fmt.Fprintf(out, "%s: no threads matched, nothing to backtest\n", resp.Rulebook)
 		} else {
-			fmt.Fprintf(out, "Total violations: %d (no live baseline yet)\n", resp.CandidateViolations)
+			fmt.Fprintf(out, "%s: %d of %s would pass, %d would fail\n",
+				resp.Rulebook, resp.WouldPass, countOf(resp.ThreadsEvaluated, "thread"), resp.WouldFail)
+		}
+		if resp.BaselineVersion != nil {
+			if resp.NewViolations == 0 && resp.ResolvedViolations == 0 {
+				fmt.Fprintf(out, "  Same as v%d: no new or resolved violations (%d unchanged)\n",
+					*resp.BaselineVersion, resp.UnchangedViolations)
+			} else {
+				fmt.Fprintf(out, "  Against v%d: %d new, %d resolved, %d unchanged violations\n",
+					*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
+			}
+		} else {
+			fmt.Fprintf(out, "  No live version to compare with: %s in total\n", countOf(resp.CandidateViolations, "violation"))
 		}
 		if len(resp.OverridesUsed) > 0 {
-			fmt.Fprintf(out, "Local import overrides: %s\n", strings.Join(resp.OverridesUsed, ", "))
+			fmt.Fprintf(out, "  Using local imports: %s\n", strings.Join(resp.OverridesUsed, ", "))
 		}
 		for _, w := range resp.Warnings {
 			fmt.Fprintf(out, "Warning: %s\n", w)
 		}
+		changed := 0
 		for _, ex := range resp.Examples {
-			fmt.Fprintf(out, "  thread %s (%s): +%d new, -%d resolved, %d unchanged\n",
-				ex.ThreadID, ex.Status, len(ex.Added), len(ex.Resolved), len(ex.Unchanged))
+			if len(ex.Added) == 0 && len(ex.Resolved) == 0 {
+				continue
+			}
+			if changed == 0 {
+				fmt.Fprintln(out, "\nThreads that change")
+			}
+			changed++
+			fmt.Fprintf(out, "  %s  %s  +%d new  -%d resolved\n", shortID(ex.ThreadID), ex.Status, len(ex.Added), len(ex.Resolved))
 			for _, v := range ex.Added {
-				fmt.Fprintf(out, "    + [%s] %s (%s on %s): %s\n", v.Severity, v.Rule, v.SourceRulebook, v.Step, v.Message)
+				sev := ""
+				if v.Severity != "" {
+					sev = "[" + v.Severity + "] "
+				}
+				fmt.Fprintf(out, "    + %s%s on %s: %s\n", sev, v.Rule, v.Step, v.Message)
 			}
 		}
 	}
@@ -841,13 +861,25 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 			return err
 		}
 	} else {
+		target := displayEngineURL(c.base)
+		// Folder sync names the Engine once in its preview, so per-file lines don't repeat it.
+		onTarget := ""
+		if target != "" && !inFolderSync {
+			onTarget = " on " + target
+		}
 		switch {
 		case resp.Unchanged:
-			fmt.Fprintf(out, "%s v%d (%s) is already up to date.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
+			fmt.Fprintf(out, "%s is up to date%s (v%d, %s)\n", resp.Contract.Name, onTarget, resp.Version.Version, resp.Version.Status)
 		case resp.Version.Status == "live":
-			fmt.Fprintf(out, "Published %s v%d (live).\n", resp.Contract.Name, resp.Version.Version)
+			fmt.Fprintf(out, "Published %s v%d (live)%s\n", resp.Contract.Name, resp.Version.Version, onTarget)
 		default:
-			fmt.Fprintf(out, "Synced %s v%d (%s). Run with --publish to make it live.\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status)
+			fmt.Fprintf(out, "Uploaded %s v%d as a %s%s\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status, strings.Replace(onTarget, " on ", " to ", 1))
+		}
+		if viewURL := rulebookDashboardURL(c.base, resp.Contract.Name, resp.Version.Version); viewURL != "" {
+			fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
+		}
+		if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
+			nextStep(out, "make it live", "threadify rule sync "+shellArg(relPath(filePath))+" --publish")
 		}
 		for _, w := range resp.Warnings {
 			fmt.Fprintf(out, "Warning: %s\n", w)
@@ -863,6 +895,25 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		}
 	}
 	return nil
+}
+
+func displayEngineURL(base string) string {
+	origin := strings.TrimRight(strings.TrimSpace(base), "/")
+	origin = strings.TrimSuffix(origin, "/proxy")
+	origin = strings.TrimSuffix(origin, "/v1")
+	return origin
+}
+
+func rulebookDashboardURL(base, name string, version int) string {
+	origin := displayEngineURL(base)
+	if origin == "" || strings.TrimSpace(name) == "" {
+		return ""
+	}
+	u := fmt.Sprintf("%s/u/rulebooks/by-name/%s", origin, url.PathEscape(strings.TrimSpace(name)))
+	if version > 0 {
+		u += fmt.Sprintf("?version=%d", version)
+	}
+	return u
 }
 
 func formatImporterLine(imp rulebookImporterDTO) string {
@@ -997,12 +1048,23 @@ func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMo
 	case "engine":
 		fmt.Fprintf(out, "Shared %q with every team in the engine.\n", name)
 	case "teams":
-		fmt.Fprintf(out, "Shared %q with %d team(s).\n", name, len(resp.SharedTeams))
+		if len(resp.SharedTeams) == 0 {
+			fmt.Fprintf(out, "%s is not shared with any other team (your own team always has it)\n", name)
+		} else {
+			teams := make([]string, 0, len(resp.SharedTeams))
+			for _, t := range resp.SharedTeams {
+				if len(t) == 36 {
+					t = shortID(t)
+				}
+				teams = append(teams, t)
+			}
+			fmt.Fprintf(out, "Shared %s with %s: %s\n", name, countOf(len(teams), "team"), strings.Join(teams, ", "))
+		}
 	default:
-		fmt.Fprintf(out, "Set %q sharing to private.\n", name)
+		fmt.Fprintf(out, "%s is now private to your team\n", name)
 	}
 	if len(resp.AffectedImporters) > 0 {
-		fmt.Fprintf(out, "Affected active importers (%d):\n", len(resp.AffectedImporters))
+		fmt.Fprintf(out, "Affected importers (%d):\n", len(resp.AffectedImporters))
 		for _, imp := range resp.AffectedImporters {
 			fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
 		}

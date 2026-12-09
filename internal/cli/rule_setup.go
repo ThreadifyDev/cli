@@ -19,7 +19,7 @@ const ruleEditorConfig = `{
     "strict": true,
     "noEmit": true
   },
-  "include": ["./rules.d.ts", "./types/rulebook-workflows.d.ts", "../**/*.rulebook.ts"],
+  "include": ["./rules.d.ts", "./types/rulebook-jobs.d.ts", "../**/*.rulebook.ts"],
   "exclude": ["../node_modules"]
 }
 `
@@ -27,7 +27,7 @@ const ruleEditorConfig = `{
 // Editors only look for tsconfig.json in a file's own folder and the folders
 // above it, never in the sibling .threadify folder. The rule folder therefore
 // gets its own small tsconfig.json pointing at the downloaded types.
-func ruleDirEditorConfig(typesPath, workflowTypesPath string) string {
+func ruleDirEditorConfig(typesPath, jobTypesPath string) string {
 	return fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2020",
@@ -38,13 +38,13 @@ func ruleDirEditorConfig(typesPath, workflowTypesPath string) string {
   },
   "include": [%q, %q, "./**/*.rulebook.ts"]
 }
-`, typesPath, workflowTypesPath)
+`, typesPath, jobTypesPath)
 }
 
 type ruleSetupResult struct {
 	TypesFile           string `json:"typesFile"`
-	WorkflowTypesFile   string `json:"workflowTypesFile,omitempty"`
-	WorkflowCount       int    `json:"workflowCount,omitempty"`
+	JobTypesFile        string `json:"jobTypesFile,omitempty"`
+	JobCount            int    `json:"jobCount,omitempty"`
 	ETag                string `json:"etag"`
 	TSConfigFile        string `json:"tsconfigFile"`
 	TSConfigCreated     bool   `json:"tsconfigCreated"`
@@ -55,6 +55,10 @@ type ruleSetupResult struct {
 
 // Explicit setup refreshes types; automatic setup only fills in missing files.
 func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
+	// Editor files are linked with relative paths, which needs an absolute base.
+	if abs, err := filepath.Abs(projectDir); err == nil {
+		projectDir = abs
+	}
 	ruleDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultRulebooksDir)); err == nil && info.IsDir() {
 		ruleDir = filepath.Join(projectDir, defaultRulebooksDir)
@@ -66,16 +70,17 @@ func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, 
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	fmt.Fprintf(out, "Installed @threadify/rules types at %s\n", result.TypesFile)
-	if result.WorkflowTypesFile != "" {
-		fmt.Fprintf(out, "Generated rulebook workflow types (%d workflows) at %s\n", result.WorkflowCount, result.WorkflowTypesFile)
+	files := []editorFile{{path: result.TypesFile}}
+	if result.JobTypesFile != "" {
+		files = append(files, editorFile{result.JobTypesFile, countOf(result.JobCount, "job")})
 	}
 	if result.TSConfigCreated {
-		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
+		files = append(files, editorFile{result.TSConfigFile, "created"})
 	}
 	if result.RuleTSConfigCreated {
-		fmt.Fprintf(out, "Created %s so editors resolve @threadify/rules.\n", result.RuleTSConfigFile)
+		files = append(files, editorFile{result.RuleTSConfigFile, "created"})
 	}
+	printEditorSetup(out, "@threadify/rules", files)
 	return nil
 }
 
@@ -89,14 +94,14 @@ func autoRuleSetup(ctx context.Context, c *client, ruleDir string, stderr io.Wri
 		var result ruleSetupResult
 		result, err = installRuleEditorFiles(setupCtx, c, projectDir, ruleDir, false)
 		if err == nil && result.typesInstalled {
-			fmt.Fprintf(stderr, "Installed editor types at %s\n", result.TypesFile)
+			logf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
 		if err == nil && result.RuleTSConfigCreated {
-			fmt.Fprintf(stderr, "Created %s so editors resolve @threadify/rules\n", result.RuleTSConfigFile)
+			logf(stderr, "Created %s so editors resolve @threadify/rules\n", result.RuleTSConfigFile)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "Editor setup deferred: %v. Missing files will be retried on the next connected rule command.\n", err)
+		logf(stderr, "Editor setup deferred: %v. Missing files will be retried on the next connected rule command.\n", err)
 	}
 }
 
@@ -138,22 +143,22 @@ func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir 
 	} else if etag, err := os.ReadFile(filepath.Join(sdkDir, "sdk.etag")); err == nil {
 		result.ETag = strings.TrimSpace(string(etag))
 	}
-	if wfTypesPath, wfCount, wfErr := syncRulebookWorkflowsTypes(ctx, c, projectDir, refresh); wfErr == nil {
-		result.WorkflowTypesFile = wfTypesPath
-		result.WorkflowCount = wfCount
+	if wfTypesPath, wfCount, wfErr := syncRulebookJobsTypes(ctx, c, projectDir, refresh); wfErr == nil {
+		result.JobTypesFile = wfTypesPath
+		result.JobCount = wfCount
 	}
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(ruleEditorConfig), false)
 	if err != nil {
 		return result, err
 	}
-	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile, result.WorkflowTypesFile)
+	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile, result.JobTypesFile)
 	return result, err
 }
 
 // installRuleDirConfig adds tsconfig.json to the rule folder when it's safe:
 // never at the project root, never over an existing file, and only in a folder
 // that holds nothing but rulebooks, so the app's own TypeScript setup is untouched.
-func installRuleDirConfig(projectDir, ruleDir, typesFile, workflowTypesFile string) (string, bool, error) {
+func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile string) (string, bool, error) {
 	if ruleDir == "" {
 		return "", false, nil
 	}
@@ -187,10 +192,10 @@ func installRuleDirConfig(projectDir, ruleDir, typesFile, workflowTypesFile stri
 	if err != nil {
 		return "", false, err
 	}
-	if workflowTypesFile == "" {
-		workflowTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-workflows.d.ts")
+	if jobTypesFile == "" {
+		jobTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-jobs.d.ts")
 	}
-	wfTypes, err := filepath.Rel(dir, workflowTypesFile)
+	wfTypes, err := filepath.Rel(dir, jobTypesFile)
 	if err != nil {
 		return "", false, err
 	}

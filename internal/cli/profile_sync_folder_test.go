@@ -113,9 +113,9 @@ func TestProfileFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	// First run: both are new; "n" cancels without syncing.
 	out, err := invoke(t, "n\n", "profile", "sync", defaultProfilesDir)
 	require.ErrorContains(t, err, "sync cancelled")
-	require.Contains(t, out, "2 profiles in threadify/profiles:")
-	require.Regexp(t, `customers\s+new → v1 \(draft\)\s+new`, out)
-	require.Regexp(t, `orders\s+new → v1 \(draft\)\s+new`, out)
+	require.Contains(t, out, "2 profiles in threadify/profiles\n")
+	require.Regexp(t, `customers\s+new: v1 as draft`, out)
+	require.Regexp(t, `orders\s+new: v1 as draft`, out)
 	require.Contains(t, out, "Sync 2 profiles? [y/N]")
 	require.Empty(t, engine.syncs)
 
@@ -128,7 +128,7 @@ func TestProfileFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	engine.syncs = nil
 	out, err = invoke(t, "", "profile", "sync")
 	require.NoError(t, err)
-	require.Regexp(t, `customers\s+v1 \(draft\)\s+unchanged`, out)
+	require.Regexp(t, `customers\s+up to date \(v1 draft\)`, out)
 	require.Contains(t, out, "Everything is up to date.")
 	require.NotContains(t, out, "[y/N]")
 	require.Empty(t, engine.syncs)
@@ -137,8 +137,8 @@ func TestProfileFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(defaultProfilesDir, "customers.profile.ts"), []byte(profileTS("customers", "crm_id")), 0o644))
 	out, err = invoke(t, "", "profile", "sync", "--y")
 	require.NoError(t, err)
-	require.Regexp(t, `customers\s+v1 → v2 \(draft\)\s+changed`, out)
-	require.Regexp(t, `orders\s+v1 \(draft\)\s+unchanged`, out)
+	require.Regexp(t, `customers\s+v1 → v2 \(draft\)`, out)
+	require.Regexp(t, `orders\s+up to date \(v1 draft\)`, out)
 	require.NotContains(t, out, "[y/N]")
 	require.Equal(t, []string{"customers"}, engine.syncs)
 	require.Len(t, engine.versions["customers"], 2)
@@ -147,7 +147,7 @@ func TestProfileFolderSyncPreviewsAsksAndSyncsOnlyChanges(t *testing.T) {
 	engine.syncs = nil
 	out, err = invoke(t, "", "profile", "sync", "--publish", "-y")
 	require.NoError(t, err)
-	require.Regexp(t, `customers\s+v2 → live\s+publish`, out)
+	require.Regexp(t, `customers\s+publish v2`, out)
 	require.Equal(t, []string{"customers", "orders"}, engine.syncs)
 }
 
@@ -163,7 +163,7 @@ func TestProfileFolderSyncStopsOnConflictsBeforeSyncingAnything(t *testing.T) {
 
 	out, err := invoke(t, "", "profile", "sync", "--y")
 	require.ErrorContains(t, err, "threadify profile pull")
-	require.Regexp(t, `customers\s+v2 → v3\s+conflict: Engine is at v2, you last synced v1`, out)
+	require.Regexp(t, `customers\s+conflict: Engine is at v2, you last synced v1`, out)
 	require.Empty(t, engine.syncs)
 
 	_, err = invoke(t, "", "profile", "sync", "--y", "--force")

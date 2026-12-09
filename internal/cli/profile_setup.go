@@ -54,6 +54,10 @@ type profileSetupResult struct {
 
 // Explicit setup refreshes types; automatic setup only fills in missing files.
 func (c client) profileSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
+	// Editor files are linked with relative paths, which needs an absolute base.
+	if abs, err := filepath.Abs(projectDir); err == nil {
+		projectDir = abs
+	}
 	profileDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultProfilesDir)); err == nil && info.IsDir() {
 		profileDir = filepath.Join(projectDir, defaultProfilesDir)
@@ -65,13 +69,14 @@ func (c client) profileSetup(ctx context.Context, projectDir string, jsonOut boo
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	fmt.Fprintf(out, "Installed @threadify/profiles types at %s\n", result.TypesFile)
+	files := []editorFile{{path: result.TypesFile}}
 	if result.TSConfigCreated {
-		fmt.Fprintf(out, "Created %s for editor autocomplete.\n", result.TSConfigFile)
+		files = append(files, editorFile{result.TSConfigFile, "created"})
 	}
 	if result.ProfileTSConfigCreated {
-		fmt.Fprintf(out, "Created %s so editors resolve @threadify/profiles.\n", result.ProfileTSConfigFile)
+		files = append(files, editorFile{result.ProfileTSConfigFile, "created"})
 	}
+	printEditorSetup(out, "@threadify/profiles", files)
 	return nil
 }
 
@@ -85,14 +90,14 @@ func autoProfileSetup(ctx context.Context, c *client, profileDir string, stderr 
 		var result profileSetupResult
 		result, err = installProfileEditorFiles(setupCtx, c, projectDir, profileDir, false)
 		if err == nil && result.typesInstalled {
-			fmt.Fprintf(stderr, "Installed editor types at %s\n", result.TypesFile)
+			logf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
 		if err == nil && result.ProfileTSConfigCreated {
-			fmt.Fprintf(stderr, "Created %s so editors resolve @threadify/profiles\n", result.ProfileTSConfigFile)
+			logf(stderr, "Created %s so editors resolve @threadify/profiles\n", result.ProfileTSConfigFile)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "Editor setup deferred: %v. Missing files will install automatically on the next connected profile command.\n", err)
+		logf(stderr, "Editor setup deferred: %v. Missing files will install automatically on the next connected profile command.\n", err)
 	}
 }
 

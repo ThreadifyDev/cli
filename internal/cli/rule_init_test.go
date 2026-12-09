@@ -49,7 +49,7 @@ func TestRuleInitPreservesExistingFileEvenWithForce(t *testing.T) {
 	dir := t.TempDir()
 	out, err := invoke(t, "", "rule", "init", "refund_review", "--dir", dir)
 	require.NoError(t, err)
-	require.Contains(t, out, "local only")
+	require.Contains(t, out, "Created ")
 	target := filepath.Join(dir, "refund_review.rulebook.ts")
 	require.NoError(t, os.WriteFile(target, []byte("my unsaved work"), 0644))
 	_, err = invoke(t, "", "rule", "init", "refund_review", "--dir", dir, "--force")
