@@ -62,9 +62,12 @@ const help = `Threadify management CLI
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai reset [--json]
-  threadify otel-operations get [--team <slug>]
-  threadify otel-operations set --file operations.json [--team <slug>]
-  threadify otel-operations preview --file operations.json [--team <slug>]
+  threadify otel install [--version VERSION] [--bin-dir DIR]
+  threadify otel init [--file threadify-otel.yaml] [--force]
+  threadify otel validate [--config threadify-otel.yaml] [--json]
+  threadify otel start [--config threadify-otel.yaml] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319]
+  threadify otel operations [--admin-url http://127.0.0.1:4319] [--json]
+  threadify otel status [--admin-url http://127.0.0.1:4319] [--json]
   threadify contracts list [--search TEXT] [--limit 50] [--offset 0]
   threadify contracts create --file rulebook.js
   threadify contracts get --id ID [--version N]
@@ -144,6 +147,12 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		return runAICommand(ctx, rest[0], rest[1:], in, out, stderr)
 	}
+	if group == "otel" {
+		if len(rest) == 0 {
+			return runOtelCommand(ctx, "help", nil, in, out, stderr)
+		}
+		return runOtelCommand(ctx, rest[0], rest[1:], in, out, stderr)
+	}
 	if group == "teams" {
 		if len(rest) == 0 {
 			return runTeamsCommand(ctx, "help", nil, out, stderr)
@@ -205,7 +214,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	refs := f.String("refs", "{}", "reference object JSON")
 	tags := f.String("tags", "[]", "tag array JSON")
 	variables := f.String("variables", "{}", "GraphQL variables JSON")
-	team := f.String("team", "", "team slug, name or ID (defaults to your own team)")
 	yes := f.Bool("yes", false, "confirm deletion")
 	loginAPIKey := f.String("api-key", "", "API key for non-interactive login (prefer --api-key-stdin or THREADIFY_API_KEY)")
 	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
@@ -216,8 +224,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	allowed := map[string]string{
 		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
-		"skills install":      "agent project user force",
-		"otel-operations get": "team", "otel-operations set": "file team", "otel-operations preview": "file team",
+		"skills install": "agent project user force",
 		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status reason",
 		"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
@@ -404,8 +411,6 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	var result json.RawMessage
 	switch group {
-	case "otel-operations":
-		result, err = c.otelOperations(ctx, action, *team, readFile)
 	case "whoami":
 		result, err = c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
 		if err == nil {

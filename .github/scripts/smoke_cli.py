@@ -25,6 +25,9 @@ def verify_archive(archive):
         "skills/threadify-cli/agents/openai.yaml",
         "skills/threadify-cli/references/contracts.md",
         "skills/threadify-cli/references/entity-profiles.md",
+        "skills/threadify-cli/references/instrumentation.md",
+        "skills/threadify-cli/references/webhooks.md",
+        "skills/threadify-cli/references/workflows.md",
     }
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
@@ -75,6 +78,9 @@ def main():
         assert (home / ".claude/skills/threadify-cli/SKILL.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/contracts.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/entity-profiles.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/instrumentation.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/webhooks.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/workflows.md").is_file()
         assert (home / ".copilot/skills/threadify-cli/SKILL.md").is_file()
         assert (home / ".cursor/skills/threadify-cli/SKILL.md").is_file()
         assert (codex_home / "skills/threadify-cli/SKILL.md").is_file()

@@ -36,6 +36,18 @@ def package(binary, output, version, system, arch):
     return archive
 
 
+def package_otel(binary, output, version, system, arch):
+    extension = "zip" if system == "windows" else "tar.gz"
+    archive = output / f"threadify-otel_{version}_{system}_{arch}.{extension}"
+    if extension == "zip":
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as stream:
+            stream.write(binary, binary.name)
+    else:
+        with tarfile.open(archive, "w:gz") as stream:
+            stream.add(binary, arcname=binary.name, recursive=False)
+    return archive
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="1.2.3 or 0.0.0-dev.<12 hex characters>")
@@ -54,6 +66,7 @@ def main():
         if unwanted in dependencies:
             raise SystemExit(f"client-only build unexpectedly imports {unwanted}")
     archives = []
+    otel_module = MODULE / "otel"
     with tempfile.TemporaryDirectory(prefix="threadify-cli-build-") as temporary:
         for system, arch in TARGETS:
             binary = Path(temporary) / ("threadify.exe" if system == "windows" else "threadify")
@@ -65,6 +78,17 @@ def main():
             archive = package(binary, output, args.version, system, arch)
             archives.append(archive)
             print(f"Packaged {archive.name} ({archive.stat().st_size:,} bytes)", flush=True)
+
+            if otel_module.is_dir():
+                otel_binary = Path(temporary) / ("threadify-otel.exe" if system == "windows" else "threadify-otel")
+                subprocess.run(["go", "build", "-trimpath", "-ldflags",
+                                f"-s -w -X main.version={args.version}",
+                                "-o", str(otel_binary), "./cmd/threadify-otel"], cwd=otel_module,
+                               env=dict(env, GOOS=system, GOARCH=arch), check=True)
+                otel_binary.chmod(0o755)
+                otel_archive = package_otel(otel_binary, output, args.version, system, arch)
+                archives.append(otel_archive)
+                print(f"Packaged {otel_archive.name} ({otel_archive.stat().st_size:,} bytes)", flush=True)
     checksums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in archives)
     (output / "checksums.txt").write_text(checksums, encoding="utf-8")
 

@@ -1,6 +1,6 @@
 ---
 name: threadify-cli
-description: Model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted workflows (@threadify/workflows), and inbound webhooks (@threadify/webhooks) in Threadify using the threadify CLI. Use when turning a business workflow or observed Thread into a TypeScript rulebook, building hosted workflows with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or backtesting/diffing/syncing Threadify resources. Do not use as a generic CLI command reference or for Engine administration.
+description: Instrument applications with Threadify (JS/TS, Python, Go, Browser SDKs, and standalone threadify-otel) and model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted workflows (@threadify/workflows), and inbound webhooks (@threadify/webhooks) using the threadify CLI. Use when adding Threadify step tracking or pre-action gates to a codebase, configuring threadify-otel, turning a business workflow or observed Thread into a rulebook, building hosted workflows with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or verifying/syncing Threadify resources. Do not use as a generic Engine administration reference.
 ---
 
 # Deliver outcomes with Threadify
@@ -14,6 +14,10 @@ when the user explicitly asks for a draft.
 
 ## Route the outcome
 
+- To instrument a backend service, web frontend, or OpenTelemetry pipeline to
+  emit Threadify threads and steps (JS/TS, Python, Go, Browser SDK, or
+  `threadify-otel`), read
+  [references/instrumentation.md](references/instrumentation.md).
 - To turn a workflow, policy, or observed execution into an enforceable
   TypeScript code rulebook (`@threadify/rules`), read
   [references/contracts.md](references/contracts.md).
@@ -105,23 +109,11 @@ when the user explicitly asks for a draft.
   user explicitly authorizes that destructive action.
 - Never place API keys in command arguments, committed files, logs, or output.
   Use managed login, `THREADIFY_API_KEY`, or `config set --api-key-stdin`.
-- Use the Threadify SDKs or OTLP to record runtime events (use the CLI to model,
-  backtest, sync, inspect, and verify resources):
-  - Node.js / TypeScript: `npm install @threadify/sdk` (`Threadify.connect`,
-    `thread.can(step, { context })` which throws
-    `THREADIFY_PERMISSION_DENIED` when a `before` rule denies,
-    `thread.waitFor(step)` which waits until a step happened and passed, and
-    `step.success(..., { waitFor: true })` which throws
-    `THREADIFY_VALIDATION_VIOLATED` on rule violation).
-  - Python: `pip install threadify-sdk`; Go: `github.com/ThreadifyDev/go-sdk`.
-  - `threadKey` and OTel trace IDs are scoped **per team** (`Default` keeps
-    legacy derivation). To join a thread across teams or organizations, mint a
-    signed invite token (`inviteParty` or Dashboard **Invite a team / party**)
-    and redeem it via `join(token)`; direct `join(threadId)` is same-team only
-    and fails with `code: "invite_required"` across teams.
-  - Full SDK & runtime guide: `https://docs.threadify.dev`.
-  - OTLP ingestion: `POST /v1/traces` with `Content-Type: application/x-protobuf`
-    and header `X-API-Key` (JSON and gRPC are not accepted). Set
-    `threadify.thread_token` to attach cross-team spans to an existing thread
-    (`threadify.thread_id` is same-team only and returns `invite_required`
-    across teams).
+- Use the Threadify SDKs (`@threadify/sdk`, `@threadify/sdk/browser`,
+  `threadify-sdk`, `github.com/ThreadifyDev/go-sdk`) or standalone
+  `threadify-otel` to record runtime events, and the CLI to model, backtest,
+  sync, inspect, and verify resources. See
+  [references/instrumentation.md](references/instrumentation.md) for exact SDK
+  signatures, connection lifecycle, `can()`/`waitFor()` gating, `threadKey`
+  team scoping, cross-team invite tokens, and `threadify-otel` setup. Full docs:
+  `https://docs.threadify.dev`.

@@ -324,34 +324,31 @@ threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help
 ```
 
-### OpenTelemetry operations
+### OpenTelemetry bridge (`threadify-otel`)
 
-Each team chooses which operations sent to `/v1/traces` become steps. Nothing is
-captured until it's ticked (spans marked in code with `threadify.step_name` or
-`threadify.thread_key` are captured by default):
+OpenTelemetry ingestion runs as an optional standalone binary (`threadify-otel`)
+in your own infrastructure so unticked spans and sensitive attributes are
+filtered locally before reaching your Threadify Engine:
 
 ```sh
-threadify otel-operations get --team payments > operations.json
-# Edit "ticked", "step_name" or "thread_key_attribute" on the operations you want.
-threadify otel-operations preview --file operations.json --team payments
-threadify otel-operations set --file operations.json --team payments
+threadify otel install
+threadify otel init
+threadify otel start --config threadify-otel.yaml
 ```
 
-`set` and `preview` accept the `get` output as is: operations you changed, and
-existing rows, are saved. A hand-written file works too:
+Inspect observed `(service, operation)` names and available attribute keys from
+a running bridge, then edit `threadify-otel.yaml` (and send `SIGHUP` to reload):
 
-```yaml
-revision: "..."
-rows:
-  - { service: payments, operation: POST /refunds, ticked: true, step_name: issue_refund, thread_key_attribute: order.id }
-advanced: { include: [], exclude: [] }
+```sh
+threadify otel operations
+threadify otel status
+threadify otel validate --config threadify-otel.yaml
 ```
 
-Without `--team`, your own team is used. Preview never saves and reports up to
-how many threads a day the selection would create. Concurrent edits return 409;
-reload before retrying.
-Rules and diagnostic counters persist in PostgreSQL. Filtered
-traffic still counts toward input bandwidth. Field redaction is not supported.
+On servers or containers without `threadify`, run `threadify-otel` directly
+(`threadify-otel start`, `init`, `validate`, `operations`, `status`, `version`).
+Credentials automatically inherit `~/.config/threadify/cli.yaml` or
+`THREADIFY_API_URL` + `THREADIFY_API_KEY`.
 
 ## Build and test
 

@@ -1,4 +1,4 @@
 interface:
-  display_name: "Threadify CLI"
-  short_description: "Author, backtest, and sync Threadify TypeScript rulebooks and entity profiles"
-  default_prompt: "Use $threadify-cli to author, backtest, and sync this workflow as a Threadify TypeScript code rulebook."
+  display_name: "Threadify"
+  short_description: "Instrument apps with Threadify SDKs/OTel and author, backtest, and sync rulebooks, profiles, workflows, and webhooks"
+  default_prompt: "Use $threadify-cli to instrument this workflow or author, backtest, and sync its Threadify rulebook, entity profile, workflow, or webhook."
