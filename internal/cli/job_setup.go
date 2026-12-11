@@ -96,7 +96,13 @@ type jobSetupResult struct {
 	typesInstalled      bool
 }
 
-func (c client) jobSetup(ctx context.Context, projectDir, team string, jsonOut bool, out io.Writer) error {
+type jobEditorOptions struct {
+	team     string
+	provider string
+	refresh  bool
+}
+
+func (c client) jobSetup(ctx context.Context, projectDir string, options jobEditorOptions, jsonOut bool, out io.Writer) error {
 	wfDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultJobsDir)); err == nil && info.IsDir() {
 		wfDir = filepath.Join(projectDir, defaultJobsDir)
@@ -105,7 +111,8 @@ func (c client) jobSetup(ctx context.Context, projectDir, team string, jsonOut b
 	if c.base != "" {
 		clientPtr = &c
 	}
-	result, err := installJobEditorFilesWithTeam(ctx, clientPtr, projectDir, wfDir, team, true)
+	options.refresh = true
+	result, err := installJobEditorFilesWithOptions(ctx, clientPtr, projectDir, wfDir, options)
 	if err != nil {
 		return err
 	}
@@ -131,16 +138,17 @@ func (c client) jobSetup(ctx context.Context, projectDir, team string, jsonOut b
 }
 
 func autoJobSetup(ctx context.Context, c *client, wfDir string, stderr io.Writer) {
-	autoJobSetupWithTeam(ctx, c, wfDir, "", stderr)
+	autoJobSetupWithOptions(ctx, c, wfDir, jobEditorOptions{}, stderr)
 }
 
-func autoJobSetupWithTeam(ctx context.Context, c *client, wfDir, team string, stderr io.Writer) {
+func autoJobSetupWithOptions(ctx context.Context, c *client, wfDir string, options jobEditorOptions, stderr io.Writer) {
 	projectDir, err := jobEditorProjectDir(wfDir)
 	if err == nil {
 		setupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		var result jobSetupResult
-		result, err = installJobEditorFilesWithTeam(setupCtx, c, projectDir, wfDir, team, c != nil && c.base != "" && c.key != "")
+		options.refresh = c != nil && c.base != "" && c.key != ""
+		result, err = installJobEditorFilesWithOptions(setupCtx, c, projectDir, wfDir, options)
 		if err == nil && result.typesInstalled {
 			logf(stderr, "Installed editor types at %s\n", result.TypesFile)
 		}
@@ -154,16 +162,16 @@ func autoJobSetupWithTeam(ctx context.Context, c *client, wfDir, team string, st
 }
 
 func installJobEditorFiles(ctx context.Context, c *client, projectDir, wfDir string, refresh bool) (jobSetupResult, error) {
-	return installJobEditorFilesWithTeam(ctx, c, projectDir, wfDir, "", refresh)
+	return installJobEditorFilesWithOptions(ctx, c, projectDir, wfDir, jobEditorOptions{refresh: refresh})
 }
 
-func installJobEditorFilesWithTeam(ctx context.Context, c *client, projectDir, wfDir, team string, refresh bool) (jobSetupResult, error) {
+func installJobEditorFilesWithOptions(ctx context.Context, c *client, projectDir, wfDir string, options jobEditorOptions) (jobSetupResult, error) {
+	refresh := options.refresh
 	sdkDir := filepath.Join(projectDir, ".threadify")
 	typesDir := filepath.Join(sdkDir, "types")
 	result := jobSetupResult{
-		TypesFile:      filepath.Join(sdkDir, "jobs.d.ts"),
-		FusedTypesFile: filepath.Join(typesDir, "fused-operations.d.ts"),
-		TSConfigFile:   filepath.Join(sdkDir, "jobs.tsconfig.json"),
+		TypesFile:    filepath.Join(sdkDir, "jobs.d.ts"),
+		TSConfigFile: filepath.Join(sdkDir, "jobs.tsconfig.json"),
 	}
 	_, err := os.Stat(result.TypesFile)
 	if err != nil && !os.IsNotExist(err) {
@@ -206,23 +214,26 @@ func installJobEditorFilesWithTeam(ctx context.Context, c *client, projectDir, w
 		}
 	}
 
-	// Write `.threadify/types/fused-operations.d.ts` from Engine's connected Fused App when available.
-	if err := os.MkdirAll(typesDir, 0755); err != nil {
-		return result, err
-	}
-	_, fusedStatErr := os.Stat(result.FusedTypesFile)
-	if refresh || os.IsNotExist(fusedStatErr) {
-		fusedDTS := fallbackFusedOperationsDTS
-		if c != nil && c.base != "" && c.key != "" {
-			if info, fErr := c.fetchFusedOpenAPI(ctx, team); fErr == nil && strings.TrimSpace(info.Types) != "" {
-				fusedDTS = info.Types
-				result.FusedConnected = info.Connected
-				result.FusedAppName = info.AppName
-				result.FusedOperationCount = len(info.Operations)
-			}
-		}
-		if _, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), refresh); err != nil {
+	// Nango uses the shared SDK types; it has no Fused operation schema to fetch.
+	if options.provider != "nango" {
+		result.FusedTypesFile = filepath.Join(typesDir, "fused-operations.d.ts")
+		if err := os.MkdirAll(typesDir, 0755); err != nil {
 			return result, err
+		}
+		_, fusedStatErr := os.Stat(result.FusedTypesFile)
+		if refresh || os.IsNotExist(fusedStatErr) {
+			fusedDTS := fallbackFusedOperationsDTS
+			if c != nil && c.base != "" && c.key != "" {
+				if info, fErr := c.fetchFusedOpenAPI(ctx, options.team); fErr == nil && strings.TrimSpace(info.Types) != "" {
+					fusedDTS = info.Types
+					result.FusedConnected = info.Connected
+					result.FusedAppName = info.AppName
+					result.FusedOperationCount = len(info.Operations)
+				}
+			}
+			if _, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), refresh); err != nil {
+				return result, err
+			}
 		}
 	}
 

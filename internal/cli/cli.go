@@ -42,7 +42,7 @@ const help = `Threadify management CLI
   threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
-  threadify job init [name] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job init [name] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
   threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]

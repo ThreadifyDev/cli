@@ -162,6 +162,10 @@ declare module "@threadify/jobs" {
       input?: Record<string, Json>,
       options?: JobFusedOptions
     ): Promise<JobFusedResponse<T>>;
+    /** Runs a Nango action using this team's credentials. Must be inside ctx.step(...).
+     * Completed steps replay locally; Nango does not guarantee action idempotency.
+     */
+    nango<T = Json>(action: string, input: Json, options: JobNangoOptions): Promise<JobNangoResponse<T>>;
     /**
      * Checkpointed step: returns the persisted ledger result immediately on replay
      * without re-executing ` + "`fn()`" + `, or runs ` + "`fn()`" + ` and records the step onto the thread ledger.
@@ -171,6 +175,19 @@ declare module "@threadify/jobs" {
       fn: () => Promise<T> | T,
       options?: JobStepOptions<T>
     ): Promise<T>;
+  }
+
+  export interface JobNangoOptions {
+    readonly providerConfigKey: string;
+    readonly connectionId: string;
+    /** Request deadline, capped at 60 seconds and the job deadline. */
+    readonly timeoutMs?: number;
+  }
+
+  export interface JobNangoResponse<T = Json> {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly data: T;
   }
 
   export interface JobOptions {

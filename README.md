@@ -152,6 +152,25 @@ with an empty starter, an example, and file import. Copy the code into your repo
 and sync it with the CLI. Browser drafts are not saved to the Engine and are lost
 on reload.
 
+## Hosted jobs
+
+Choose a connector when creating a job:
+
+```sh
+threadify job init notify_customer --provider=nango
+threadify job init refund_order --provider=fused
+```
+
+Nango starters use `ctx.nango` with `providerConfigKey` and `connectionId` from
+the job input. Fused starters use `ctx.fused` and refresh operation types from
+the connected Fused App. Both put the connector call inside a checkpointed step;
+replace the example action or operation with one configured in your connector.
+Credentials stay in the team's Engine connector configuration.
+
+Omit `--provider` for the existing HTTP starter. Omit the job name to refresh
+editor types only. `--provider=nango` skips Fused type discovery and preserves
+any existing Fused types. Scaffolding also works offline.
+
 ## Coding-agent skill
 
 Every binary embeds the portable, outcome-driven `threadify-cli` Agent Skill.

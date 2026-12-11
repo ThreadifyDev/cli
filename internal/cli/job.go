@@ -16,7 +16,7 @@ import (
 
 const jobHelp = `Threadify hosted job commands
 
-  threadify job init [name] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job init [name] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
   threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
@@ -31,8 +31,9 @@ job sync with a folder (default threadify/jobs) finds every .job.ts,
 shows which jobs changed and the versions that would be created, then asks
 once. --yes (or --y) skips the prompt.
 job init <name> scaffolds a starter .job.ts and installs/refreshes local
-@threadify/jobs + connected Fused App editor types; run 'threadify job init'
-without a name to refresh types in-place.
+@threadify/jobs editor types. --provider nango or --provider fused selects a
+connector starter; omitting it keeps the HTTP starter. Fused types are refreshed
+unless --provider nango is selected. Without a name, init only refreshes types.
 `
 
 // runJobCommand executes `threadify job <action> ...`.
@@ -53,6 +54,7 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 	addClientFlags(f, &cf)
 	jsonOut := f.Bool("json", false, "output JSON")
 	dir := f.String("dir", "", "target directory")
+	provider := f.String("provider", "", "job init connector: nango or fused (default: HTTP starter)")
 	version := f.Int("version", 0, "job version")
 	against := f.Int("against", 0, "compare against specific version")
 	publish := f.Bool("publish", false, "publish synced job straight to live")
@@ -88,12 +90,23 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 	if cf.timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
-	teamSet := false
+	teamSet, providerSet := false, false
 	f.Visit(func(fl *flag.Flag) {
 		if fl.Name == "team" {
 			teamSet = true
 		}
+		if fl.Name == "provider" {
+			providerSet = true
+		}
 	})
+	if providerSet {
+		if action != "init" {
+			return fmt.Errorf("--provider is only supported by `threadify job init`")
+		}
+		if *provider != "nango" && *provider != "fused" {
+			return fmt.Errorf("unsupported job provider %q; use --provider nango or --provider fused", *provider)
+		}
+	}
 	if teamSet && action != "sync" && action != "init" && action != "setup" {
 		return fmt.Errorf("--team is only supported by `threadify job sync` and `threadify job init`")
 	}
@@ -112,20 +125,20 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 			if resolved, err := resolveClient(cf); err == nil {
 				c = resolved
 			}
-			return c.jobSetup(ctx, targetDir, *team, *jsonOut, out)
+			return c.jobSetup(ctx, targetDir, jobEditorOptions{team: *team, provider: *provider}, *jsonOut, out)
 		}
 		targetDir := *dir
 		if targetDir == "" {
 			targetDir = defaultJobsDir
 		}
-		if err := jobInit(pos[0], targetDir, *jsonOut, out); err != nil {
+		if err := jobInit(pos[0], targetDir, *provider, *jsonOut, out); err != nil {
 			return err
 		}
 		var connected *client
 		if c, err := resolveClient(cf); err == nil {
 			connected = &c
 		}
-		autoJobSetupWithTeam(ctx, connected, targetDir, *team, stderr)
+		autoJobSetupWithOptions(ctx, connected, targetDir, jobEditorOptions{team: *team, provider: *provider}, stderr)
 		return nil
 	}
 
@@ -138,7 +151,7 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 		if resolved, err := resolveClient(cf); err == nil {
 			c = resolved
 		}
-		return c.jobSetup(ctx, targetDir, *team, *jsonOut, out)
+		return c.jobSetup(ctx, targetDir, jobEditorOptions{team: *team}, *jsonOut, out)
 	}
 
 	c, err := resolveClient(cf)

@@ -91,6 +91,7 @@ declare module "@threadify/jobs" {
 	var out, errOut bytes.Buffer
 	err = Run(context.Background(), []string{
 		"job", "init",
+		"--provider=fused",
 		"--api-url", eng.URL,
 		"--key", "tk_test_key",
 	}, strings.NewReader(""), &out, &errOut)
@@ -110,11 +111,15 @@ declare module "@threadify/jobs" {
 	errOut.Reset()
 	err = Run(context.Background(), []string{
 		"job", "init", "refund-wf",
+		"--provider", "fused",
 		"--api-url", eng.URL,
 		"--key", "tk_test_key",
 	}, strings.NewReader(""), &out, &errOut)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(tmp, "threadify", "jobs", "refund-wf.job.ts"))
+	starter, err := compileJobFile(filepath.Join(tmp, "threadify", "jobs", "refund-wf.job.ts"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"call_fused"}, starter.DeclaredSteps)
 
 	// 3. `threadify job test --mock-fused <json-file>` prints fusedCalls
 	wfFile := filepath.Join(tmp, "refund.job.ts")
