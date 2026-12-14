@@ -227,15 +227,15 @@ func TestJobEndToEndCLICommands(t *testing.T) {
 		{ID: "run-1", JobName: "notify_slack", JobVersion: 1, Status: "completed", TriggerType: "step.success", TriggerThreadID: "th-1"},
 	}
 	eng.graph = jobFlowGraphDTO{
-		Contract: "orders",
+		Rulebook: "orders",
 		Summary:  flowGraphSummaryDTO{Rulebooks: 1, Rules: 2, Jobs: 1, Inputs: 1, Steps: 2},
 		Nodes: []flowGraphNodeDTO{
-			{ID: "input:orders:checkout", Kind: "input", Label: "checkout", Contract: "orders"},
-			{ID: "step:orders:order_paid", Kind: "step", Label: "order_paid", Contract: "orders"},
-			{ID: "rule:orders:check_paid", Kind: "rule", Label: "orders.check_paid", Contract: "orders"},
+			{ID: "input:orders:checkout", Kind: "input", Label: "checkout", Rulebook: "orders"},
+			{ID: "step:orders:order_paid", Kind: "step", Label: "order_paid", Rulebook: "orders"},
+			{ID: "rule:orders:check_paid", Kind: "rule", Label: "orders.check_paid", Rulebook: "orders"},
 			{ID: "job:notify_slack", Kind: "job", Label: "notify_slack", Status: "live", Version: 1},
-			{ID: "step:orders:customer_notified", Kind: "step", Label: "customer_notified", Contract: "orders"},
-			{ID: "rule:orders:check_notified", Kind: "rule", Label: "orders.check_notified", Contract: "orders"},
+			{ID: "step:orders:customer_notified", Kind: "step", Label: "customer_notified", Rulebook: "orders"},
+			{ID: "rule:orders:check_notified", Kind: "rule", Label: "orders.check_notified", Rulebook: "orders"},
 		},
 		Edges: []flowGraphEdgeDTO{
 			{From: "input:orders:checkout", To: "step:orders:order_paid", Kind: "maps_to_step"},
@@ -317,7 +317,7 @@ export default job("notify_slack", {
 	require.Contains(t, runsOut, "completed")
 
 	// 7. Graph (ASCII tree & JSON)
-	graphText := run("", "job", "graph", "--contract", "orders")
+	graphText := run("", "job", "graph", "--rulebook", "orders")
 	require.Contains(t, graphText, "Flow graph (orders)")
 	require.Contains(t, graphText, "triggerJob")
 	require.Contains(t, graphText, "notify_slack")
@@ -325,6 +325,6 @@ export default job("notify_slack", {
 	require.Contains(t, graphText, "orders.check_notified")
 	require.Contains(t, graphText, "potential_cycle")
 
-	graphJSON := run("", "job", "graph", "--contract", "orders", "--include-drafts", "--json")
+	graphJSON := run("", "job", "graph", "--rulebook", "orders", "--include-drafts", "--json")
 	require.Contains(t, graphJSON, `"job:notify_slack"`)
 }

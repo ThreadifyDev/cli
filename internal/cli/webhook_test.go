@@ -63,7 +63,7 @@ func TestWebhookInitTestSyncAndPullCLI(t *testing.T) {
 				"threadResolution": map[string]any{
 					"action":   "join_existing",
 					"threadId": "th_ord_1",
-					"contract": "order_flow",
+					"rulebook": "order_flow",
 					"label":    "Order #1",
 				},
 			})

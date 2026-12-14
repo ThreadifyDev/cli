@@ -72,7 +72,7 @@ rows: []
 #    ticked: true
 #    step_name: issue_refund
 #    thread_key_attribute: order.id
-#    contract: refund_review
+#    rulebook: refund_review
 
 advanced:
   include: []
@@ -146,7 +146,7 @@ type otelYAMLRow struct {
 	Ticked             bool   `yaml:"ticked"`
 	StepName           string `yaml:"step_name"`
 	ThreadKeyAttribute string `yaml:"thread_key_attribute"`
-	Contract           string `yaml:"contract"`
+	Rulebook           string `yaml:"rulebook"`
 }
 
 type otelYAMLAdvanced struct {

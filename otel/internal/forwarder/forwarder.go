@@ -176,7 +176,7 @@ func (f *EngineForwarder) forwardOne(ctx context.Context, st mapper.MappedStep) 
 		msg["threadKey"] = st.ThreadKey
 		msg["thread"] = map[string]any{
 			"label":        st.Label,
-			"contractName": st.ContractName,
+			"rulebookName": st.RulebookName,
 			"role":         st.Role,
 			"refs":         st.Refs,
 			"tags":         st.Tags,

@@ -110,7 +110,7 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 
 		case r.Method == "POST" && r.URL.Path == "/proxy/v1/rulebooks/sync":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 1},
+				"rulebook": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 1},
 				"version":  map[string]any{"id": "v1", "version": 1, "status": "draft", "sourceFormat": "code"},
 				"deprecatedImports": []map[string]any{{
 					"name": "payments",
@@ -124,7 +124,7 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 				"created":  true,
 			})
 
-		case r.Method == "DELETE" && r.URL.Path == "/proxy/v1/contracts/rb-uuid-1":
+		case r.Method == "DELETE" && r.URL.Path == "/proxy/v1/rulebooks/rb-uuid-1":
 			if deleteBlocked {
 				w.WriteHeader(409)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -140,7 +140,7 @@ func TestRuleShareDeprecateDeleteAndDeprecationWarnings(t *testing.T) {
 				return
 			}
 			deletedID = "rb-uuid-1"
-			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Contract deleted successfully"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Rulebook deleted successfully"})
 
 		default:
 			http.Error(w, "unexpected request: "+r.Method+" "+r.URL.Path, 404)

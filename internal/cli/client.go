@@ -182,7 +182,7 @@ func (c client) graphql(ctx context.Context, query string, variables map[string]
 }
 
 // Each invocation uses one connection and one operation. Do not retry writes:
-// a lost acknowledgement must not create another thread or contract.
+// a lost acknowledgement must not create another thread or rulebook.
 func (c client) websocket(ctx context.Context, operation map[string]any) (json.RawMessage, error) {
 	endpoint := "ws" + strings.TrimPrefix(c.base, "http") + "/threads"
 	dialer := websocket.Dialer{HandshakeTimeout: c.timeout}

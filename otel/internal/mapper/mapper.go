@@ -39,7 +39,7 @@ type MappedStep struct {
 	ThreadID       string
 	ThreadKey      string
 	Label          string
-	ContractName   string
+	RulebookName   string
 	Role           string
 	Tags           []string
 	Refs           map[string]string
@@ -286,9 +286,9 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 			}
 		}
 
-		contract := strings.TrimSpace(attrString(it.mergedAttr, "threadify.contract"))
-		if contract == "" {
-			contract = it.decision.Contract
+		rulebook := strings.TrimSpace(attrString(it.mergedAttr, "threadify.rulebook"))
+		if rulebook == "" {
+			rulebook = it.decision.Rulebook
 		}
 		label := strings.TrimSpace(attrString(it.mergedAttr, "threadify.label"))
 		if label == "" {
@@ -327,7 +327,7 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 		runComplete := strings.EqualFold(strings.TrimSpace(attrString(it.spanAttr, "threadify.run.complete")), "true")
 		isRoot := len(it.span.GetParentSpanId()) == 0
 		singleTraceDefault := threadToken == "" && threadID == "" && strings.HasPrefix(threadKey, "trace:")
-		completeThread := runComplete || (isRoot && singleTraceDefault && contract == "")
+		completeThread := runComplete || (isRoot && singleTraceDefault && rulebook == "")
 
 		res.Steps = append(res.Steps, MappedStep{
 			TraceID:        it.traceID,
@@ -336,7 +336,7 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 			ThreadID:       threadID,
 			ThreadKey:      threadKey,
 			Label:          label,
-			ContractName:   contract,
+			RulebookName:   rulebook,
 			Role:           role,
 			Tags:           tags,
 			Refs:           refs,
@@ -399,7 +399,7 @@ func isMarkedSpan(spanAttrs map[string]*commonpb.AnyValue) bool {
 		"threadify.thread_key",
 		"threadify.thread_id",
 		"threadify.thread_token",
-		"threadify.contract",
+		"threadify.rulebook",
 	} {
 		if strings.TrimSpace(attrString(spanAttrs, key)) != "" {
 			return true

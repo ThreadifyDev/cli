@@ -55,12 +55,12 @@ func renderGeneric(w io.Writer, group, action string, raw json.RawMessage) error
 			fmt.Fprintf(w, "Closed thread %s\n", str(m, "threadId"))
 		}
 		return nil
-	case "contracts list":
-		return renderContractList(w, obj(m, "rulebooks"))
-	case "contracts get":
-		return renderContract(w, obj(m, "rulebook"))
-	case "contracts versions":
-		return renderContractVersions(w, obj(m, "rulebookVersions"))
+	case "rulebooks list":
+		return renderRulebookList(w, obj(m, "rulebooks"))
+	case "rulebooks get":
+		return renderRulebook(w, obj(m, "rulebook"))
+	case "rulebooks versions":
+		return renderRulebookVersions(w, obj(m, "rulebookVersions"))
 	case "profiles list":
 		return renderProfileList(w, obj(m, "entityProfilesByType"))
 	case "profiles get":
@@ -179,13 +179,13 @@ func renderVerify(w io.Writer, v map[string]any) error {
 	return nil
 }
 
-func renderContractList(w io.Writer, page map[string]any) error {
+func renderRulebookList(w io.Writer, page map[string]any) error {
 	items := list(page, "items")
 	if len(items) == 0 {
-		fmt.Fprintln(w, "No contracts yet.")
+		fmt.Fprintln(w, "No rulebooks yet.")
 		return nil
 	}
-	fmt.Fprintln(w, countOf(int(num(page, "totalCount")), "contract"))
+	fmt.Fprintln(w, countOf(int(num(page, "totalCount")), "rulebook"))
 	rows := [][]string{}
 	for _, c := range items {
 		rows = append(rows, []string{"  " + str(c, "name"), versionText(c), whenText(c["updatedAt"]), shortID(str(c, "id"))})
@@ -208,7 +208,7 @@ func versionText(c map[string]any) string {
 	}
 }
 
-func renderContract(w io.Writer, m map[string]any) error {
+func renderRulebook(w io.Writer, m map[string]any) error {
 	rb, v := obj(m, "rulebook"), obj(m, "version")
 	fmt.Fprintf(w, "%s  %s\n", str(rb, "name"), versionText(rb))
 	rows := [][]string{{"  ID", str(rb, "id")}}
@@ -230,7 +230,7 @@ func renderContract(w io.Writer, m map[string]any) error {
 	return nil
 }
 
-func renderContractVersions(w io.Writer, m map[string]any) error {
+func renderRulebookVersions(w io.Writer, m map[string]any) error {
 	rb := obj(m, "rulebook")
 	versions := list(m, "versions")
 	fmt.Fprintf(w, "%s: %s\n", str(rb, "name"), countOf(len(versions), "version"))

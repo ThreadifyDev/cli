@@ -113,19 +113,19 @@ func (c client) planFolderSync(ctx context.Context, files []string, publish, for
 		if err != nil {
 			return nil, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
 		}
-		item.FromVersion = latest.Contract.LatestVersion
+		item.FromVersion = latest.Rulebook.LatestVersion
 		hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
 		switch {
 		case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
-			item.Action, item.ToVersion = syncPublish, latest.Contract.LatestVersion
+			item.Action, item.ToVersion = syncPublish, latest.Rulebook.LatestVersion
 		case latest.Version.ContentHash == hash:
-			item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Contract.LatestVersion, latest.Version.Status
+			item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Rulebook.LatestVersion, latest.Version.Status
 		default:
-			item.Action, item.ToVersion = syncUpdate, latest.Contract.LatestVersion+1
+			item.Action, item.ToVersion = syncUpdate, latest.Rulebook.LatestVersion+1
 			// The Engine has a version this checkout hasn't seen: syncing would be rejected.
-			if entry, ok := lock.Rulebooks[compiled.Name]; ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latest.Contract.LatestVersion {
+			if entry, ok := lock.Rulebooks[compiled.Name]; ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latest.Rulebook.LatestVersion {
 				item.Action = syncConflict
-				item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Contract.LatestVersion, entry.BaseVersion)
+				item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Rulebook.LatestVersion, entry.BaseVersion)
 			}
 		}
 		items = append(items, item)
@@ -246,6 +246,9 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		w := io.Writer(out)
 		if jsonOut {
 			w = &buf
+		}
+		if !jsonOut {
+			warnUnknownTriggeredJobs(ctx, &c, item.File, jsonOut, out)
 		}
 		if err := c.ruleSync(ctx, item.File, publish, true, force, jsonOut, team, failOn, strings.NewReader(""), w); err != nil {
 			failed++

@@ -75,7 +75,7 @@ type graphRulebookVersion struct {
 func (v graphRulebookVersion) dto() rulebookVersionDTO {
 	out := rulebookVersionDTO{
 		ID: v.ID, Version: v.Version, Source: v.Source, SourceFormat: v.SourceFormat, Content: v.Compiled,
-		ContentHash: v.ContentHash, ContractName: v.Name, Status: v.Status, GitCommit: v.GitCommit, Imports: v.Imports,
+		ContentHash: v.ContentHash, RulebookName: v.Name, Status: v.Status, GitCommit: v.GitCommit, Imports: v.Imports,
 	}
 	if v.Origin != nil {
 		out.Origin = *v.Origin
@@ -100,7 +100,7 @@ func (c client) fetchRulebookVersion(ctx context.Context, name string, version i
 	}
 	var data struct {
 		Rulebook struct {
-			Rulebook rulebookContractDTO  `json:"rulebook"`
+			Rulebook rulebookRulebookDTO  `json:"rulebook"`
 			Version  graphRulebookVersion `json:"version"`
 			Reach    *rulebookReachDTO    `json:"reach"`
 		} `json:"rulebook"`
@@ -109,7 +109,7 @@ func (c client) fetchRulebookVersion(ctx context.Context, name string, version i
 		return rulebookDetailDTO{}, err
 	}
 	return rulebookDetailDTO{
-		Contract: data.Rulebook.Rulebook,
+		Rulebook: data.Rulebook.Rulebook,
 		Version:  data.Rulebook.Version.dto(),
 		Reach:    data.Rulebook.Reach,
 	}, nil
@@ -222,8 +222,8 @@ func (c client) rulesSdk(ctx context.Context) (types, etag string, err error) {
 	return data.Sdk.Types, data.Sdk.Etag, nil
 }
 
-// contractsRead runs the read actions of the contracts group: list, get and versions.
-func (c client) contractsRead(ctx context.Context, action, id, search string, limit, offset, version int) (json.RawMessage, error) {
+// rulebooksRead runs the read actions of the rulebooks group: list, get and versions.
+func (c client) rulebooksRead(ctx context.Context, action, id, search string, limit, offset, version int) (json.RawMessage, error) {
 	switch action {
 	case "list":
 		vars := map[string]any{"limit": limit, "offset": offset}

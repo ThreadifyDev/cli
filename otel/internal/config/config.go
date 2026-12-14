@@ -76,7 +76,7 @@ rows: []
 #    ticked: true
 #    step_name: issue_refund
 #    thread_key_attribute: order.id
-#    contract: refund_review
+#    rulebook: refund_review
 
 advanced:
   include: []

@@ -20,10 +20,9 @@ def verify_archive(archive):
     expected = {
         binary,
         "CLI.md",
-        "examples/checkout.yaml",
         "skills/threadify-cli/SKILL.md",
         "skills/threadify-cli/agents/openai.yaml",
-        "skills/threadify-cli/references/contracts.md",
+        "skills/threadify-cli/references/rulebooks.md",
         "skills/threadify-cli/references/entity-profiles.md",
         "skills/threadify-cli/references/instrumentation.md",
         "skills/threadify-cli/references/webhooks.md",
@@ -71,13 +70,13 @@ def main():
 
         assert run("--version").strip() == f"threadify {args.version} ({args.commit})"
         assert "threadify help all" in run("--help")
-        assert "contracts create" in run("help", "all")
+        assert "rulebooks create" in run("help", "all")
         assert "login" in run()
         installed = json.loads(run("skills", "install", "--agent", "all", "--json"))
         assert {item["agent"] for item in installed["installations"]} == {"claude", "codex", "copilot", "cursor"}
         assert all(item["status"] == "installed" for item in installed["installations"])
         assert (home / ".claude/skills/threadify-cli/SKILL.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/contracts.md").is_file()
+        assert (home / ".claude/skills/threadify-cli/references/rulebooks.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/entity-profiles.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/instrumentation.md").is_file()
         assert (home / ".claude/skills/threadify-cli/references/webhooks.md").is_file()

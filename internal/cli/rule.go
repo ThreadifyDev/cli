@@ -27,7 +27,7 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
-type rulebookContractDTO struct {
+type rulebookRulebookDTO struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	LatestVersion int    `json:"latestVersion"`
@@ -41,7 +41,7 @@ type rulebookVersionDTO struct {
 	SourceFormat string               `json:"sourceFormat"`
 	Content      string               `json:"content,omitempty"`
 	ContentHash  string               `json:"contentHash"`
-	ContractName string               `json:"contractName"`
+	RulebookName string               `json:"rulebookName"`
 	CreatedBy    string               `json:"createdBy"`
 	Status       string               `json:"status"`
 	Origin       string               `json:"origin"`
@@ -88,13 +88,13 @@ type rulebookReachDTO struct {
 }
 
 type rulebookDetailDTO struct {
-	Contract rulebookContractDTO `json:"contract"`
+	Rulebook rulebookRulebookDTO `json:"rulebook"`
 	Version  rulebookVersionDTO  `json:"version"`
 	Reach    *rulebookReachDTO   `json:"reach,omitempty"`
 }
 
 type rulebookSyncRespDTO struct {
-	Contract          rulebookContractDTO          `json:"contract"`
+	Rulebook          rulebookRulebookDTO          `json:"rulebook"`
 	Version           rulebookVersionDTO           `json:"version"`
 	Reach             *rulebookReachDTO            `json:"reach,omitempty"`
 	DeprecatedImports []deprecatedImportWarningDTO `json:"deprecatedImports,omitempty"`
@@ -160,7 +160,7 @@ const ruleHelp = `Threadify code rulebook commands
   threadify rule setup [--dir .] [--json]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify rule test <file> [--contract NAME] [--ref key=value ...] [--step NAME]
+  threadify rule test <file> [--rulebook NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
                       [--limit 100] [--against N] [--fail-on new-violations>0 | deprecated-imports] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force]
@@ -208,7 +208,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	depMessage := f.String("message", "", "deprecation notice message")
 	depDate := f.String("date", "", "optional deprecation target date (YYYY-MM-DD)")
 	depRemove := f.Bool("remove", false, "remove deprecation notice")
-	contract := f.String("contract", "", "filter threads by rulebook/contract name")
+	rulebook := f.String("rulebook", "", "filter threads by rulebook name")
 	var refs stringSliceFlag
 	f.Var(&refs, "ref", "filter threads by key=value ref (repeatable)")
 	step := f.String("step", "", "filter threads containing this step")
@@ -308,8 +308,9 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 			return fmt.Errorf("rule test requires a .rulebook.ts file path")
 		}
 		autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
+		warnUnknownTriggeredJobs(ctx, &c, pos[0], *jsonOut, stderr)
 		return c.ruleTest(ctx, pos[0], ruleTestOpts{
-			Contract: *contract,
+			Rulebook: *rulebook,
 			Refs:     refs,
 			Step:     *step,
 			Tag:      *tag,
@@ -335,6 +336,7 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
 		}
 		autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
+		warnUnknownTriggeredJobs(ctx, &c, target, *jsonOut, stderr)
 		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
 	case "share":
 		if len(pos) != 1 {
@@ -437,9 +439,9 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 		if detail.Version.SourceFormat != "code" && name == "" {
 			continue
 		}
-		target := filepath.Join(dir, detail.Contract.Name+".rulebook.ts")
+		target := filepath.Join(dir, detail.Rulebook.Name+".rulebook.ts")
 		if existingBytes, err := os.ReadFile(target); err == nil && !force {
-			if prev, ok := lock.Rulebooks[detail.Contract.Name]; ok {
+			if prev, ok := lock.Rulebooks[detail.Rulebook.Name]; ok {
 				if hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != detail.Version.Source {
 					return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
 				}
@@ -452,15 +454,15 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 		if err := os.WriteFile(target, []byte(source), 0644); err != nil {
 			return err
 		}
-		lock.Rulebooks[detail.Contract.Name] = rulebookLockEntry{
-			Name:        detail.Contract.Name,
+		lock.Rulebooks[detail.Rulebook.Name] = rulebookLockEntry{
+			Name:        detail.Rulebook.Name,
 			File:        target,
 			BaseVersion: detail.Version.Version,
 			ContentHash: hashText(source),
 			SyncedAt:    time.Now().UTC(),
 		}
 		pulled = append(pulled, pulledItem{
-			Name:    detail.Contract.Name,
+			Name:    detail.Rulebook.Name,
 			Version: detail.Version.Version,
 			Status:  detail.Version.Status,
 			File:    target,
@@ -505,8 +507,8 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 		if err != nil {
 			return err
 		}
-		aLabel = fmt.Sprintf("%s@v%d (%s)", detA.Contract.Name, detA.Version.Version, detA.Version.Status)
-		bLabel = fmt.Sprintf("%s@v%d (%s)", detB.Contract.Name, detB.Version.Version, detB.Version.Status)
+		aLabel = fmt.Sprintf("%s@v%d (%s)", detA.Rulebook.Name, detA.Version.Version, detA.Version.Status)
+		bLabel = fmt.Sprintf("%s@v%d (%s)", detB.Rulebook.Name, detB.Version.Version, detB.Version.Status)
 		aSource = detA.Version.Source
 		bSource = detB.Version.Source
 	} else {
@@ -532,7 +534,7 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 			aLabel = fmt.Sprintf("%s (not on Engine)", local.Name)
 			aSource = ""
 		} else {
-			aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Contract.Name, remote.Version.Version, remote.Version.Status)
+			aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Rulebook.Name, remote.Version.Version, remote.Version.Status)
 			aSource = remote.Version.Source
 		}
 		bLabel = pos[0] + " (local)"
@@ -574,7 +576,7 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 }
 
 type ruleTestOpts struct {
-	Contract string
+	Rulebook string
 	Refs     []string
 	Step     string
 	Tag      string
@@ -638,7 +640,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 	}
 
 	selectors := map[string]any{
-		"contract": opts.Contract,
+		"rulebook": opts.Rulebook,
 		"refs":     parsedRefs,
 		"step":     opts.Step,
 		"tag":      opts.Tag,
@@ -840,8 +842,8 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		return fmt.Errorf("decode sync response: %w", err)
 	}
 
-	lock.Rulebooks[resp.Contract.Name] = rulebookLockEntry{
-		Name:        resp.Contract.Name,
+	lock.Rulebooks[resp.Rulebook.Name] = rulebookLockEntry{
+		Name:        resp.Rulebook.Name,
 		File:        filePath,
 		BaseVersion: resp.Version.Version,
 		ContentHash: hashText(compiled.Source),
@@ -869,13 +871,13 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 		}
 		switch {
 		case resp.Unchanged:
-			fmt.Fprintf(out, "%s is up to date%s (v%d, %s)\n", resp.Contract.Name, onTarget, resp.Version.Version, resp.Version.Status)
+			fmt.Fprintf(out, "%s is up to date%s (v%d, %s)\n", resp.Rulebook.Name, onTarget, resp.Version.Version, resp.Version.Status)
 		case resp.Version.Status == "live":
-			fmt.Fprintf(out, "Published %s v%d (live)%s\n", resp.Contract.Name, resp.Version.Version, onTarget)
+			fmt.Fprintf(out, "Published %s v%d (live)%s\n", resp.Rulebook.Name, resp.Version.Version, onTarget)
 		default:
-			fmt.Fprintf(out, "Uploaded %s v%d as a %s%s\n", resp.Contract.Name, resp.Version.Version, resp.Version.Status, strings.Replace(onTarget, " on ", " to ", 1))
+			fmt.Fprintf(out, "Uploaded %s v%d as a %s%s\n", resp.Rulebook.Name, resp.Version.Version, resp.Version.Status, strings.Replace(onTarget, " on ", " to ", 1))
 		}
-		if viewURL := rulebookDashboardURL(c.base, resp.Contract.Name, resp.Version.Version); viewURL != "" {
+		if viewURL := rulebookDashboardURL(c.base, resp.Rulebook.Name, resp.Version.Version); viewURL != "" {
 			fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
 		}
 		if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
@@ -1133,11 +1135,11 @@ func (c client) ruleDeprecate(ctx context.Context, name, message, date string, r
 }
 
 func (c client) ruleDelete(ctx context.Context, name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
-	contractID, err := c.rulebookIDByName(ctx, name)
+	rulebookID, err := c.rulebookIDByName(ctx, name)
 	if err != nil {
 		return err
 	}
-	if contractID == "" {
+	if rulebookID == "" {
 		return fmt.Errorf("rulebook %q not found", name)
 	}
 	if !yes {
@@ -1156,7 +1158,7 @@ func (c client) ruleDelete(ctx context.Context, name string, version int, yes, j
 		}
 	}
 
-	path := "/v1/contracts/" + url.PathEscape(contractID)
+	path := "/v1/rulebooks/" + url.PathEscape(rulebookID)
 	if version > 0 {
 		path += fmt.Sprintf("/versions/%d", version)
 	}

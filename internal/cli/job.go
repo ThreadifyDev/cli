@@ -23,7 +23,7 @@ const jobHelp = `Threadify hosted job commands
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
   threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
-  threadify job graph [--contract <name>] [--include-drafts] [--json]
+  threadify job graph [--rulebook <name>] [--include-drafts] [--json]
 
 job sync creates a draft version by default; pass --publish or run
 'threadify job publish <name> --version N' to promote a version to live.
@@ -64,10 +64,9 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 	team := f.String("team", "", "team slug for new jobs (admins; defaults to caller's team)")
 	threadID := f.String("thread-id", "", "thread ID for test dry-run or runs filter")
 	inputJSON := f.String("input", "{}", "JSON input object for ctx.input in job test")
-	rulebookFlag := f.String("rulebook", "", "synthetic rulebook name for job test")
+	rulebookFlag := f.String("rulebook", "", "rulebook name: synthetic rulebook for job test, filter for job graph")
 	ruleFlag := f.String("rule", "", "synthetic rule name for job test")
 	stepName := f.String("step", "", "synthetic trigger step name for job test")
-	contract := f.String("contract", "", "contract/rulebook filter for job graph")
 	mockHTTP := f.String("mock-http", "{}", "mock HTTP responses JSON map")
 	liveHTTP := f.Bool("live-http", false, "allow real outbound HTTP during dry-run test")
 	mockFused := f.String("mock-fused", "", "mock Fused operation responses JSON file path or JSON map")
@@ -232,9 +231,9 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 		return c.jobRunsCmd(ctx, name, *threadID, *status, *limit, *jsonOut, out)
 	case "graph":
 		if len(pos) > 0 {
-			return fmt.Errorf("job graph does not take positional arguments; use --contract NAME")
+			return fmt.Errorf("job graph does not take positional arguments; use --rulebook NAME")
 		}
-		return c.jobGraphCmd(ctx, *contract, *includeDrafts, *jsonOut, out)
+		return c.jobGraphCmd(ctx, *rulebookFlag, *includeDrafts, *jsonOut, out)
 	default:
 		return fmt.Errorf("unknown job subcommand %q; run `threadify job help`", action)
 	}
@@ -678,8 +677,8 @@ func (c client) jobRunsCmd(ctx context.Context, name, threadID, status string, l
 	return nil
 }
 
-func (c client) jobGraphCmd(ctx context.Context, contract string, includeDrafts, jsonOut bool, out io.Writer) error {
-	graph, err := c.fetchJobFlowGraph(ctx, contract, includeDrafts)
+func (c client) jobGraphCmd(ctx context.Context, rulebook string, includeDrafts, jsonOut bool, out io.Writer) error {
+	graph, err := c.fetchJobFlowGraph(ctx, rulebook, includeDrafts)
 	if err != nil {
 		return err
 	}
@@ -700,8 +699,8 @@ func printJobFlowGraph(out io.Writer, g jobFlowGraphDTO) error {
 	}
 
 	title := "Flow graph"
-	if g.Contract != "" {
-		title += " (" + g.Contract + ")"
+	if g.Rulebook != "" {
+		title += " (" + g.Rulebook + ")"
 	}
 	if g.IncludeDrafts {
 		title += " [including drafts]"
@@ -735,8 +734,8 @@ func printJobFlowGraph(out io.Writer, g jobFlowGraphDTO) error {
 		}
 		if root.Kind == "input" {
 			fmt.Fprintf(out, "\n[input] %s", root.Label)
-			if root.Contract != "" {
-				fmt.Fprintf(out, " (%s)", root.Contract)
+			if root.Rulebook != "" {
+				fmt.Fprintf(out, " (%s)", root.Rulebook)
 			}
 			fmt.Fprintln(out)
 			for _, e := range outEdges {
@@ -749,8 +748,8 @@ func printJobFlowGraph(out io.Writer, g jobFlowGraphDTO) error {
 
 		// Step or Event root
 		prefix := "[" + root.Kind + "]"
-		if root.Contract != "" {
-			fmt.Fprintf(out, "\n%s %s (%s)\n", prefix, root.Label, root.Contract)
+		if root.Rulebook != "" {
+			fmt.Fprintf(out, "\n%s %s (%s)\n", prefix, root.Label, root.Rulebook)
 		} else {
 			fmt.Fprintf(out, "\n%s %s\n", prefix, root.Label)
 		}

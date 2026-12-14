@@ -30,7 +30,7 @@ const help = `Threadify management CLI
   threadify rule setup [--dir .]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify rule test <file> [--contract NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
+  threadify rule test <file> [--rulebook NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--fail-on deprecated-imports] [--json]
   threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
   threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]
@@ -49,7 +49,7 @@ const help = `Threadify management CLI
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
   threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
-  threadify job graph [--contract <name>] [--include-drafts] [--json]
+  threadify job graph [--rulebook <name>] [--include-drafts] [--json]
   threadify webhook init [name] [--dir threadify/webhooks] [--team <slug>] [--json]
   threadify webhook pull [name] [--version N] [--dir threadify/webhooks] [--force] [--json]
   threadify webhook diff [file | name@v1 name@v2] [--against N] [--json]
@@ -68,25 +68,25 @@ const help = `Threadify management CLI
   threadify otel start [--config threadify-otel.yaml] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319]
   threadify otel operations [--admin-url http://127.0.0.1:4319] [--json]
   threadify otel status [--admin-url http://127.0.0.1:4319] [--json]
-  threadify contracts list [--search TEXT] [--limit 50] [--offset 0]
-  threadify contracts create --file rulebook.js
-  threadify contracts get --id ID [--version N]
-  threadify contracts update --id ID --file rulebook.js
-  threadify contracts versions --id ID
-  threadify contracts delete --id ID --yes
+  threadify rulebooks list [--search TEXT] [--limit 50] [--offset 0]
+  threadify rulebooks create --file rulebook.js
+  threadify rulebooks get --id ID [--version N]
+  threadify rulebooks update --id ID --file rulebook.js
+  threadify rulebooks versions --id ID
+  threadify rulebooks delete --id ID --yes
   threadify profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
   threadify profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
   threadify profiles get --id ID
   threadify profiles get --type Customers --ref-value CUST-001
   threadify profiles history --id ID [--limit 50] [--offset 0]
-  threadify threads resolve --thread-key KEY [--label LABEL] [--contract NAME] [--role ROLE] [--refs JSON] [--tags JSON]
+  threadify threads resolve --thread-key KEY [--label LABEL] [--rulebook NAME] [--role ROLE] [--refs JSON] [--tags JSON]
   threadify threads start [--label LABEL]   Deprecated unkeyed creation
   threadify threads get --id ID
   threadify threads list [--status STATUS] [--limit 50] [--offset 0]
   threadify threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
   threadify threads verify --id ID
   threadify threads close --id ID [--status completed|cancelled] [--reason TEXT]
-  threadify threads delete (--id ID ... | [--contract NAME] [--version N] [--status STATUS] [--tag TAG ...] [--ref k=v ...] [--ref-key KEY] [--ref-value VALUE] [--before TS] [--after TS] [--completed-before TS] [--completed-after TS] [--team TEAM] | --all) [--include-running] [--dry-run] [--yes]
+  threadify threads delete (--id ID ... | [--rulebook NAME] [--version N] [--status STATUS] [--tag TAG ...] [--ref k=v ...] [--ref-key KEY] [--ref-value VALUE] [--before TS] [--after TS] [--completed-before TS] [--completed-after TS] [--team TEAM] | --all) [--include-running] [--dry-run] [--yes]
   threadify threads add-refs --id ID --refs JSON
   threadify graphql --file query.graphql [--variables JSON]
 
@@ -211,15 +211,15 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	search := f.String("search", "", "search text")
 	limit := f.Int("limit", 50, "page size (1–100)")
 	offset := f.Int("offset", 0, "page offset")
-	version := f.Int("version", 0, "contract version")
+	version := f.Int("version", 0, "rulebook version")
 	refKey := f.String("ref-key", "", "reference key")
 	refValue := f.String("ref-value", "", "reference value")
 	status := f.String("status", "", "thread status")
 	reason := f.String("reason", "", "reason for closing the thread")
 	label := f.String("label", "", "thread label")
 	threadKey := f.String("thread-key", "", "application key used to create or resume a thread")
-	contract := f.String("contract", "", "contract name")
-	role := f.String("role", "", "contract role")
+	rulebook := f.String("rulebook", "", "rulebook name")
+	role := f.String("role", "", "rulebook role")
 	refs := f.String("refs", "{}", "reference object JSON")
 	tags := f.String("tags", "[]", "tag array JSON")
 	variables := f.String("variables", "{}", "GraphQL variables JSON")
@@ -235,10 +235,10 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
 		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
 		"skills install": "agent project user force",
-		"contracts list": "search limit offset", "contracts create": "file", "contracts update": "id file", "contracts get": "id version", "contracts versions": "id", "contracts delete": "id yes",
+		"rulebooks list": "search limit offset", "rulebooks create": "file", "rulebooks update": "id file", "rulebooks get": "id version", "rulebooks versions": "id", "rulebooks delete": "id yes",
 		"profiles create": "type-id ref-value name", "threads close": "id status reason",
 		"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
-		"threads resolve": "thread-key label contract role refs tags", "threads start": "label contract role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
+		"threads resolve": "thread-key label rulebook role refs tags", "threads start": "label rulebook role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
 	}
 	command := group + " " + action
 	flags, known := allowed[command]
@@ -442,7 +442,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				result, err = json.Marshal(identity)
 			}
 		}
-	case "contracts":
+	case "rulebooks":
 		// Reads are GraphQL, the same queries the dashboard uses; writes stay REST.
 		if action == "list" || action == "get" || action == "versions" {
 			if action != "list" {
@@ -450,10 +450,10 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 					return err
 				}
 			}
-			result, err = c.contractsRead(ctx, action, *id, *search, *limit, *offset, *version)
+			result, err = c.rulebooksRead(ctx, action, *id, *search, *limit, *offset, *version)
 			break
 		}
-		path := "/v1/contracts"
+		path := "/v1/rulebooks"
 		method := "GET"
 		var body []byte
 		switch action {
@@ -583,14 +583,14 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				if e := json.Unmarshal([]byte(*tags), &tagList); e != nil || tagList == nil {
 					return fmt.Errorf("--tags must be a JSON array of strings")
 				}
-				operation := map[string]any{"action": "startThread", "label": *label, "contractName": *contract, "role": *role, "refs": references, "tags": tagList}
+				operation := map[string]any{"action": "startThread", "label": *label, "rulebookName": *rulebook, "role": *role, "refs": references, "tags": tagList}
 				if action == "resolve" {
 					key := strings.TrimSpace(*threadKey)
 					if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
 						return fmt.Errorf("--thread-key must contain 1 to 1024 UTF-8 bytes")
 					}
 					operation = map[string]any{"action": "thread", "threadKey": key}
-					for field, value := range map[string]string{"label": *label, "contractName": *contract, "role": *role} {
+					for field, value := range map[string]string{"label": *label, "rulebookName": *rulebook, "role": *role} {
 						if value != "" {
 							operation[field] = value
 						}

@@ -178,8 +178,8 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 				status = "live"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 3},
-				"version":  map[string]any{"id": "v3", "version": 3, "status": status, "contractName": "refunds"},
+				"rulebook": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 3},
+				"version":  map[string]any{"id": "v3", "version": 3, "status": status, "rulebookName": "refunds"},
 			})
 		default:
 			http.NotFound(w, r)
@@ -214,7 +214,7 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	paymentsPath := filepath.Join(workDir, "threadify/rulebooks/payments.rulebook.ts")
 	require.NoError(t, os.WriteFile(paymentsPath, []byte(samplePaymentsTS), 0644))
 
-	out, err = invoke(t, "", "rule", "test", refundsPath, "--contract", "refunds", "--ref", "tier=enterprise", "--since", "7d", "--fail-on", "new-violations>0")
+	out, err = invoke(t, "", "rule", "test", refundsPath, "--rulebook", "refunds", "--ref", "tier=enterprise", "--since", "7d", "--fail-on", "new-violations>0")
 	require.ErrorContains(t, err, "backtest failed threshold new-violations>0")
 	require.Contains(t, out, "1 new, 0 resolved")
 	require.Contains(t, out, "Using local imports: payments")
@@ -222,7 +222,7 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "payments", overrides[0].(map[string]any)["name"])
 	selectors := lastTestBody["selectors"].(map[string]any)
-	require.Equal(t, "refunds", selectors["contract"])
+	require.Equal(t, "refunds", selectors["rulebook"])
 	require.NotEmpty(t, selectors["since"])
 	_, hasAgainst := lastTestBody["againstVersion"]
 	require.False(t, hasAgainst, "no --against: the Engine compares with live")
@@ -251,7 +251,7 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, out, `"source"`)
 	require.NotContains(t, out, `"content"`)
-	require.Contains(t, out, `"contractName": "refunds"`)
+	require.Contains(t, out, `"rulebookName": "refunds"`)
 
 	// 7. rule sync 409 conflict displays diff and fails cleanly.
 	syncConflict = true
@@ -363,8 +363,8 @@ func TestRuleSyncPublishPromptsForHiddenImporters(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/proxy/v1/rulebooks/sync":
 			syncHits++
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract": map[string]any{"id": "c1", "name": "payments", "latestVersion": 2},
-				"version":  map[string]any{"id": "v2", "version": 2, "status": "live", "contractName": "payments"},
+				"rulebook": map[string]any{"id": "c1", "name": "payments", "latestVersion": 2},
+				"version":  map[string]any{"id": "v2", "version": 2, "status": "live", "rulebookName": "payments"},
 			})
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)

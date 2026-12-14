@@ -22,8 +22,8 @@ declare module "@threadify/jobs" {
 
   export interface ThreadSnapshot {
     readonly id: string;
-    /** Name of the rulebook (contract) the thread follows, or empty string. */
-    readonly contract: string;
+    /** Name of the rulebook the thread follows, or empty string. */
+    readonly rulebook: string;
     readonly status: string;
     readonly startedAt: string;
     /** Linked parent thread ID from ` + "`linkedThread:parent`" + `, or null. */
@@ -135,8 +135,15 @@ declare module "@threadify/jobs" {
     readonly privateKeys?: readonly string[];
   }
 
+  export interface JobRunInfo {
+    readonly id: string;
+    readonly attempt: number;
+    readonly version: string;
+  }
+
   export interface JobContext {
     readonly runId: string;
+    readonly run: JobRunInfo;
     /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerJob(name, input)`" + `. */
     readonly input: Readonly<Record<string, Json>>;
     readonly trigger: JobTriggerInfo;
@@ -190,9 +197,21 @@ declare module "@threadify/jobs" {
     readonly data: T;
   }
 
+  export interface JobRetryOptions {
+    readonly attempts?: number;
+    readonly backoff?: string | number;
+  }
+
   export interface JobOptions {
     readonly description?: string;
-    run(ctx: JobContext): Promise<void> | void;
+    readonly timeout?: string | number;
+    readonly retries?: JobRetryOptions;
+    run(ctx: JobContext): Promise<Json | void> | Json | void;
+  }
+
+  export class NonRetryableError extends Error {
+    readonly nonRetryable: true;
+    constructor(message?: string);
   }
 
   export interface Job {

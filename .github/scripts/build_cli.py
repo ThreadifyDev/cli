@@ -20,8 +20,6 @@ def package(binary, output, version, system, arch):
     extension = "zip" if system == "windows" else "tar.gz"
     archive = output / f"threadify-cli_{version}_{system}_{arch}.{extension}"
     files = [(binary, binary.name), (ROOT / "README.md", "CLI.md")]
-    files += [(ROOT / f"examples/{name}", f"examples/{name}")
-              for name in ("checkout.yaml",)]
     skill_root = ROOT / "skills/threadify-cli"
     files += [(source, source.relative_to(ROOT).as_posix())
               for source in sorted(skill_root.rglob("*")) if source.is_file()]

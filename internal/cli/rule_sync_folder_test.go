@@ -78,8 +78,8 @@ func (e *fakeRulebookEngine) serve(t *testing.T) http.HandlerFunc {
 			}
 			e.versions[name] = vs
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract":  map[string]any{"id": name, "name": name, "latestVersion": len(vs)},
-				"version":   map[string]any{"version": len(vs), "status": status, "contractName": name},
+				"rulebook":  map[string]any{"id": name, "name": name, "latestVersion": len(vs)},
+				"version":   map[string]any{"version": len(vs), "status": status, "rulebookName": name},
 				"unchanged": unchanged && !body.Publish,
 			})
 		default:

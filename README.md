@@ -55,7 +55,7 @@ compatibility.
 Download a release archive for Apple Silicon macOS, x86-64 Linux or x86-64
 Windows, verify it against `checksums.txt`, extract it and put `threadify`
 (`threadify.exe` on Windows) on your PATH. Archives include this guide, an
-example contract YAML, and a portable coding-agent skill.
+example rulebook YAML, and a portable coding-agent skill.
 
 ## Connect and sign in
 
@@ -175,7 +175,7 @@ any existing Fused types. Scaffolding also works offline.
 
 Every binary embeds the portable, outcome-driven `threadify-cli` Agent Skill.
 It teaches an agent to turn business workflows into previewed and persisted
-contracts, define entity identity, create profiles, and verify the resulting
+rulebooks, define entity identity, create profiles, and verify the resulting
 Threadify resources. Install it for a supported coding agent at user scope:
 
 ```sh
@@ -214,7 +214,7 @@ For scripts and service accounts, configure the URL and supply an API key:
 ```sh
 threadify config set api-url https://threadify.example.com
 export THREADIFY_API_KEY='<personal-or-service-account-key>'
-threadify contracts list
+threadify rulebooks list
 ```
 
 To save a key without putting it in command arguments, pipe it on stdin:
@@ -244,14 +244,14 @@ before retrying. Use `--file -` to read a document from stdin.
 
 ## Commands
 
-### Contracts
+### Rulebooks
 
 ```sh
-threadify contracts list --search checkout --limit 25 --offset 0
-threadify contracts get --id CONTRACT_ID
-threadify contracts versions --id CONTRACT_ID
-threadify contracts get --id CONTRACT_ID --version 1
-threadify contracts delete --id CONTRACT_ID --yes
+threadify rulebooks list --search checkout --limit 25 --offset 0
+threadify rulebooks get --id RULEBOOK_ID
+threadify rulebooks versions --id RULEBOOK_ID
+threadify rulebooks get --id RULEBOOK_ID --version 1
+threadify rulebooks delete --id RULEBOOK_ID --yes
 ```
 
 Use `threadify rule sync` (above) to compile and upload TypeScript rulebooks,
@@ -315,13 +315,13 @@ Creating or syncing profile definitions requires `entity_profile_type.create` /
 
 `threads resolve --thread-key KEY` atomically creates or resumes an application key.
 Creation options preserve their stored values on resume. Use only the same key on
-later requests to load the pinned contract; a conflicting contract is rejected.
+later requests to load the pinned rulebook; a conflicting rulebook is rejected.
 Closed threads cannot accept writes. `threads start` remains a deprecated unkeyed
 compatibility command.
 
 
 ```sh
-threadify threads resolve --thread-key order:ORD-1001 --label 'Order ORD-1001' --contract checkout --role worker \
+threadify threads resolve --thread-key order:ORD-1001 --label 'Order ORD-1001' --rulebook checkout --role worker \
   --refs '{"order_id":"ORD-1001","customer_id":"CUST-001"}' --tags '["checkout"]'
 threadify threads get --id THREAD_ID
 threadify threads list --status active --limit 25 --offset 0
@@ -331,7 +331,7 @@ threadify threads close --id THREAD_ID --status completed
 threadify threads verify --id THREAD_ID
 ```
 
-`--contract` and `--role` are optional for contract-free threads. Finding by ref
+`--rulebook` and `--role` are optional for rulebook-free threads. Finding by ref
 returns every matching thread; refs are not unique thread identifiers. `close`
 requires an explicit `completed` or `cancelled` status. `verify` prints integrity
 results and exits nonzero when verification fails. Use SDKs or OTEL for event
@@ -393,7 +393,7 @@ macOS/Linux/Windows runners, and runs CLI race tests. Before publishing, its
 integration job checks out the Engine, runs the Engine authentication suite with
 PostgreSQL, and exercises the packaged CLI against a real compiled Engine using
 disposable PostgreSQL and a Registry fixture. Login approval, revocation,
-contracts, profiles, thread refs and integrity verification are covered.
+rulebooks, profiles, thread refs and integrity verification are covered.
 
 Configure repository variables `THREADIFY_ENGINE_REPOSITORY` (default
 `creativeJoe007/ThreadifyEngine`) and `THREADIFY_ENGINE_REF` (default `main`; pin

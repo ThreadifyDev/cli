@@ -1,4 +1,4 @@
-# TypeScript Code Rulebooks (Contracts)
+# TypeScript Code Rulebooks
 
 Create rulebooks from the delivery promise outward: define which steps may enter
 the thread (`steps` scope with `threadify.*` enums), which actions must be gated
@@ -43,7 +43,7 @@ when execution history is needed:
 query($id: ID!) {
   thread(id: $id) {
     id
-    contractName
+    rulebookName
     status
     steps {
       stepName
@@ -196,7 +196,7 @@ Always import and use the frozen `threadify` enum constants (raw strings like `"
 ### `CheckContext` fields & helpers
 
 - `thread`:
-  - `id`, `contract`, `status`, `startedAt` (ISO-8601), `parentId` (`string | null`), `refs` (`Record<string, string>`), `tags` (`string[]`)
+  - `id`, `rulebook`, `status`, `startedAt` (ISO-8601), `parentId` (`string | null`), `refs` (`Record<string, string>`), `tags` (`string[]`)
   - `steps`: recorded steps oldest first
   - `denials`: coalesced denied `can` / disallowed step attempts (`step`, `rule`, `message`, `actor`, `count`, `firstAt`, `lastAt`), oldest first
   - `omittedSteps`: capped counter map of ignored/omitted steps (`Record<string, number>`, max 32 keys + `"_other"`)
@@ -207,7 +207,7 @@ Always import and use the frozen `threadify` enum constants (raw strings like `"
   - `denialCount(stepPattern?)`: total denied attempts (summing coalesced `count`), optionally filtered by exact name or glob pattern
   - `has(name)`: true if `name` has been recorded
   - `succeeded(name)`: true if the latest step with `name` succeeded
-  - `parent()`, `children(contract?)`, `child(contract?)`: lazily load linked parent/child threads (cached for the evaluation)
+  - `parent()`, `children(rulebook?)`, `child(rulebook?)`: lazily load linked parent/child threads (cached for the evaluation)
 - `step` (`Step | null`): present for `on` (step that landed), `before` (step asking to run), and step-based `after` (step that started the timer); `null` for thread events (`$thread.started`, `$thread.completed`, `$thread.cancelled`, `$thread.closed`, `$thread.*`), `$job.*`, and thread-start `after`:
   - `name`, `status`, `context`, `actor`, `service`, `at` (ISO-8601 string), `retries`
   - **`actor` vs. `service` vs. `context`:** `step.actor` is the authenticated API-key / principal ID (NOT the SDK service name or end-user ID). Use `step.service` for the SDK `serviceName`, and put human/business actor IDs in `step.context` (e.g., `booked_by`, `approver_id`) when enforcing separation of duties across services that share an API key.
@@ -238,13 +238,13 @@ threadify rule init refund_review
 threadify rule pull [name]
 
 # 3. Backtest against historical threads without affecting live traffic
-#    (defaults to threads for this rulebook's contract; pass --contract "*" for all threads)
+#    (defaults to threads for this rulebook's rulebook; pass --rulebook "*" for all threads)
 threadify rule test threadify/rulebooks/refund_review.rulebook.ts \
   --since 7d --limit 100 --fail-on new-violations>0
 
 # Backtest an imported shared rulebook against a parent workflow's threads
 threadify rule test threadify/rulebooks/identity_checks.rulebook.ts \
-  --contract refund_review --limit 100
+  --rulebook refund_review --limit 100
 
 # 4. Inspect git-style diff against the current remote version
 threadify rule diff threadify/rulebooks/refund_review.rulebook.ts
@@ -267,8 +267,8 @@ threadify rule sync threadify/rulebooks
 Verify stored versions and status:
 
 ```sh
-threadify contracts list --search refund_review
-threadify contracts versions --id CONTRACT_ID
+threadify rulebooks list --search refund_review
+threadify rulebooks versions --id RULEBOOK_ID
 ```
 
 Inspect persisted rulebook violations on a Thread via GraphQL (archival is

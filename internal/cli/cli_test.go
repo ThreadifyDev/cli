@@ -34,7 +34,7 @@ func invoke(t *testing.T, input string, args ...string) (string, error) {
 	return output.String(), err
 }
 
-func TestContractsAndProfileWrites(t *testing.T) {
+func TestRulebooksAndProfileWrites(t *testing.T) {
 	var method, path, content string
 	var data []byte
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
@@ -44,9 +44,9 @@ func TestContractsAndProfileWrites(t *testing.T) {
 		fmt.Fprint(w, `{"id":"created"}`)
 	})
 	for _, action := range []string{"create", "update"} {
-		args := []string{"contracts", action, "--file", "-"}
+		args := []string{"rulebooks", action, "--file", "-"}
 		if action == "update" {
-			args = append(args, "--id", "contract-123")
+			args = append(args, "--id", "rulebook-123")
 		}
 		_, err := invoke(t, "name: example\n", args...)
 		require.NoError(t, err)
@@ -54,7 +54,7 @@ func TestContractsAndProfileWrites(t *testing.T) {
 		require.Equal(t, "name: example\n", string(data))
 		if action == "update" {
 			require.Equal(t, "PUT", method)
-			require.Equal(t, "/proxy/v1/contracts/contract-123", path)
+			require.Equal(t, "/proxy/v1/rulebooks/rulebook-123", path)
 		} else {
 			require.Equal(t, "POST", method)
 		}
@@ -165,7 +165,7 @@ func TestInstallBundledSkillForAllAgents(t *testing.T) {
 		data, readErr := os.ReadFile(filepath.Join(installation.Path, "SKILL.md"))
 		require.NoError(t, readErr)
 		require.Contains(t, string(data), "name: threadify-cli")
-		require.FileExists(t, filepath.Join(installation.Path, "references", "contracts.md"))
+		require.FileExists(t, filepath.Join(installation.Path, "references", "rulebooks.md"))
 		require.FileExists(t, filepath.Join(installation.Path, "references", "entity-profiles.md"))
 	}
 
@@ -209,7 +209,7 @@ func TestBadArgumentsMakeNoRequests(t *testing.T) {
 	hits := 0
 	setup(t, func(w http.ResponseWriter, r *http.Request) { hits++ })
 	for _, args := range [][]string{
-		{"contracts", "delete", "--id", "123"}, {"contracts", "create"}, {"contracts", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"contracts", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"skills", "install"}, {"skills", "install", "--agent", "chatgpt"}, {"skills", "install", "--agent", "codex", "--project", "--user"}, {"profile-types", "list"}, {"profile-types", "create", "--file", "-"}, {"unknown", "list"},
+		{"rulebooks", "delete", "--id", "123"}, {"rulebooks", "create"}, {"rulebooks", "list", "--refs", "{}"}, {"threads", "find"}, {"threads", "start", "--refs", "null"}, {"threads", "start", "--tags", "null"}, {"profiles", "get"}, {"profiles", "list", "--type", "Customer", "--limit", "0"}, {"rulebooks", "list", "--engine-url", "https://host/path?key=secret"}, {"threads", "get", "--id", "123", "--timeout", "0s"}, {"skills", "install"}, {"skills", "install", "--agent", "chatgpt"}, {"skills", "install", "--agent", "codex", "--project", "--user"}, {"profile-types", "list"}, {"profile-types", "create", "--file", "-"}, {"unknown", "list"},
 	} {
 		_, err := invoke(t, "", args...)
 		require.Error(t, err, args)
@@ -317,21 +317,21 @@ func TestKeyedThreadCreateAndResume(t *testing.T) {
 		require.Equal(t, "thread", command["action"])
 		require.Equal(t, "order:123", command["threadKey"])
 		if calls == 0 {
-			require.Equal(t, "checkout:1", command["contractName"])
+			require.Equal(t, "checkout:1", command["rulebookName"])
 		} else {
-			for _, field := range []string{"contractName", "label", "refs", "tags", "role"} {
+			for _, field := range []string{"rulebookName", "label", "refs", "tags", "role"} {
 				require.NotContains(t, command, field)
 			}
 		}
 		calls++
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "thread", "status": "success", "threadId": "internal", "threadKey": "order:123", "contractName": "checkout", "contractVersion": 1}))
+		require.NoError(t, conn.WriteJSON(map[string]any{"action": "thread", "status": "success", "threadId": "internal", "threadKey": "order:123", "rulebookName": "checkout", "rulebookVersion": 1}))
 	})
-	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--contract", "checkout:1", "--label", "Order", "--json")
+	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--rulebook", "checkout:1", "--label", "Order", "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"threadId": "internal"`)
 	output, err = invoke(t, "", "threads", "resolve", "--thread-key", "order:123", "--json")
 	require.NoError(t, err)
-	require.Contains(t, output, `"contractVersion": 1`)
+	require.Contains(t, output, `"rulebookVersion": 1`)
 	require.Equal(t, 2, calls)
 }
 
@@ -391,7 +391,7 @@ func TestThreadsDeleteDryRunAndFilterMapping(t *testing.T) {
 	output, err := invoke(t, "",
 		"--api-url", server+"/proxy", "--key", "flag-key", "--timeout", "10s",
 		"threads", "delete",
-		"--contract", "orders",
+		"--rulebook", "orders",
 		"--version", "3",
 		"--status", "failed",
 		"--tag", "vip", "--tag", "eu",
@@ -410,8 +410,8 @@ func TestThreadsDeleteDryRunAndFilterMapping(t *testing.T) {
 	require.Equal(t, true, seen[0]["dryRun"])
 	require.Equal(t, false, seen[0]["includeRunning"])
 	filter := seen[0]["filter"].(map[string]any)
-	require.Equal(t, "orders", filter["contractName"])
-	require.EqualValues(t, 3, filter["contractVersion"])
+	require.Equal(t, "orders", filter["rulebookName"])
+	require.EqualValues(t, 3, filter["rulebookVersion"])
 	require.Equal(t, "failed", filter["status"])
 	require.Equal(t, []any{"vip", "eu"}, filter["tags"])
 	require.Equal(t, map[string]any{"order_id": "ORD-1", "region": "us=east"}, filter["refs"])

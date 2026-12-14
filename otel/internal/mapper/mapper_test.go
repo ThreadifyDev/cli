@@ -27,7 +27,7 @@ func TestMapperDefaultDenyTickedMarkedAndStrip(t *testing.T) {
 				Ticked:             true,
 				StepName:           "issue_refund",
 				ThreadKeyAttribute: "order.id",
-				Contract:           "refund_review",
+				Rulebook:           "refund_review",
 			},
 		},
 	}
@@ -93,8 +93,8 @@ func TestMapperDefaultDenyTickedMarkedAndStrip(t *testing.T) {
 	if refund.ThreadKey != "order:ORD-99" {
 		t.Fatalf("thread key = %q, want order:ORD-99", refund.ThreadKey)
 	}
-	if refund.ContractName != "refund_review" {
-		t.Fatalf("contract = %q, want refund_review", refund.ContractName)
+	if refund.RulebookName != "refund_review" {
+		t.Fatalf("rulebook = %q, want refund_review", refund.RulebookName)
 	}
 	if refund.Refs["customer_id"] != "CUST-7" {
 		t.Fatalf("refs = %+v, want customer_id=CUST-7", refund.Refs)

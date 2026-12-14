@@ -13,8 +13,8 @@ import (
 )
 
 type deleteThreadsFilter struct {
-	ContractName    string            `json:"contractName,omitempty"`
-	ContractVersion int               `json:"contractVersion,omitempty"`
+	RulebookName    string            `json:"rulebookName,omitempty"`
+	RulebookVersion int               `json:"rulebookVersion,omitempty"`
 	Status          string            `json:"status,omitempty"`
 	Tags            []string          `json:"tags,omitempty"`
 	Refs            map[string]string `json:"refs,omitempty"`
@@ -51,8 +51,8 @@ func runThreadsDelete(ctx context.Context, args []string, in io.Reader, out, std
 
 	var ids stringSliceFlag
 	f.Var(&ids, "id", "thread ID to delete (repeatable)")
-	contract := f.String("contract", "", "filter by contract name")
-	version := f.Int("version", 0, "filter by contract version (requires --contract)")
+	rulebook := f.String("rulebook", "", "filter by rulebook name")
+	version := f.Int("version", 0, "filter by rulebook version (requires --rulebook)")
 	status := f.String("status", "", "filter by thread status")
 	var tags stringSliceFlag
 	f.Var(&tags, "tag", "filter by tag (repeatable)")
@@ -70,7 +70,7 @@ func runThreadsDelete(ctx context.Context, args []string, in io.Reader, out, std
 	all := f.Bool("all", false, "delete all matching threads with an empty filter")
 	yes := f.Bool("yes", false, "confirm deletion without prompting")
 
-	const deleteFlags = "id contract version status tag ref ref-key ref-value before after completed-before completed-after team include-running dry-run all yes"
+	const deleteFlags = "id rulebook version status tag ref ref-key ref-value before after completed-before completed-after team include-running dry-run all yes"
 	f.Usage = func() {
 		writeCommandUsage(stderr, "threads", "delete", f, deleteFlags)
 	}
@@ -86,11 +86,11 @@ func runThreadsDelete(ctx context.Context, args []string, in io.Reader, out, std
 	if cf.timeout <= 0 || *version < 0 {
 		return fmt.Errorf("timeout must be positive and version nonnegative")
 	}
-	if *version > 0 && *contract == "" {
-		return fmt.Errorf("--version requires --contract")
+	if *version > 0 && *rulebook == "" {
+		return fmt.Errorf("--version requires --rulebook")
 	}
 
-	hasFilter := *contract != "" || *version > 0 || *status != "" ||
+	hasFilter := *rulebook != "" || *version > 0 || *status != "" ||
 		len(tags) > 0 || len(refs) > 0 || *refKey != "" || *refValue != "" ||
 		*before != "" || *after != "" || *completedBefore != "" || *completedAfter != "" || *team != ""
 
@@ -126,8 +126,8 @@ func runThreadsDelete(ctx context.Context, args []string, in io.Reader, out, std
 		payload.IDs = []string(ids)
 	} else {
 		payload.Filter = &deleteThreadsFilter{
-			ContractName:    *contract,
-			ContractVersion: *version,
+			RulebookName:    *rulebook,
+			RulebookVersion: *version,
 			Status:          *status,
 			Tags:            []string(tags),
 			Refs:            refMap,

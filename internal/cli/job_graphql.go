@@ -19,15 +19,21 @@ type jobTeamDTO struct {
 }
 
 type jobDefDTO struct {
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	Description   string      `json:"description,omitempty"`
-	LatestVersion int         `json:"latestVersion"`
-	LiveVersion   *int        `json:"liveVersion,omitempty"`
-	Team          *jobTeamDTO `json:"team,omitempty"`
-	CreatedBy     string      `json:"createdBy"`
-	CreatedAt     string      `json:"createdAt,omitempty"`
-	UpdatedAt     string      `json:"updatedAt,omitempty"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Kind          string          `json:"kind,omitempty"`
+	Description   string          `json:"description,omitempty"`
+	LatestVersion int             `json:"latestVersion"`
+	LiveVersion   *int            `json:"liveVersion,omitempty"`
+	Team          *jobTeamDTO     `json:"team,omitempty"`
+	Services      []string        `json:"services,omitempty"`
+	OnlineWorkers int             `json:"onlineWorkers,omitempty"`
+	WorkerVersion string          `json:"workerVersion,omitempty"`
+	LastSeenAt    *string         `json:"lastSeenAt,omitempty"`
+	InputSchema   json.RawMessage `json:"inputSchema,omitempty"`
+	CreatedBy     string          `json:"createdBy"`
+	CreatedAt     string          `json:"createdAt,omitempty"`
+	UpdatedAt     string          `json:"updatedAt,omitempty"`
 }
 
 type jobVersionDTO struct {
@@ -171,7 +177,7 @@ type flowGraphNodeDTO struct {
 	ID       string         `json:"id"`
 	Kind     string         `json:"kind"`
 	Label    string         `json:"label"`
-	Contract string         `json:"contract,omitempty"`
+	Rulebook string         `json:"rulebook,omitempty"`
 	Status   string         `json:"status,omitempty"`
 	Version  int            `json:"version,omitempty"`
 	Metadata map[string]any `json:"metadata,omitempty"`
@@ -182,7 +188,7 @@ type flowGraphEdgeDTO struct {
 	To       string `json:"to"`
 	Kind     string `json:"kind"`
 	Label    string `json:"label,omitempty"`
-	Contract string `json:"contract,omitempty"`
+	Rulebook string `json:"rulebook,omitempty"`
 }
 
 type flowGraphWarningDTO struct {
@@ -201,7 +207,7 @@ type flowGraphSummaryDTO struct {
 }
 
 type jobFlowGraphDTO struct {
-	Contract      string                `json:"contract,omitempty"`
+	Rulebook      string                `json:"rulebook,omitempty"`
 	IncludeDrafts bool                  `json:"includeDrafts"`
 	Nodes         []flowGraphNodeDTO    `json:"nodes"`
 	Edges         []flowGraphEdgeDTO    `json:"edges"`
@@ -215,7 +221,9 @@ const jobsListQuery = `query Jobs($search: String, $team: String, $limit: Int, $
   jobs(search: $search, team: $team, limit: $limit, offset: $offset) {
     totalCount
     items {
-      id name description latestVersion liveVersion createdBy createdAt updatedAt
+      id name kind description latestVersion liveVersion
+      services onlineWorkers workerVersion lastSeenAt inputSchema
+      createdBy createdAt updatedAt
       team { id name slug }
     }
   }
@@ -224,7 +232,9 @@ const jobsListQuery = `query Jobs($search: String, $team: String, $limit: Int, $
 const jobDetailQuery = `query Job($name: String!, $version: Int, $status: String) {
   job(name: $name, version: $version, status: $status) {
     job {
-      id name description latestVersion liveVersion createdBy createdAt updatedAt
+      id name kind description latestVersion liveVersion
+      services onlineWorkers workerVersion lastSeenAt inputSchema
+      createdBy createdAt updatedAt
       team { id name slug }
     }
     version {
@@ -236,18 +246,19 @@ const jobDetailQuery = `query Job($name: String!, $version: Int, $status: String
 
 const jobRunsQuery = `query JobRuns($job: String, $threadId: String, $status: String, $limit: Int) {
   jobRuns(job: $job, threadId: $threadId, status: $status, limit: $limit) {
-    id jobId jobName jobVersion triggerThreadId targetThreadId
-    triggerType triggerEventId triggerPayload causationDepth status attemptCount
-    error startedAt completedAt createdAt
+    id kind jobId jobName jobVersion triggerThreadId targetThreadId
+    triggerType triggerEventId triggerPayload causationDepth status attemptCount maxAttempts
+    error output deadlineAt workerService workerVersion versionMismatch attemptHistory
+    startedAt completedAt createdAt
     steps { runId seq stepName idempotencyKey status output context refs error createdAt }
   }
 }`
 
-const jobFlowGraphQuery = `query JobFlowGraph($contract: String, $includeDrafts: Boolean) {
-  jobFlowGraph(contract: $contract, includeDrafts: $includeDrafts) {
-    contract includeDrafts
-    nodes { id kind label contract status version metadata }
-    edges { from to kind label contract }
+const jobFlowGraphQuery = `query JobFlowGraph($rulebook: String, $includeDrafts: Boolean) {
+  jobFlowGraph(rulebook: $rulebook, includeDrafts: $includeDrafts) {
+    rulebook includeDrafts
+    nodes { id kind label rulebook status version metadata }
+    edges { from to kind label rulebook }
     warnings { code severity message nodes }
     summary { rulebooks rules jobs inputs steps }
   }
@@ -348,10 +359,10 @@ func (c client) fetchJobRuns(ctx context.Context, name, threadID, status string,
 	return data.Runs, nil
 }
 
-func (c client) fetchJobFlowGraph(ctx context.Context, contract string, includeDrafts bool) (jobFlowGraphDTO, error) {
+func (c client) fetchJobFlowGraph(ctx context.Context, rulebook string, includeDrafts bool) (jobFlowGraphDTO, error) {
 	vars := map[string]any{"includeDrafts": includeDrafts}
-	if strings.TrimSpace(contract) != "" {
-		vars["contract"] = strings.TrimSpace(contract)
+	if strings.TrimSpace(rulebook) != "" {
+		vars["rulebook"] = strings.TrimSpace(rulebook)
 	}
 	raw, err := c.graphql(ctx, jobFlowGraphQuery, vars)
 	if err != nil {

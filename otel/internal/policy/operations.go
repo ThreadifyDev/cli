@@ -40,7 +40,7 @@ type OperationRule struct {
 	Ticked             bool   `json:"ticked" yaml:"ticked"`
 	StepName           string `json:"step_name,omitempty" yaml:"step_name,omitempty"`
 	ThreadKeyAttribute string `json:"thread_key_attribute,omitempty" yaml:"thread_key_attribute,omitempty"`
-	Contract           string `json:"contract,omitempty" yaml:"contract,omitempty"`
+	Rulebook           string `json:"rulebook,omitempty" yaml:"rulebook,omitempty"`
 }
 
 // AdvancedPatterns holds optional pattern/regex rules behind "Advanced".
@@ -160,7 +160,7 @@ type Decision struct {
 	ExplicitRow        bool
 	StepName           string
 	ThreadKeyAttribute string
-	Contract           string
+	Rulebook           string
 	MatchedAdvanced    string
 }
 
@@ -228,7 +228,7 @@ func (p *CompiledTeamPolicy) Evaluate(service, operation string, marked bool) De
 				ExplicitRow:        true,
 				StepName:           row.StepName,
 				ThreadKeyAttribute: row.ThreadKeyAttribute,
-				Contract:           row.Contract,
+				Rulebook:           row.Rulebook,
 			}
 		}
 	}
@@ -391,7 +391,7 @@ func NormalizeRows(rows []OperationRule) ([]OperationRule, error) {
 		op := strings.TrimSpace(raw.Operation)
 		step := strings.TrimSpace(raw.StepName)
 		keyAttr := strings.TrimSpace(raw.ThreadKeyAttribute)
-		contract := strings.TrimSpace(raw.Contract)
+		rulebook := strings.TrimSpace(raw.Rulebook)
 
 		if err := validateField("service", svc, MaxServiceBytes, true); err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
@@ -405,7 +405,7 @@ func NormalizeRows(rows []OperationRule) ([]OperationRule, error) {
 		if err := validateField("thread_key_attribute", keyAttr, MaxAttrNameBytes, false); err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
 		}
-		if err := validateField("contract", contract, MaxStepNameBytes, false); err != nil {
+		if err := validateField("rulebook", rulebook, MaxStepNameBytes, false); err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
 		}
 		k := OperationKey{Service: svc, Operation: op}
@@ -419,7 +419,7 @@ func NormalizeRows(rows []OperationRule) ([]OperationRule, error) {
 			Ticked:             raw.Ticked,
 			StepName:           step,
 			ThreadKeyAttribute: keyAttr,
-			Contract:           contract,
+			Rulebook:           rulebook,
 		})
 	}
 	return out, nil

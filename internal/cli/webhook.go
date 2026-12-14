@@ -481,7 +481,6 @@ func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payload
 		ThreadResolution *struct {
 			Action   string `json:"action"`
 			ThreadID string `json:"threadId"`
-			Contract string `json:"contract"`
 			Label    string `json:"label"`
 			Rulebook string `json:"rulebook"`
 			General  bool   `json:"general"`
@@ -504,8 +503,8 @@ func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payload
 	if res := parsed.ThreadResolution; res != nil {
 		if res.Action == "join_existing" && res.ThreadID != "" {
 			desc := "general thread"
-			if res.Contract != "" {
-				desc = "rulebook: " + res.Contract
+			if res.Rulebook != "" {
+				desc = "rulebook: " + res.Rulebook
 			}
 			if res.Label != "" {
 				desc += ", label: " + res.Label

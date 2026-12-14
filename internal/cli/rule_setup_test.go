@@ -34,7 +34,7 @@ func TestRuleCommandsInstallMissingEditorFilesAutomatically(t *testing.T) {
 			setup(t, func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, "test-private-key", r.Header.Get("X-API-Key"))
 				if r.URL.Path == "/proxy/v1/rulebooks/sync" {
-					fmt.Fprint(w, `{"contract":{"name":"payments"},"version":{"version":1,"status":"draft"}}`)
+					fmt.Fprint(w, `{"rulebook":{"name":"payments"},"version":{"version":1,"status":"draft"}}`)
 					return
 				}
 				var req struct{ Query string }
@@ -168,7 +168,7 @@ func TestAutomaticRuleSetupFailureDoesNotBlockSync(t *testing.T) {
 			return
 		}
 		uploaded = true
-		fmt.Fprint(w, `{"contract":{"name":"payments"},"version":{"version":1,"status":"draft"}}`)
+		fmt.Fprint(w, `{"rulebook":{"name":"payments"},"version":{"version":1,"status":"draft"}}`)
 	})
 	require.NoError(t, os.WriteFile("payments.rulebook.ts", []byte(samplePaymentsTS), 0644))
 	_, err := invoke(t, "", "rule", "sync", "payments.rulebook.ts", "--json")

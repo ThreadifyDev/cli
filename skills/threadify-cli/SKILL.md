@@ -20,7 +20,7 @@ when the user explicitly asks for a draft.
   [references/instrumentation.md](references/instrumentation.md).
 - To turn a workflow, policy, or observed execution into an enforceable
   TypeScript code rulebook (`@threadify/rules`), read
-  [references/contracts.md](references/contracts.md).
+  [references/rulebooks.md](references/rulebooks.md).
 - To model a customer or business entity, define its identity keys, create its
   profile type, or create/find a profile, read
   [references/entity-profiles.md](references/entity-profiles.md).
@@ -93,8 +93,8 @@ when the user explicitly asks for a draft.
    - For inbound webhooks, run `threadify webhook test <file> --event <service.event> --payload '...'`
      to verify step mapping and dry-run thread resolution (`join_existing` vs `start_new`)
      before `threadify webhook sync <file>` (`draft` by default; `--publish` when asked).
-5. After a successful write, verify the stored result (`contracts list` /
-   `contracts versions`, `profile pull` / `profile diff`, `profiles list` /
+5. After a successful write, verify the stored result (`rulebooks list` /
+   `rulebooks versions`, `profile pull` / `profile diff`, `profiles list` /
    `profiles get` / `profiles history`, `job graph` / `job runs`, or
    `webhook list`). Report the business result and stable identifier, not a
    transcript of commands.
@@ -105,7 +105,7 @@ when the user explicitly asks for a draft.
   preserve it for machine-readable results.
 - Writes are not automatically retried. If acknowledgement times out, query
   state before retrying because the write may already have succeeded.
-- Do not delete rulebooks/contracts or replace a locally edited skill unless the
+- Do not delete rulebooks or replace a locally edited skill unless the
   user explicitly authorizes that destructive action.
 - Never place API keys in command arguments, committed files, logs, or output.
   Use managed login, `THREADIFY_API_KEY`, or `config set --api-key-stdin`.

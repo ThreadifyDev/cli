@@ -40,7 +40,7 @@ Configure
   teams       List the teams you can use
   ai          Set up the Engine's AI model
   otel        Run the local OpenTelemetry collector
-  contracts   Raw contract records (prefer rule for TypeScript rulebooks)
+  rulebooks   Raw rulebook records (prefer rule for TypeScript rulebooks)
 
 Learn more
   threadify help <command>                  Subcommands for one command
@@ -61,7 +61,7 @@ var groupSummaries = map[string]string{
 	"profiles":  "Look up entity profile records",
 	"graphql":   "Run a GraphQL query against the Engine",
 	"config":    "Engine URL and API key",
-	"contracts": "Raw contract records (prefer rule for TypeScript rulebooks)",
+	"rulebooks": "Raw rulebook records (prefer rule for TypeScript rulebooks)",
 }
 
 // connectionNotes explains how Engine-facing commands find their Engine and key.

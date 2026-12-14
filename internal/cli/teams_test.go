@@ -210,8 +210,8 @@ func TestRuleSyncTeamFlagSingleFileAndFolder(t *testing.T) {
 			comp, err := compileRulebookSource(body["source"].(string), "x.rulebook.ts")
 			require.NoError(t, err)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"contract": map[string]any{"id": comp.Name, "name": comp.Name, "latestVersion": 1},
-				"version":  map[string]any{"id": "v1", "version": 1, "status": "draft", "contractName": comp.Name},
+				"rulebook": map[string]any{"id": comp.Name, "name": comp.Name, "latestVersion": 1},
+				"version":  map[string]any{"id": "v1", "version": 1, "status": "draft", "rulebookName": comp.Name},
 				"created":  true,
 			})
 		default:

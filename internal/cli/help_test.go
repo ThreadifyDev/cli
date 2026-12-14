@@ -91,7 +91,7 @@ func TestSubcommandHelpShowsScopedUsage(t *testing.T) {
 }
 
 func TestWrapUsageLineKeepsGroupsTogether(t *testing.T) {
-	line := "  threadify rule test <file> [--contract NAME] [--fail-on new-violations>0 | deprecated-imports] [--json]"
+	line := "  threadify rule test <file> [--rulebook NAME] [--fail-on new-violations>0 | deprecated-imports] [--json]"
 	got := wrapUsageLine(line, 80)
 	for _, l := range strings.Split(got, "\n") {
 		if len(l) > 80 && !strings.Contains(l, "[--fail-on") {

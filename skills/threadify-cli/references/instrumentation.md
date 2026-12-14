@@ -17,8 +17,8 @@ Before editing application code:
    - Identify the 3–10 business milestones that matter, plus which ones need
      pre-execution gating (`before` rules) vs. post-step recording.
 2. **Check existing Engine definitions** (when authenticated):
-   - Run `threadify contracts list` / `threadify contracts get --id <id>` to
-     align `contract`, `role`, `stepName`, and required `context` fields with
+   - Run `threadify rulebooks list` / `threadify rulebooks get --id <id>` to
+     align `rulebook`, `role`, `stepName`, and required `context` fields with
      existing rulebooks.
    - Run `threadify profile pull` (or `threadify profile diff`) to match entity
      profile `refs` keys (e.g. `customer_id`, not `customerId`, if the profile
@@ -52,9 +52,9 @@ Before editing application code:
    resumes the thread and records the step in one atomic message, so a process
    exiting mid-flight never leaves an empty thread.
 4. **Use `connection.thread(threadKey, ...)` for multi-step or gated flows**:
-   - Pass `{ label, contract, role, refs, tags }` as creation defaults; resuming
-     an existing key keeps its stored contract and metadata (a conflicting
-     contract is rejected).
+   - Pass `{ label, rulebook, role, refs, tags }` as creation defaults; resuming
+     an existing key keeps its stored rulebook and metadata (a conflicting
+     rulebook is rejected).
    - **Pre-execution gate (`can`)**: before an irreversible side effect guarded
      by a rulebook `before` rule, call `can(stepName, { context })`. It reserves
      the step and throws/returns `THREADIFY_PERMISSION_DENIED` if denied. If
@@ -72,9 +72,9 @@ Before editing application code:
    token (`thread.inviteParty(...)` → `connection.join(token)`); direct
    `join(threadId)` is same-team only (`code: "invite_required"` across teams).
 7. **Thread completion**:
-   - Contracted threads complete automatically when their terminal rulebook step
+   - Rulebook-bound threads complete automatically when their terminal rulebook step
      passes — do not call `thread.complete()` manually unless ending early.
-   - Contract-free multi-step threads should call `thread.complete()` (or
+   - Rulebook-free multi-step threads should call `thread.complete()` (or
      `thread.cancel(reason)`) when the workflow finishes.
 8. **Data hygiene**: pass explicit, minimal business fields in `context` and
    `refs`. Never dump raw request headers, auth tokens, passwords, or full card
@@ -106,7 +106,7 @@ await threadify.record(`order:${order.id}`, 'order_received', {
   idempotencyKey: `order:${order.id}:received`,
   thread: {
     label: `Order ${order.id}`,
-    contract: 'order_processing',
+    rulebook: 'order_processing',
     refs: { order_id: order.id, customer_id: order.customerId },
   },
 });
@@ -185,7 +185,7 @@ await conn.record(
     idempotency_key=f"order:{order.id}:received",
     thread=RecordThreadOptions(
         label=f"Order {order.id}",
-        contract="order_processing",
+        rulebook="order_processing",
         refs={"order_id": order.id, "customer_id": order.customer_id},
     ),
 )
@@ -229,7 +229,7 @@ _, err = conn.Record(ctx, "order:"+order.ID, "order_received", threadify.RecordO
 	IdempotencyKey: "order:" + order.ID + ":received",
 	Thread: threadify.RecordThreadOptions{
 		Label:    "Order " + order.ID,
-		Contract: "order_processing",
+		Rulebook: "order_processing",
 		Refs:     map[string]string{"order_id": order.ID, "customer_id": order.CustomerID},
 	},
 })
@@ -277,12 +277,12 @@ existing OpenTelemetry spans into Threadify:
    - `threadify.step_name` — business step name (marks the span)
    - `threadify.thread_key` — run correlation key (marks the span; interoperates
      with SDK `connection.thread(key)`)
-   - `threadify.contract` — rulebook name on start
+   - `threadify.rulebook` — rulebook name on start
    - `threadify.ref.<key>` — entity reference (e.g. `threadify.ref.customer_id`)
    - `threadify.context.<key>` — explicit step context
    - `threadify.thread_token` — signed invite token for cross-team joins
    - `threadify.invocation_id` — correlates with an SDK `can()` grant
-   - `threadify.run.complete` (`true`) — closes a contract-free keyed run
+   - `threadify.run.complete` (`true`) — closes a rulebook-free keyed run
 3. **Or select existing spans in `threadify-otel.yaml`** (with local PII
    stripping via `strip_attributes:`):
    ```sh
@@ -309,5 +309,5 @@ Confirm:
 - Correlated steps from multiple handlers/services landed on **one** thread
   (not split across separate threads).
 - No sensitive headers/secrets leaked into step `context`.
-- Contracted runs show expected validation results (`passed` / no unexpected
+- Rulebook-bound runs show expected validation results (`passed` / no unexpected
   `violated` or `unexpected_next_step` errors).

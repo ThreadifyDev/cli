@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,12 +14,15 @@ import (
 
 type jobTypeSummary struct {
 	Name        string
+	Kind        string
 	Description string
+	InputSchema json.RawMessage
 }
 
 var (
-	reJobCallName = regexp.MustCompile(`\bjob\s*\(\s*["']([^"']+)["']`)
-	reJobCallDesc = regexp.MustCompile(`\bdescription\s*:\s*["']([^"']+)["']`)
+	reJobCallName     = regexp.MustCompile(`\bjob\s*\(\s*["']([^"']+)["']`)
+	reJobCallDesc     = regexp.MustCompile(`\bdescription\s*:\s*["']([^"']+)["']`)
+	reTriggerJobUsage = regexp.MustCompile(`\btriggerJob\s*\(\s*["']([^"']+)["']`)
 )
 
 func (c client) listJobTypeSummaries(ctx context.Context) ([]jobTypeSummary, error) {
@@ -41,7 +46,9 @@ func (c client) listJobTypeSummaries(ctx context.Context) ([]jobTypeSummary, err
 			}
 			out = append(out, jobTypeSummary{
 				Name:        name,
+				Kind:        strings.TrimSpace(it.Kind),
 				Description: strings.TrimSpace(it.Description),
+				InputSchema: it.InputSchema,
 			})
 		}
 		if len(data.Jobs.Items) < page || len(out) >= data.Jobs.TotalCount {
@@ -101,9 +108,25 @@ func generateRulebookJobsDTS(jobs []jobTypeSummary) string {
 			continue
 		}
 		existing, ok := merged[name]
-		if !ok || (existing.Description == "" && wf.Description != "") {
-			merged[name] = jobTypeSummary{Name: name, Description: strings.TrimSpace(wf.Description)}
+		if !ok {
+			merged[name] = jobTypeSummary{
+				Name:        name,
+				Kind:        strings.TrimSpace(wf.Kind),
+				Description: strings.TrimSpace(wf.Description),
+				InputSchema: wf.InputSchema,
+			}
+			continue
 		}
+		if existing.Description == "" && wf.Description != "" {
+			existing.Description = strings.TrimSpace(wf.Description)
+		}
+		if len(existing.InputSchema) == 0 && len(wf.InputSchema) > 0 {
+			existing.InputSchema = wf.InputSchema
+		}
+		if existing.Kind == "" && wf.Kind != "" {
+			existing.Kind = strings.TrimSpace(wf.Kind)
+		}
+		merged[name] = existing
 	}
 	names := make([]string, 0, len(merged))
 	for name := range merged {
@@ -126,15 +149,143 @@ func generateRulebookJobsDTS(jobs []jobTypeSummary) string {
 			wf := merged[name]
 			if wf.Description != "" {
 				doc := strings.ReplaceAll(strings.ReplaceAll(wf.Description, "*/", "* /"), "\n", " ")
+				if wf.Kind == "app" {
+					doc = "[app job] " + doc
+				}
 				b.WriteString("    /** " + doc + " */\n")
+			} else if wf.Kind == "app" {
+				b.WriteString("    /** [app job] */\n")
 			}
 			rawKey, _ := json.Marshal(name)
-			b.WriteString("    " + string(rawKey) + ": Record<string, Json>;\n")
+			tsType := jsonSchemaToTSType(wf.InputSchema)
+			b.WriteString("    " + string(rawKey) + ": " + tsType + ";\n")
 		}
 		b.WriteString("  }\n")
 	}
 	b.WriteString("}\n")
 	return b.String()
+}
+
+func jsonSchemaToTSType(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "Record<string, Json>"
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return "Record<string, Json>"
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return "Record<string, Json>"
+	}
+	required := map[string]bool{}
+	if reqList, ok := schema["required"].([]any); ok {
+		for _, r := range reqList {
+			if s, ok := r.(string); ok {
+				required[s] = true
+			}
+		}
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		keyRaw, _ := json.Marshal(k)
+		opt := "?"
+		if required[k] {
+			opt = ""
+		}
+		parts = append(parts, fmt.Sprintf("%s%s: %s", string(keyRaw), opt, schemaFieldToTS(props[k])))
+	}
+	return "{ " + strings.Join(parts, "; ") + " }"
+}
+
+func schemaFieldToTS(node any) string {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return "Json"
+	}
+	t, _ := m["type"].(string)
+	switch t {
+	case "string":
+		return "string"
+	case "number", "integer":
+		return "number"
+	case "boolean":
+		return "boolean"
+	case "null":
+		return "null"
+	case "array":
+		if items, ok := m["items"]; ok {
+			return schemaFieldToTS(items) + "[]"
+		}
+		return "Json[]"
+	case "object":
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return "Record<string, Json>"
+		}
+		return jsonSchemaToTSType(raw)
+	default:
+		return "Json"
+	}
+}
+
+func extractTriggeredJobNames(source string) []string {
+	matches := reTriggerJobUsage.FindAllStringSubmatch(source, -1)
+	seen := make(map[string]struct{}, len(matches))
+	var out []string
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(m[1])
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// warnUnknownTriggeredJobs checks every ctx.triggerJob("...") literal in a
+// rulebook file against hosted jobs and registered app jobs on the engine.
+func warnUnknownTriggeredJobs(ctx context.Context, c *client, rulebookPath string, jsonOut bool, stderr io.Writer) {
+	if jsonOut || stderr == nil || c == nil || c.base == "" || c.key == "" {
+		return
+	}
+	raw, err := os.ReadFile(rulebookPath)
+	if err != nil {
+		return
+	}
+	referenced := extractTriggeredJobNames(string(raw))
+	if len(referenced) == 0 {
+		return
+	}
+	knownList, err := c.listJobTypeSummaries(ctx)
+	if err != nil {
+		return
+	}
+	known := make(map[string]struct{}, len(knownList))
+	for _, it := range knownList {
+		known[it.Name] = struct{}{}
+	}
+	for _, local := range discoverLocalJobSummaries(filepath.Dir(rulebookPath)) {
+		known[local.Name] = struct{}{}
+	}
+	for _, name := range referenced {
+		if _, ok := known[name]; !ok {
+			fmt.Fprintf(stderr, "warning: rulebook triggers unknown job %q (neither a hosted job nor a registered app job in this team)\n", name)
+		}
+	}
 }
 
 func syncRulebookJobsTypes(ctx context.Context, c *client, projectDir string, fetchRemote bool) (string, int, error) {
