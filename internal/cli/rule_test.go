@@ -138,6 +138,10 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 						},
 					},
 				}})
+			case strings.Contains(req.Query, "rulebooks("):
+				reply(w, map[string]any{"rulebooks": map[string]any{
+					"totalCount": 1, "items": []map[string]string{{"name": "refunds"}},
+				}})
 			case strings.Contains(req.Query, "rulebook("):
 				graphQLOps = append(graphQLOps, "rulebook")
 				require.Equal(t, "refunds", req.Variables["name"])
@@ -150,13 +154,15 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 				reply(w, map[string]any{"rulebook": map[string]any{
 					"rulebook": map[string]any{"id": "c1", "name": "refunds", "latestVersion": 2, "liveVersion": 2},
 					"version": map[string]any{
-						"id": "v2", "version": ver, "name": "refunds", "source": src, "sourceFormat": "code",
+						"id": "v2", "version": ver, "name": "refunds", "source": src,
 						"compiled": "", "contentHash": "h", "status": "live", "origin": nil, "gitCommit": nil, "createdBy": "u1", "imports": []any{},
 					},
 					"reach": map[string]any{"followingLatest": []any{}, "pinned": []any{}},
 				}})
 			case strings.Contains(req.Query, "jobs("):
 				reply(w, map[string]any{"jobs": map[string]any{"totalCount": 0, "items": []any{}}})
+			case strings.Contains(req.Query, "profileDefinitions("):
+				reply(w, map[string]any{"profileDefinitions": map[string]any{"totalCount": 0, "items": []any{}}})
 			default:
 				t.Errorf("unexpected GraphQL query: %s", req.Query)
 				reply(w, map[string]any{})
@@ -202,6 +208,11 @@ func TestRuleSetupPullDiffTestAndSyncFlow(t *testing.T) {
 	refundsPath := filepath.Join(workDir, "threadify/rulebooks/refunds.rulebook.ts")
 	_, err = os.Stat(refundsPath)
 	require.NoError(t, err)
+
+	// Pulling the folder uses the same source as pulling a named rulebook.
+	out, err = invoke(t, "", "rule", "pull")
+	require.NoError(t, err)
+	require.Contains(t, out, "Pulled refunds v2 (live)")
 
 	// 3. rule diff remote versions (refunds@1 refunds@2)
 	out, err = invoke(t, "", "rule", "diff", "refunds@1", "refunds@2")

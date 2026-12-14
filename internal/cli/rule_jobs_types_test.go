@@ -34,9 +34,9 @@ func TestGenerateRulebookJobsDTS_IncludesAppJobInputSchema(t *testing.T) {
 
 func TestExtractTriggeredJobNames(t *testing.T) {
 	src := `
-		ctx.triggerJob("fulfill_paid_order", { orderId: "1" });
-		ctx.triggerJob('notify_slack', {});
-		ctx.triggerJob("fulfill_paid_order", { orderId: "2" });
+		ctx.triggerStep("fulfill_paid_order", { orderId: "1" });
+		ctx.triggerStep('notify_slack', {});
+		ctx.triggerStep("fulfill_paid_order", { orderId: "2" });
 	`
 	names := extractTriggeredJobNames(src)
 	if len(names) != 2 || names[0] != "fulfill_paid_order" || names[1] != "notify_slack" {

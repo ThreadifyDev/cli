@@ -154,7 +154,7 @@ type backtestRespDTO struct {
 	Warnings            []string                     `json:"warnings,omitempty"`
 }
 
-const ruleHelp = `Threadify code rulebook commands
+const ruleHelp = `Threadify rulebook commands
 
   threadify rule init <name> [--dir threadify/rulebooks] [--json]
   threadify rule setup [--dir .] [--json]
@@ -436,9 +436,6 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 		if err != nil {
 			return err
 		}
-		if detail.Version.SourceFormat != "code" && name == "" {
-			continue
-		}
 		target := filepath.Join(dir, detail.Rulebook.Name+".rulebook.ts")
 		if existingBytes, err := os.ReadFile(target); err == nil && !force {
 			if prev, ok := lock.Rulebooks[detail.Rulebook.Name]; ok {
@@ -475,7 +472,7 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
 	if len(pulled) == 0 {
-		fmt.Fprintln(out, "No code rulebooks found.")
+		fmt.Fprintln(out, "No rulebooks found.")
 		return nil
 	}
 	for _, p := range pulled {

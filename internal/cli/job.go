@@ -794,7 +794,7 @@ func printJobSubtree(out io.Writer, indent, edgeLabel string, wf flowGraphNodeDT
 	if wf.Status != "" {
 		statusTag = fmt.Sprintf(" v%d (%s)", wf.Version, wf.Status)
 	}
-	fmt.Fprintf(out, "%s└─ (%s) -> [job] %s%s\n", indent, fallbackStr(edgeLabel, "triggerJob"), wf.Label, statusTag)
+	fmt.Fprintf(out, "%s└─ (%s) -> [job] %s%s\n", indent, fallbackStr(edgeLabel, "triggerStep"), wf.Label, statusTag)
 	for _, we := range edgesFrom[wf.ID] {
 		target, ok := nodeByID[we.To]
 		if !ok {

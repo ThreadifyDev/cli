@@ -54,8 +54,8 @@ compatibility.
 
 Download a release archive for Apple Silicon macOS, x86-64 Linux or x86-64
 Windows, verify it against `checksums.txt`, extract it and put `threadify`
-(`threadify.exe` on Windows) on your PATH. Archives include this guide, an
-example rulebook YAML, and a portable coding-agent skill.
+(`threadify.exe` on Windows) on your PATH. Archives include this guide
+and a portable coding-agent skill.
 
 ## Connect and sign in
 
@@ -116,7 +116,7 @@ threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes
 threadify rule sync [threadify/rulebooks] [--y] [--fail-on deprecated-imports]
 threadify rule share refunds --teams billing,support [--yes]         # Share with specific teams (--private | --engine for admins)
 threadify rule deprecate refunds --message "Use refunds-v2" --date 2027-01-31
-threadify rule deprecate refunds --clear                             # Remove deprecation notice
+threadify rule deprecate refunds --remove                            # Remove deprecation notice
 threadify rule delete refunds [--version N] [--yes]                  # Delete rulebook or version (blocked while active importers exist)
 ```
 
@@ -237,8 +237,9 @@ connection flags can precede the command or follow it. Proxy path prefixes
 are retained. HTTP redirects are rejected so credentials cannot be forwarded
 to a different endpoint.
 
-Resource commands print JSON to stdout and errors to stderr, exit nonzero on
-failure, and accept `--timeout 30s`. Writes are not automatically retried.
+Resource commands print readable text to stdout by default (pass `--json` for
+machine-readable JSON; `graphql` always prints JSON), write errors to stderr,
+exit nonzero on failure, and accept `--timeout 30s`. Writes are not automatically retried.
 An acknowledgement timeout can mean the operation succeeded; query its state
 before retrying. Use `--file -` to read a document from stdin.
 
@@ -307,9 +308,8 @@ Create a named profile before activity arrives, or let Threadify create it from
 matching references. Repeating `profiles create` for the same type and reference
 updates its name while keeping its ID. New activity may take a moment to appear.
 
-Creating or syncing profile definitions requires `entity_profile_type.create` /
-`entity_profile_type.update`; creating or naming profiles requires
-`entity_profile_type.update`. Your installation's profile limits apply.
+You need `entity_profile_type.update` to sync or publish a profile definition
+and to create or rename a profile. Your installation's profile limits apply.
 
 ### Threads and references
 
@@ -378,7 +378,7 @@ make test
 ./bin/threadify --help
 ```
 
-The only runtime library dependencies are Gorilla WebSocket and YAML parsing;
+The runtime library dependencies are Gorilla WebSocket, YAML parsing, and embedded `esbuild`;
 HTTP, crypto, configuration and command parsing use the Go standard library.
 The bundle script rejects Engine runtime dependencies in the client build graph.
 

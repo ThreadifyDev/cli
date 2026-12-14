@@ -101,6 +101,19 @@ func autoProfileSetup(ctx context.Context, c *client, profileDir string, stderr 
 	}
 }
 
+// refreshRulebookProfileTypes refreshes .threadify/types/rulebook-profiles.d.ts
+// after profile sync or publish so rulebook editors immediately see updated
+// remote and local scalar profile metrics.
+func refreshRulebookProfileTypes(ctx context.Context, c *client, startDir string) {
+	projectDir, err := profileEditorProjectDir(startDir)
+	if err != nil {
+		return
+	}
+	setupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, _, _ = syncRulebookProfilesTypes(setupCtx, c, projectDir, true)
+}
+
 // profileDir is the folder holding the profiles ("" to skip its tsconfig.json).
 func installProfileEditorFiles(ctx context.Context, c *client, projectDir, profileDir string, refresh bool) (profileSetupResult, error) {
 	sdkDir := filepath.Join(projectDir, ".threadify")
@@ -144,6 +157,7 @@ func installProfileEditorFiles(ctx context.Context, c *client, projectDir, profi
 		return result, err
 	}
 	result.ProfileTSConfigFile, result.ProfileTSConfigCreated, err = installProfileDirConfig(projectDir, profileDir, result.TypesFile)
+	_, _, _ = syncRulebookProfilesTypes(ctx, c, projectDir, refresh)
 	return result, err
 }
 

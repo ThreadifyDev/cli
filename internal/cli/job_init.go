@@ -43,7 +43,7 @@ func jobInit(name, dir, provider string, jsonOut bool, out io.Writer) error {
 // subscriptions, whether or not a job runs.
 //
 // Trigger this job from any rulebook rule using:
-//   ctx.triggerJob(%q, { ...input })
+//   ctx.triggerStep(%q, { ...input })
 export default job(%q, {
   description: "%s hosted job",
   async run(ctx) {

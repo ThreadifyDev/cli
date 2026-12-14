@@ -170,10 +170,18 @@ func runProfileCommand(ctx context.Context, action string, args []string, in io.
 		confirmed := *yes || *yesShort
 		if isDir(target) {
 			autoProfileSetup(ctx, &c, target, stderr)
-			return c.profileSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
+			if err := c.profileSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out); err != nil {
+				return err
+			}
+			refreshRulebookProfileTypes(ctx, &c, target)
+			return nil
 		}
 		autoProfileSetup(ctx, &c, filepath.Dir(target), stderr)
-		return c.profileSync(ctx, target, *publish, *force, *jsonOut, *team, out)
+		if err := c.profileSync(ctx, target, *publish, *force, *jsonOut, *team, out); err != nil {
+			return err
+		}
+		refreshRulebookProfileTypes(ctx, &c, filepath.Dir(target))
+		return nil
 	case "publish":
 		if len(pos) != 1 {
 			return fmt.Errorf("profile publish requires a profile slug, for example: threadify profile publish customers --version 2")
@@ -181,7 +189,11 @@ func runProfileCommand(ctx context.Context, action string, args []string, in io.
 		if *version <= 0 {
 			return fmt.Errorf("profile publish requires --version N (positive integer)")
 		}
-		return c.profilePublish(ctx, pos[0], *version, *jsonOut, out)
+		if err := c.profilePublish(ctx, pos[0], *version, *jsonOut, out); err != nil {
+			return err
+		}
+		refreshRulebookProfileTypes(ctx, &c, ".")
+		return nil
 	default:
 		return fmt.Errorf("unknown profile subcommand %q; run `threadify profile help`", action)
 	}
@@ -221,8 +233,8 @@ func (c client) profilePull(ctx context.Context, slug string, version int, dir s
 			resolvedSlug = s
 		}
 		source := detail.Version.Source
-		if strings.TrimSpace(source) == "" {
-			source = synthesizeLegacyProfileSource(detail.Profile, detail.Version)
+		if detail.Version.Version <= 0 || strings.TrimSpace(source) == "" {
+			return fmt.Errorf("profile %q has no synced code version yet; create one with `threadify profile init %s` and sync it", resolvedSlug, resolvedSlug)
 		}
 		if !strings.HasSuffix(source, "\n") {
 			source += "\n"
@@ -266,31 +278,6 @@ func (c client) profilePull(ctx context.Context, slug string, version int, dir s
 		fmt.Fprintf(out, "Pulled %s v%d (%s) to %s\n", p.Slug, p.Version, p.Status, relPath(p.File))
 	}
 	return nil
-}
-
-// synthesizeLegacyProfileSource produces a valid .profile.ts starter when the
-// Engine returns a legacy UI-created profile without stored TypeScript source.
-func synthesizeLegacyProfileSource(def profileDefinitionDTO, ver profileVersionDTO) string {
-	refs := ver.Refs
-	if len(refs) == 0 {
-		refs = def.Refs
-	}
-	quotedRefs := make([]string, 0, len(refs))
-	for _, r := range refs {
-		quotedRefs = append(quotedRefs, fmt.Sprintf("%q", r))
-	}
-	name := def.Name
-	if name == "" {
-		name = titleFromSlug(def.Slug)
-	}
-	return fmt.Sprintf(`import { profile } from "@threadify/profiles";
-
-export default profile(%q, {
-  name: %q,
-  description: %q,
-  refs: [%s],
-});
-`, def.Slug, name, def.Description, strings.Join(quotedRefs, ", "))
 }
 
 func (c client) profileDiff(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {

@@ -33,8 +33,13 @@ threadify profile init customers
 `@threadify/profiles` ships inside the Engine (not npm). Connected profile
 commands automatically download missing `.threadify/profiles.d.ts` editor types
 and create an isolated `threadify/profiles/tsconfig.json` (plus
-`.threadify/profiles.tsconfig.json`); run `threadify profile setup` only to
-refresh types explicitly.
+`.threadify/profiles.tsconfig.json`). `threadify profile setup`,
+`threadify profile sync`, and `threadify profile publish` also refresh
+`.threadify/types/rulebook-profiles.d.ts` so `before` rules get autocomplete for
+scalar step-count (`count` / `countDistinct`) metrics via
+`ctx.profiles.<slug>.<metric>.within("24h" | "45d")` and `.allTime()`.
+`threadify profile pull` requires a synced code version (legacy UI profile
+synthesis has been removed).
 
 Example `threadify/profiles/customers.profile.ts`:
 

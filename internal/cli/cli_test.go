@@ -165,8 +165,9 @@ func TestInstallBundledSkillForAllAgents(t *testing.T) {
 		data, readErr := os.ReadFile(filepath.Join(installation.Path, "SKILL.md"))
 		require.NoError(t, readErr)
 		require.Contains(t, string(data), "name: threadify-cli")
-		require.FileExists(t, filepath.Join(installation.Path, "references", "rulebooks.md"))
-		require.FileExists(t, filepath.Join(installation.Path, "references", "entity-profiles.md"))
+		for _, ref := range []string{"instrumentation", "rulebooks", "entity-profiles", "jobs", "webhooks"} {
+			require.FileExists(t, filepath.Join(installation.Path, "references", ref+".md"))
+		}
 	}
 
 	result, err = installBundledSkillAt("all", false, false, home, project)

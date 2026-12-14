@@ -144,7 +144,7 @@ declare module "@threadify/jobs" {
   export interface JobContext {
     readonly runId: string;
     readonly run: JobRunInfo;
-    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerJob(name, input)`" + `. */
+    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerStep(name, input)`" + `. */
     readonly input: Readonly<Record<string, Json>>;
     readonly trigger: JobTriggerInfo;
     readonly thread: ThreadSnapshot;

@@ -27,10 +27,10 @@ const help = `Threadify management CLI
   threadify config show                     Show config with the key redacted
   threadify skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
   threadify rule init <name> [--dir threadify/rulebooks] [--json]
-  threadify rule setup [--dir .]
-  threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force]
+  threadify rule setup [--dir .] [--json]
+  threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify rule test <file> [--rulebook NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
+  threadify rule test <file> [--rulebook NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--until ISO] [--against N] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--fail-on deprecated-imports] [--json]
   threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
   threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]

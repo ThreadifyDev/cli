@@ -1,31 +1,31 @@
 ---
 name: threadify-cli
-description: Instrument applications with Threadify (JS/TS, Python, Go, Browser SDKs, and standalone threadify-otel) and model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted jobs (@threadify/jobs), and inbound webhooks (@threadify/webhooks) using the threadify CLI. Use when adding Threadify step tracking or pre-action gates to a codebase, configuring threadify-otel, turning a business job or observed Thread into a rulebook, building hosted jobs with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or verifying/syncing Threadify resources. Do not use as a generic Engine administration reference.
+description: Instrument applications with Threadify (JS/TS, Python, Go, Browser SDKs, and standalone threadify-otel) and model, test, and sync TypeScript code rulebooks (@threadify/rules), entity profiles (@threadify/profiles), hosted jobs (@threadify/jobs), and inbound webhooks (@threadify/webhooks) using the threadify CLI. Use when adding or migrating Threadify step tracking or pre-action gates to a codebase, configuring threadify-otel, turning a business job or observed Thread into a rulebook, building hosted jobs with ctx.http/ctx.fused, authoring inbound provider webhook handlers, defining entity profile types, or verifying/syncing Threadify resources. Do not use as a generic Engine administration reference.
 ---
 
 # Deliver outcomes with Threadify
 
-Work backward from the business outcome. Use `threadify` (`threadify-cli`) as the
-execution channel, not as the subject of the task.
+## Instrument an application
 
-When the user asks to create and save something, carry the work through design,
-backtesting/validation, persistence, and verification. Stop after drafting only
-when the user explicitly asks for a draft.
+Share one connection from startup to shutdown. Wrap each critical business
+function once. Reuse an existing thread with `thread.step`. If several actions
+need the same thread, or you need a permission check or wait, open the thread
+once when its key becomes known and pass it downstream. For one action with
+only a key or ID, use `connection.step` directly.
+See [the SDK examples](references/instrumentation.md).
 
-## Route the outcome
+## Route other requests
 
-- To instrument a backend service, web frontend, or OpenTelemetry pipeline to
-  emit Threadify threads and steps (JS/TS, Python, Go, Browser SDK, or
-  `threadify-otel`), read
-  [references/instrumentation.md](references/instrumentation.md).
 - To turn a workflow, policy, or observed execution into an enforceable
   TypeScript code rulebook (`@threadify/rules`), read
   [references/rulebooks.md](references/rulebooks.md).
 - To model a customer or business entity, define its identity keys, create its
   profile type, or create/find a profile, read
   [references/entity-profiles.md](references/entity-profiles.md).
+- To let a rule trigger code in a service, register a trigger-only step on
+  the shared SDK connection. See [references/instrumentation.md](references/instrumentation.md).
 - To build a durable async hosted job (`@threadify/jobs`) triggered by
-  a rulebook's `ctx.triggerJob(...)` (using `ctx.http` or `ctx.fused`),
+  a rulebook's `ctx.triggerStep(...)` (using `ctx.http` or `ctx.fused`),
   read [references/jobs.md](references/jobs.md).
 - To map inbound external provider webhooks (`@threadify/webhooks`) onto
   Threadify thread steps, read [references/webhooks.md](references/webhooks.md).
@@ -33,6 +33,9 @@ when the user explicitly asks for a draft.
   keys should automatically associate future Threads with that entity.
 
 ## Shared execution rules
+
+When asked to create and save a resource, carry it through design, validation,
+persistence and verification. Stop at a draft when the user requests one.
 
 1. Establish the intended Engine and identity with `threadify whoami` before
    mutations when the target is not already clear. Authentication is a
@@ -46,12 +49,16 @@ when the user explicitly asks for a draft.
    - For rulebooks, write a `.rulebook.ts` file under `threadify/rulebooks/`
      importing `rulebook` and `buildRule` from `@threadify/rules`. Use
      `threadify rule init <name>` for an empty scaffold; connected rule commands
-     automatically fetch missing `.threadify/rules.d.ts` editor types.
+     automatically fetch missing `.threadify/rules.d.ts`,
+     `.threadify/types/rulebook-jobs.d.ts`, and
+     `.threadify/types/rulebook-profiles.d.ts` editor types.
    - For entity profiles, write a `.profile.ts` file under `threadify/profiles/`
      importing `profile` (and optionally `query`, `agg`, `col`, `and`, `view`)
      from `@threadify/profiles`. Use `threadify profile init <slug>` for a
      starter scaffold; connected profile commands automatically fetch missing
-     `.threadify/profiles.d.ts` editor types.
+     `.threadify/profiles.d.ts` editor types, and `profile setup`, `profile sync`,
+     and `profile publish` refresh `.threadify/types/rulebook-profiles.d.ts` for
+     `ctx.profiles.*` autocomplete in rulebooks.
    - For hosted jobs, write a `.job.ts` file under `threadify/jobs/`
      importing `job` from `@threadify/jobs`. Use `threadify job init <name>`
      to scaffold and install `.threadify/jobs.d.ts`, `.threadify/types/fused-operations.d.ts`,
@@ -84,7 +91,9 @@ when the user explicitly asks for a draft.
      `threadify profile publish <slug> --version N` only when the user asks to
      promote it live. `threadify profile sync <folder>` (default
      `threadify/profiles`) previews changes and asks once (`--yes` confirms);
-     `threadify profile pull [slug]` pulls remote definitions locally.
+     `threadify profile pull [slug]` pulls synced code definitions locally
+     (profiles with no synced code version yet must be created with
+     `threadify profile init` and synced).
    - For hosted jobs, run `threadify job test <file>` (with `--mock-fused`
      or `--mock-http` for safe dry runs) and `threadify job diff <file>` before
      `threadify job sync <file>` (`draft` by default; pass `--publish` or run
@@ -101,8 +110,9 @@ when the user explicitly asks for a draft.
 
 ## Operational invariants
 
-- Resource commands emit JSON to stdout and errors to stderr. Parse stdout and
-  preserve it for machine-readable results.
+- Resource commands emit human-readable text to stdout by default; pass
+  `--json` for machine-readable JSON (`graphql` always prints JSON). Errors go
+  to stderr.
 - Writes are not automatically retried. If acknowledgement times out, query
   state before retrying because the write may already have succeeded.
 - Do not delete rulebooks or replace a locally edited skill unless the

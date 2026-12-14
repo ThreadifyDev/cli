@@ -19,7 +19,7 @@ const ruleEditorConfig = `{
     "strict": true,
     "noEmit": true
   },
-  "include": ["./rules.d.ts", "./types/rulebook-jobs.d.ts", "../**/*.rulebook.ts"],
+  "include": ["./rules.d.ts", "./types/rulebook-jobs.d.ts", "./types/rulebook-profiles.d.ts", "../**/*.rulebook.ts"],
   "exclude": ["../node_modules"]
 }
 `
@@ -27,7 +27,7 @@ const ruleEditorConfig = `{
 // Editors only look for tsconfig.json in a file's own folder and the folders
 // above it, never in the sibling .threadify folder. The rule folder therefore
 // gets its own small tsconfig.json pointing at the downloaded types.
-func ruleDirEditorConfig(typesPath, jobTypesPath string) string {
+func ruleDirEditorConfig(typesPath, jobTypesPath, profileTypesPath string) string {
 	return fmt.Sprintf(`{
   "compilerOptions": {
     "target": "ES2020",
@@ -36,15 +36,17 @@ func ruleDirEditorConfig(typesPath, jobTypesPath string) string {
     "strict": true,
     "noEmit": true
   },
-  "include": [%q, %q, "./**/*.rulebook.ts"]
+  "include": [%q, %q, %q, "./**/*.rulebook.ts"]
 }
-`, typesPath, jobTypesPath)
+`, typesPath, jobTypesPath, profileTypesPath)
 }
 
 type ruleSetupResult struct {
 	TypesFile           string `json:"typesFile"`
 	JobTypesFile        string `json:"jobTypesFile,omitempty"`
 	JobCount            int    `json:"jobCount,omitempty"`
+	ProfileTypesFile    string `json:"profileTypesFile,omitempty"`
+	ProfileCount        int    `json:"profileCount,omitempty"`
 	ETag                string `json:"etag"`
 	TSConfigFile        string `json:"tsconfigFile"`
 	TSConfigCreated     bool   `json:"tsconfigCreated"`
@@ -73,6 +75,9 @@ func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, 
 	files := []editorFile{{path: result.TypesFile}}
 	if result.JobTypesFile != "" {
 		files = append(files, editorFile{result.JobTypesFile, countOf(result.JobCount, "job")})
+	}
+	if result.ProfileTypesFile != "" && result.ProfileCount > 0 {
+		files = append(files, editorFile{result.ProfileTypesFile, countOf(result.ProfileCount, "profile")})
 	}
 	if result.TSConfigCreated {
 		files = append(files, editorFile{result.TSConfigFile, "created"})
@@ -147,18 +152,22 @@ func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir 
 		result.JobTypesFile = wfTypesPath
 		result.JobCount = wfCount
 	}
+	if profTypesPath, profCount, profErr := syncRulebookProfilesTypes(ctx, c, projectDir, refresh); profErr == nil {
+		result.ProfileTypesFile = profTypesPath
+		result.ProfileCount = profCount
+	}
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(ruleEditorConfig), false)
 	if err != nil {
 		return result, err
 	}
-	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile, result.JobTypesFile)
+	result.RuleTSConfigFile, result.RuleTSConfigCreated, err = installRuleDirConfig(projectDir, ruleDir, result.TypesFile, result.JobTypesFile, result.ProfileTypesFile)
 	return result, err
 }
 
 // installRuleDirConfig adds tsconfig.json to the rule folder when it's safe:
 // never at the project root, never over an existing file, and only in a folder
 // that holds nothing but rulebooks, so the app's own TypeScript setup is untouched.
-func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile string) (string, bool, error) {
+func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile, profileTypesFile string) (string, bool, error) {
 	if ruleDir == "" {
 		return "", false, nil
 	}
@@ -199,11 +208,18 @@ func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile string) (
 	if err != nil {
 		return "", false, err
 	}
+	if profileTypesFile == "" {
+		profileTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-profiles.d.ts")
+	}
+	profTypes, err := filepath.Rel(dir, profileTypesFile)
+	if err != nil {
+		return "", false, err
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", false, err
 	}
 	target := filepath.Join(dir, "tsconfig.json")
-	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(wfTypes))), false)
+	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(wfTypes), filepath.ToSlash(profTypes))), false)
 	return target, created, err
 }
 

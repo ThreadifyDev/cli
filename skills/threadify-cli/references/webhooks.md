@@ -7,7 +7,7 @@ Inbound webhook handlers are synchronous TypeScript files under `threadify/webho
 - Default-export `webhook(name, { description?, on, handle(event) })` imported from `@threadify/webhooks`.
 - `on` accepts one `<service>.<event>` string or a non-empty array of related paths (`["stripe.charge.disputed", "stripe.charge.succeeded"]`).
 - **No client-side filtering:** Wildcards (`*`) are rejected, and `handle(event)` must return a non-null `{ step, ... }` contribution (never `null`/`undefined`). Connected providers filter server-side to your exact `on` list.
-- **Webhooks never trigger jobs directly.** They contribute steps onto threads; rulebooks evaluate those steps and call `ctx.triggerJob(...)`.
+- **Webhooks never trigger jobs directly.** They contribute steps onto threads; rulebooks evaluate those steps and call `ctx.triggerStep(...)`.
 - Shape explicit `context` fields instead of dumping raw provider payloads. Reserved ref prefixes (`threadify.`, `linkedThread:`) are rejected in `refs`.
 - `thread` resolution:
   - `{ ref: "order_id", value: "ord_123", rulebook?, label? }` joins the latest active thread in the team matching that ref (regardless of rulebook), or starts a new general thread (or one governed by `rulebook`).

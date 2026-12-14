@@ -1,264 +1,277 @@
-# Instrumenting applications with Threadify
+# Instrument an application with Threadify
 
-Instrument from the business process outward: record meaningful business
-milestones (e.g. `order_received`, `payment_authorized`, `refund_issued`,
-`shipment_dispatched`), not low-level HTTP middleware, healthchecks, or raw SQL
-queries.
+**Share one connection for the application's lifetime.** Connect at startup
+and close on shutdown. Keep each thread local to its workflow.
 
-## 1. Discover before writing code
+Find the critical business functions and wrap each action once, where it runs.
+Choose the first case that applies.
 
-Before editing application code:
+1. **Already have a thread?** Reuse it with `thread.step`. Pass the same
+   handle to downstream functions through arguments or the existing context.
+2. **Will several actions share the thread, or do you need a permission
+   check or wait?** Call `connection.thread(key)` once when the key becomes
+   known. Pass the handle along and use `thread.step` for each action.
+3. **One action with only a key or ID?** Use `connection.step` directly.
+   It sends the target with the finished step and skips the initial lookup.
+   A string such as `order:123` is a business key. For an existing Threadify
+   ID, use the language's explicit ID form.
 
-1. **Map the workflow in the codebase**:
-   - Identify the durable business entity / run key (`threadKey`, e.g.
-     `order:${orderId}`, `refund:${refundId}`, `claim:${claimId}`).
-   - Identify the entity references (`refs`, e.g. `{ customer_id, order_id }`)
-     that tie threads to Entity Profiles.
-   - Identify the 3–10 business milestones that matter, plus which ones need
-     pre-execution gating (`before` rules) vs. post-step recording.
-2. **Check existing Engine definitions** (when authenticated):
-   - Run `threadify rulebooks list` / `threadify rulebooks get --id <id>` to
-     align `rulebook`, `role`, `stepName`, and required `context` fields with
-     existing rulebooks.
-   - Run `threadify profile pull` (or `threadify profile diff`) to match entity
-     profile `refs` keys (e.g. `customer_id`, not `customerId`, if the profile
-     expects `customer_id`).
+Across processes, pass the key or ID and apply the same choice in the receiving
+process. Preserve return values and let errors propagate. The SDK reports once
+on exit. Leave ordinary helper calls alone.
 
-## 2. Pick the right integration channel
+Use the application's existing lifecycle and match its business functions and
+rulebook step names. Replace manual step builders and record calls directly.
 
-| Need | Use | Why |
-| --- | --- | --- |
-| Backend services (new instrumentation or rulebook gating) | **Threadify SDK** (`@threadify/sdk`, `threadify-sdk`, `go-sdk`) | Supports `can()` pre-action gates, synchronous `waitFor: true`, cross-service `waitFor()`, and clean business `context`/`refs`. |
-| User-facing web apps (clicks, forms, UI steps) | **Browser SDK** (`@threadify/sdk/browser`) | Uses short-lived backend-minted `tfb_*` grants (never exposes Engine API keys) and optional `data-threadify-step` auto-capture. |
-| Services already emitting OpenTelemetry traces (observation only) | **Standalone `threadify-otel`** (`threadify otel install`) | Filters spans locally via `threadify-otel.yaml` (default-deny + `strip_attributes`) and forwards only selected steps over WebSocket. |
-| External SaaS / third-party provider events (Stripe, Shopify, etc.) | **Inbound Webhooks** (`@threadify/webhooks`) | Maps provider events directly onto threads; see [references/webhooks.md](webhooks.md). |
+## JavaScript and TypeScript
 
-**Never double-report**: emit each business step either from an SDK or from
-`threadify-otel`, not both.
+Install `@threadify/sdk`. Create the connection in the app's startup module.
+Register `await conn.close()` in the application's shutdown hook.
 
-## 3. Core SDK instrumentation rules
-
-1. **One long-lived `Connection` per process**: call `Threadify.connect(...)`
-   once at startup (singleton / DI container) and `connection.close()` on
-   graceful shutdown (`SIGTERM`/`SIGINT`). Never open a new WebSocket per HTTP
-   request.
-2. **Required Engine URL**: Threadify is self-hosted — always pass the Engine
-   base URL (e.g. `process.env.THREADIFY_ENGINE_URL`) and API key
-   (`process.env.THREADIFY_API_KEY`); the SDK derives WebSocket and GraphQL
-   paths automatically (including proxy prefixes).
-3. **Prefer `connection.record(...)` for single-step handlers**: stateless HTTP
-   endpoints, queue consumers, and serverless functions that emit one step
-   should use `connection.record(threadKey, stepName, ...)`. It creates or
-   resumes the thread and records the step in one atomic message, so a process
-   exiting mid-flight never leaves an empty thread.
-4. **Use `connection.thread(threadKey, ...)` for multi-step or gated flows**:
-   - Pass `{ label, rulebook, role, refs, tags }` as creation defaults; resuming
-     an existing key keeps its stored rulebook and metadata (a conflicting
-     rulebook is rejected).
-   - **Pre-execution gate (`can`)**: before an irreversible side effect guarded
-     by a rulebook `before` rule, call `can(stepName, { context })`. It reserves
-     the step and throws/returns `THREADIFY_PERMISSION_DENIED` if denied. If
-     your code aborts before running the side effect, call `grant.cancel()`.
-   - **Report real outcome**: after the work runs, report `.success(...)` or
-     `.failed(...)`. Pass `{ waitFor: true }` when you must block until the
-     rulebook's `on` rules validate (`THREADIFY_VALIDATION_VIOLATED` on failure).
-   - **Wait on another service (`waitFor`)**: block until another actor's step
-     succeeds and passes validation.
-5. **Set `idempotencyKey` on retried work**: queue workers, webhooks, and cron
-   jobs must pass a deterministic `idempotencyKey` (e.g. `${jobId}:charge`) so
-   retries do not create duplicate step records.
-6. **Team scoping & cross-team joins**: `threadKey` is scoped **per team**.
-   Joining a thread owned by another team or partner requires a signed invite
-   token (`thread.inviteParty(...)` → `connection.join(token)`); direct
-   `join(threadId)` is same-team only (`code: "invite_required"` across teams).
-7. **Thread completion**:
-   - Rulebook-bound threads complete automatically when their terminal rulebook step
-     passes — do not call `thread.complete()` manually unless ending early.
-   - Rulebook-free multi-step threads should call `thread.complete()` (or
-     `thread.cancel(reason)`) when the workflow finishes.
-8. **Data hygiene**: pass explicit, minimal business fields in `context` and
-   `refs`. Never dump raw request headers, auth tokens, passwords, or full card
-   numbers. Never use a non-unique category (`"payments"`) as a `threadKey`
-   (max 1024 UTF-8 bytes).
-
-## 4. Language patterns
-
-### JavaScript / TypeScript (`@threadify/sdk`)
-
-```sh
-npm install @threadify/sdk
-```
-
-```ts
+```js
 import { Threadify } from '@threadify/sdk';
 
-// 1. Long-lived singleton connection per process
-export const threadify = await Threadify.connect(
-  process.env.THREADIFY_ENGINE_URL!,
-  process.env.THREADIFY_API_KEY!,
-  'orders-service',
-);
-process.on('SIGTERM', () => threadify.close({ timeout: 5000 }));
+const { THREADIFY_ENGINE_URL, THREADIFY_API_KEY } = process.env;
+if (!THREADIFY_ENGINE_URL || !THREADIFY_API_KEY) throw new Error('Missing Threadify configuration');
+const conn = await Threadify.connect(THREADIFY_ENGINE_URL, THREADIFY_API_KEY, 'orders-service');
 
-// 2. Single-step stateless handler (atomic create-or-resume + step)
-await threadify.record(`order:${order.id}`, 'order_received', {
-  context: { amount: order.total, currency: order.currency },
-  idempotencyKey: `order:${order.id}:received`,
-  thread: {
-    label: `Order ${order.id}`,
-    rulebook: 'order_processing',
-    refs: { order_id: order.id, customer_id: order.customerId },
-  },
-});
-
-// 3. Rulebook-gated side effect (can -> execute -> report with waitFor)
-const thread = await threadify.thread(`order:${order.id}`, { role: 'billing' });
-const grant = await thread.can('charge_card', {
-  context: { amount: order.total },
-  timeout: 15_000,
-});
-try {
-  const charge = await stripe.charges.create({ amount: order.total });
-  await thread.step('charge_card')
-    .idempotencyKey(`order:${order.id}:charge:${charge.id}`)
-    .addContext({ amount: order.total, chargeId: charge.id })
-    .success('Card charged', { waitFor: true, timeout: 15_000 });
-} catch (err) {
-  await grant.cancel().catch(() => {});
-  await thread.step('charge_card')
-    .addContext({ amount: order.total })
-    .failed(String(err));
-  throw err;
+async function processOrder(order) {
+  const thread = await conn.thread(`order:${order.id}`);
+  return fulfillOrder(thread, order);
 }
 
-// 4. Wait for another service's validated step
-await thread.waitFor('funds_settled', { timeout: 30_000 });
+async function fulfillOrder(thread, order) {
+  await thread.step('reserve_stock', () => reserveStock(order));
+  return thread.step('ship_order', () => shipOrder(order));
+}
 ```
 
-### Browser SDK (`@threadify/sdk/browser`)
+If the caller already has a thread, call `fulfillOrder(thread, order)` directly.
+To get a handle from a same-team Threadify ID, use `await conn.join(threadId)`.
 
-Never place an Engine API key in browser code. Mint a thread-scoped `tfb_*`
-browser grant on your backend (`POST /v1/threads/:id/browser-grants`) and pass a
-`getAccessToken` callback:
+For a business decline, use `ctx.failed('Card declined')` inside the callback.
+Use `ctx.addContext({ amount })` for rule inputs. For a gated step, bind the
+rulebook at creation with `conn.thread(key, { rulebook: 'orders' })` and
+`await thread.can('charge_card', { context: { amount } })` before charging.
+`ctx.waitFor()` requests validation on exit. `await thread.waitFor('funds_settled')`
+waits for another step. Timeouts use milliseconds.
 
-```ts
+### One action with only an order ID
+
+```js
+async function sendOrderReceipt(orderId) {
+  return conn.step(`order:${orderId}`, 'send_receipt', () => sendReceipt(orderId));
+}
+```
+
+For an internal ID use `await conn.step({ threadId }, 'send_receipt', send)`,
+where `send` is the callback.
+
+### Trigger-only steps on the server
+
+Import `step` from `@threadify/sdk`. Define this before connecting and add
+`{ steps: [receipt] }` as the fourth argument to the shared `Threadify.connect`.
+
+```js
+const receipt = step('send_receipt', async ctx => {
+  await emailReceipt(ctx.input.orderId, { idempotencyKey: ctx.run.id });
+}, { triggerOnly: true });
+```
+
+### Browser
+
+Use `@threadify/sdk/browser` with a short-lived grant. The backend authorizes
+the order and posts to `/v1/browser-tokens` with its service key, exact `origin`,
+`thread_keys: [orderKey]` and `actions: ['startThread', 'recordThreadEvent']`.
+Return only `{ token, expires_at }` to the page.
+
+```js
 import { ThreadifyBrowser } from '@threadify/sdk/browser';
 
-const conn = await ThreadifyBrowser.connect(ENGINE_URL, {
-  serviceName: 'checkout-web',
+const conn = await ThreadifyBrowser.connect(engineUrl, {
   getAccessToken: async () => {
     const res = await fetch(`/api/orders/${orderId}/threadify-grant`, { method: 'POST' });
-    return res.json(); // { token: 'tfb_...', expires_at: '...' }
+    if (!res.ok) throw new Error('Could not obtain a browser grant');
+    return res.json();
   },
 });
-const thread = await conn.join(threadId, 'customer');
 
-// Declarative auto-capture: records clicks/submits/changes ONLY on elements
-// marked with data-threadify-step (everything else is ignored).
-const capture = ThreadifyBrowser.autoCapture({ thread });
-// HTML: <button data-threadify-step="checkout_submitted" data-threadify-context-plan="pro">Pay</button>
-// On unmount: capture.stop(); await conn.close();
+async function onCheckout() {
+  return conn.step(`order:${orderId}`, 'order_placed', () => placeOrder(orderId));
+}
 ```
 
-### Python (`threadify-sdk`)
+Share the connection within the authorized session. If you also need to capture
+marked UI interactions, open the thread once and reuse it for `thread.step` and
+`ThreadifyBrowser.autoCapture({ thread })`. Stop capture and close the connection
+on teardown.
 
-```sh
-pip install threadify-sdk
-```
+## Python
+
+Install `threadify-sdk`. Enter `async with application_connection() as conn:`
+once around the application's work. Pass `conn` to each workflow.
 
 ```python
 import os
-from threadify import RecordThreadOptions, Threadify, WaitOptions
+from contextlib import asynccontextmanager
+from threadify import Threadify
 
-# 1. Long-lived connection (app startup / lifespan)
-conn = await Threadify.connect(
-    os.environ["THREADIFY_ENGINE_URL"],
-    os.environ["THREADIFY_API_KEY"],
-    service_name="orders-service",
-)
-
-# 2. Single-step stateless handler
-await conn.record(
-    f"order:{order.id}",
-    "order_received",
-    context={"amount": order.total, "currency": order.currency},
-    idempotency_key=f"order:{order.id}:received",
-    thread=RecordThreadOptions(
-        label=f"Order {order.id}",
-        rulebook="order_processing",
-        refs={"order_id": order.id, "customer_id": order.customer_id},
-    ),
-)
-
-# 3. Rulebook-gated side effect
-thread = await conn.thread(f"order:{order.id}", {"role": "billing"})
-grant = await thread.can("charge_card", WaitOptions(timeout=15.0), context={"amount": order.total})
-try:
-    charge = await charge_card(order)
-    await (
-        thread.step("charge_card")
-        .idempotency_key(f"order:{order.id}:charge:{charge.id}")
-        .add_context({"amount": order.total, "charge_id": charge.id})
-        .success("Card charged", wait_for=True, timeout=15.0)
+@asynccontextmanager
+async def application_connection():
+    conn = await Threadify.connect(
+        os.environ["THREADIFY_ENGINE_URL"],
+        os.environ["THREADIFY_API_KEY"],
+        service_name="orders-service",
     )
-except Exception as exc:
-    await grant.cancel()
-    await thread.step("charge_card").add_context({"amount": order.total}).failed(str(exc))
-    raise
+    try:
+        yield conn
+    finally:
+        await conn.close()
 
-# On shutdown: await conn.close(timeout=5.0)
+async def process_order(conn, order):
+    thread = await conn.thread(f"order:{order.id}")
+    return await fulfill_order(thread, order)
+
+async def fulfill_order(thread, order):
+    async with thread.step("reserve_stock"):
+        await reserve_stock(order)
+    async with thread.step("ship_order"):
+        return await ship_order(order)
 ```
 
-### Go (`github.com/ThreadifyDev/go-sdk`)
+If the caller already has a thread, call `await fulfill_order(thread, order)`.
+To get a handle from a same-team Threadify ID, use `await conn.join(thread_id=thread_id)`.
 
-```sh
-go get github.com/ThreadifyDev/go-sdk
+Use `async with thread.step("charge_card") as ctx:` for optional details,
+such as `ctx.add_context({"amount": amount})` or `ctx.failed("Card declined")`.
+For a gated step, bind the rulebook with `await conn.thread(key, {"rulebook": "orders"})`
+and call `await thread.can("charge_card", context={"amount": amount})` before charging.
+`wait_for=True` on the step requests validation. `await thread.wait_for("funds_settled")`
+waits for another step. Timeouts use seconds.
+
+### One action with only an order ID
+
+```python
+async def send_order_receipt(conn, order_id):
+    async with conn.step(f"order:{order_id}", "send_receipt"):
+        return await send_receipt(order_id)
 ```
+
+For an internal ID use `async with conn.step({"thread_id": thread_id}, "send_receipt"):`.
+
+### Trigger-only steps
+
+Import `step` from `threadify`. Define this before connecting and add
+`steps=[send_receipt]` to the shared `Threadify.connect`.
+
+```python
+@step("send_receipt", trigger_only=True)
+async def send_receipt(ctx):
+    await email_receipt(ctx.input["orderId"], idempotency_key=ctx.run.id)
+```
+
+## Go
+
+Install `github.com/ThreadifyDev/go-sdk` and import it as `threadify`.
+Connect once at startup. Here `runWorkflows` represents the application's
+existing work and passes the shared connection to `processOrder`.
 
 ```go
-conn, err := threadify.Connect(ctx, os.Getenv("THREADIFY_ENGINE_URL"), os.Getenv("THREADIFY_API_KEY"),
-	threadify.WithServiceName("orders-service"))
-if err != nil {
-	return err
+func run(ctx context.Context) error {
+    conn, err := threadify.Connect(ctx, os.Getenv("THREADIFY_ENGINE_URL"),
+        os.Getenv("THREADIFY_API_KEY"), threadify.WithServiceName("orders-service"))
+    if err != nil {
+        return err
+    }
+    defer conn.Close()
+    return runWorkflows(ctx, conn)
 }
-defer conn.Close()
 
-// Single-step stateless handler
-_, err = conn.Record(ctx, "order:"+order.ID, "order_received", threadify.RecordOptions{
-	Context:        map[string]any{"amount": order.Total, "currency": order.Currency},
-	IdempotencyKey: "order:" + order.ID + ":received",
-	Thread: threadify.RecordThreadOptions{
-		Label:    "Order " + order.ID,
-		Rulebook: "order_processing",
-		Refs:     map[string]string{"order_id": order.ID, "customer_id": order.CustomerID},
-	},
-})
+func processOrder(ctx context.Context, conn *threadify.Connection, order Order) error {
+    thread, err := conn.Thread(ctx, "order:"+order.ID)
+    if err != nil {
+        return err
+    }
+    return fulfillOrder(ctx, thread, order)
+}
 
-// Rulebook-gated side effect
-thread, err := conn.Thread(ctx, "order:"+order.ID, threadify.ThreadOptions{Role: "billing"})
-if err != nil {
-	return err
+func fulfillOrder(ctx context.Context, thread *threadify.ThreadInstance, order Order) error {
+    if err := thread.Step("reserve_stock").Run(ctx, func(step *threadify.StepContext) error {
+        return reserveStock(step, order)
+    }); err != nil {
+        return err
+    }
+    return thread.Step("ship_order").Run(ctx, func(step *threadify.StepContext) error {
+        return shipOrder(step, order)
+    })
 }
-grant, err := thread.Can(ctx, "charge_card", &threadify.CanOptions{
-	Context: map[string]any{"amount": order.Total},
-	Timeout: 15 * time.Second,
-})
-if err != nil {
-	return err
-}
-charge, err := chargeCard(ctx, order)
-if err != nil {
-	_, _ = grant.Cancel(ctx)
-	_, _ = thread.Step("charge_card").AddContext(map[string]any{"amount": order.Total}).Failed(ctx, err.Error())
-	return err
-}
-_, err = thread.Step("charge_card").
-	IdempotencyKey("order:"+order.ID+":charge:"+charge.ID).
-	AddContext(map[string]any{"amount": order.Total, "charge_id": charge.ID}).
-	Success(ctx, "Card charged", threadify.ReportOptions{WaitFor: true, Timeout: 15 * time.Second})
 ```
 
-### OpenTelemetry (`threadify-otel` standalone binary)
+If the caller already has a thread, call `fulfillOrder(ctx, thread, order)`.
+To get a handle from a same-team Threadify ID, use
+`conn.Join(ctx, threadify.WithJoinThreadID(id))` and check the error.
+
+`*threadify.StepContext` implements `context.Context`. Use `step.Failed("Card declined")`
+and return `nil` for a business decline. Use `threadify.RunStep(ctx, thread, name, fn)`
+for a callback returning `(T, error)`. For a gated step, create the thread with
+`threadify.ThreadOptions{Rulebook: "orders"}`, then check the error from
+`thread.Can(ctx, "charge_card", opts)` before charging.
+
+### One action with only an order ID
+
+```go
+func sendOrderReceipt(ctx context.Context, conn *threadify.Connection, orderID string) error {
+    return conn.Step("order:"+orderID, "send_receipt").Run(ctx, func(step *threadify.StepContext) error {
+        return sendReceipt(step, orderID)
+    })
+}
+```
+
+For an internal ID use `conn.StepByID(id, "send_receipt").Run(ctx, fn)`.
+
+### Trigger-only steps
+
+Add `threadify.WithSteps(receipt)` to the shared `threadify.Connect`.
+
+```go
+receipt := threadify.StepDefinition{
+    Name: "send_receipt", TriggerOnly: true,
+    Run: func(ctx *threadify.TriggeredStepContext) (any, error) {
+        orderID, _ := ctx.Input["orderId"].(string)
+        if orderID == "" {
+            ctx.Failed("Missing order ID")
+            return nil, nil
+        }
+        return nil, emailReceipt(ctx.Context(), orderID, ctx.Run.ID)
+    },
+}
+```
+
+## Only when needed
+
+- To customize the outcome, use `ctx.success(text)`, `ctx.failed(text)` for a
+  business rejection, or `ctx.error(text)` for a handled error. Normal returns
+  default to success, including false values. Escaping exceptions and Go
+  errors or panics report an error automatically. No manual finish call.
+- When a rule decides **when to run** a service function, register a
+  trigger-only step at startup. The rule calls `ctx.triggerStep(name, input)`.
+  The SDK checkpoints the named action on success. Use a stable run ID for
+  external side effects and `ctx.step` only for additional checkpoints.
+- To include a substep in an immediate step, wrap it in `ctx.step` and finish it inside the parent.
+  The SDK includes one level of substeps in the parent's report.
+- If a rulebook must authorize the action, open a thread with that rulebook
+  and call `can` before doing the work. Stop on denial. Run the same step
+  on that handle. A direct connection step checks the target after the work.
+- Use a stable idempotency key for retries. It deduplicates reports only.
+  Never repeat a side effect just because its report failed.
+- Keep secrets and personal data out of context and refs. A thread key is
+  scoped to the team. Use a signed invite token to join across teams.
+
+When matching an existing rulebook, inspect `threadify rulebooks list` and
+`threadify rulebooks get --id <id>`. Use the exact context and profile `refs` keys.
+Map inbound provider events using [webhooks](webhooks.md).
+
+## OpenTelemetry (`threadify-otel` standalone binary)
 
 The SDKs do **not** include an OTel span exporter or `mark()` helper. To bridge
 existing OpenTelemetry spans into Threadify:
@@ -291,23 +304,10 @@ existing OpenTelemetry spans into Threadify:
    kill -HUP <pid>                  # hot-reload YAML without dropping connections
    ```
 
-## 5. Verify instrumentation
+## Verify instrumentation
 
-After running a test request or job against your Engine:
-
-```sh
-threadify threads list --limit 10
-threadify threads get --id <THREAD_ID>
-# If using threadify-otel:
-threadify otel status
-threadify otel operations
-```
-
-Confirm:
-- Every expected business milestone landed with the right `stepName`, `status`,
-  `context`, and `refs`.
-- Correlated steps from multiple handlers/services landed on **one** thread
-  (not split across separate threads).
-- No sensitive headers/secrets leaked into step `context`.
-- Rulebook-bound runs show expected validation results (`passed` / no unexpected
-  `violated` or `unexpected_next_step` errors).
+Run the workflow with two different keys. Use `threadify threads list --limit 10`
+and `threadify threads get --id <THREAD_ID>` to check that each run has its own
+thread, related actions stay together and each action reports once with the
+expected status. Check refs, rulebook results and context for sensitive data.
+For the OTel bridge, use `threadify otel status` and `threadify otel operations`.

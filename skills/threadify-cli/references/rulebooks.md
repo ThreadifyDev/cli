@@ -6,7 +6,7 @@ the thread (`steps` scope with `threadify.*` enums), which actions must be gated
 (`on`), which next steps should be guided or strictly enforced (`ctx.next`), which
 deadlines must be met while a thread is active (`after` / `maxDuration`), and what
 must be true when a thread starts or ends (`"$thread.started"`, `"$thread.completed"`,
-`"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`) or when a hosted job
+`"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`) or when a trigger-only step or hosted job
 finishes (`"$job.completed"`, `"$job.failed"`, `"$job.*"`).
 
 Rulebooks live in the repository as TypeScript files under
@@ -22,7 +22,7 @@ Determine or infer:
 - pre-action gates (`before` + `deny`, supports `*`/`?` globs such as `"mcp:stripe:*"` or `"*"`)
   vs. post-step checks (`on` + `violate`, supports `*`/`?` globs)
   vs. next-step guidance or strict sequencing (`ctx.next(steps, { mode: threadify.GUIDED | threadify.STRICT, reason? })`)
-  vs. deadline/SLA timers (`after` + `violate` / `closeThread` / `triggerJob` / `next`, plus thread-level `maxDuration`)
+  vs. deadline/SLA timers (`after` + `violate` / `closeThread` / `triggerStep` / `next`, plus thread-level `maxDuration`)
   vs. start/completion/cancellation/job hooks (`on: "$thread.started"`, `"$thread.completed"`,
   `"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"`, `"$job.*"`);
 - closed step vocabularies and anti-bloat noise filtering via `RulebookOptions.steps`
@@ -64,8 +64,14 @@ must be mandatory.
 ## `@threadify/rules` API reference
 
 `@threadify/rules` ships inside the Engine (not npm). Rule commands automatically
-download missing `.threadify/rules.d.ts` editor types when connected. Use
-`threadify rule setup` only for an explicit refresh.
+download missing `.threadify/rules.d.ts`, `.threadify/types/rulebook-jobs.d.ts`,
+and `.threadify/types/rulebook-profiles.d.ts` editor types when connected. Use
+`threadify rule setup` for an explicit refresh.
+
+In `before` rules, `ctx.profiles.<slug>.<metric>.within("24h" | "45d")` and
+`.allTime()` read published scalar step-count (`count` / `countDistinct`) entity
+profile metrics pinned at rulebook publish time and audited on
+`Thread.profileDecisions` (also queryable via GraphQL `profileValues`).
 
 ```ts
 import { rulebook, buildRule, threadify } from "@threadify/rules";
@@ -201,7 +207,8 @@ Always import and use the frozen `threadify` enum constants (raw strings like `"
   - `denials`: coalesced denied `can` / disallowed step attempts (`step`, `rule`, `message`, `actor`, `count`, `firstAt`, `lastAt`), oldest first
   - `omittedSteps`: capped counter map of ignored/omitted steps (`Record<string, number>`, max 32 keys + `"_other"`)
   - `nextSteps`: active `ctx.next(...)` expectations (`steps`, `mode`, `reason`, `rule`, `rulebook`, `setAt`)
-  - `step(name)`: latest step with `name`, or `null`
+  - `step(name)` reads the latest step with `name` or returns `null`. Keep this
+    history lookup unchanged when migrating SDK step callbacks.
   - `stepsNamed(name)`: all steps with `name`, oldest first
   - `stepsMatching(pattern)`: all steps matching a `*`/`?` glob pattern, oldest first
   - `denialCount(stepPattern?)`: total denied attempts (summing coalesced `count`), optionally filtered by exact name or glob pattern
@@ -212,13 +219,13 @@ Always import and use the frozen `threadify` enum constants (raw strings like `"
   - `name`, `status`, `context`, `actor`, `service`, `at` (ISO-8601 string), `retries`
   - **`actor` vs. `service` vs. `context`:** `step.actor` is the authenticated API-key / principal ID (NOT the SDK service name or end-user ID). Use `step.service` for the SDK `serviceName`, and put human/business actor IDs in `step.context` (e.g., `booked_by`, `approver_id`) when enforcing separation of duties across services that share an API key.
 - `trigger`: `"step" | "before" | "thread_start" | "thread_end" | "after" | "job"`
-- `job` (`JobOutcome | null`): finished hosted job outcome for `$job.*` rules; `null` otherwise.
+- `job` (`JobOutcome | null`): final outcome of a trigger-only step or hosted job for `$job.*` rules; `null` otherwise.
 - `deadlineAt` (`string | null`): ISO-8601 timer expiry for `after` rules; `null` otherwise.
 - `violate(message, { severity?, evidence? })`: records a violation. **Only the first `violate()` call in a `check` is kept** — aggregate multiple issues into one message (as shown above) or split them into separate `buildRule(...)` definitions.
 - `deny(message)`: blocks the step in `before` rules (`can` throws `THREADIFY_PERMISSION_DENIED`) and records a coalesced denial on the thread.
 - `next(steps, { reason?, mode? })`: declares the expected next step(s) (exact name, `*`/`?` glob, or array; `mode`: `threadify.GUIDED` default or `threadify.STRICT`). Cleared when a matching step succeeds; allowed in `on` (step, `$thread.started`, `$job.*`), `after`, and `before` rules; disallowed in terminal `$thread.*` rules.
 - `closeThread(reason?, { status? })`: ends the thread with `"closed"` (default), `"completed"`, or `"cancelled"` (`on` step and `after` rules only).
-- `triggerJob(job, input?)`: triggers a hosted `@threadify/jobs` job asynchronously (`on`, `after`, `$thread.*`, `$job.*`; disallowed in `before`).
+- `triggerStep(name, input?)` queues a registered trigger-only SDK step or hosted `@threadify/jobs` job (`on`, `after`, `$thread.*`, `$job.*`; disallowed in `before`).
 
 ### Sandbox constraints
 
@@ -238,7 +245,7 @@ threadify rule init refund_review
 threadify rule pull [name]
 
 # 3. Backtest against historical threads without affecting live traffic
-#    (defaults to threads for this rulebook's rulebook; pass --rulebook "*" for all threads)
+#    (defaults to threads for this rulebook; pass --rulebook "*" for all threads)
 threadify rule test threadify/rulebooks/refund_review.rulebook.ts \
   --since 7d --limit 100 --fail-on new-violations>0
 

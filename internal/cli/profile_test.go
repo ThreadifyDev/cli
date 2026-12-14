@@ -395,10 +395,11 @@ func TestProfileSetupPullDiffTestSyncAndPublishFlow(t *testing.T) {
 	require.Contains(t, graphQLOps, "profileTest")
 }
 
-func TestProfilePullSynthesizesLegacyProfileAndProtectsLocalEdits(t *testing.T) {
+func TestProfilePullRejectsMissingSourceAndProtectsLocalEdits(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("THREADIFY_API_URL", "")
 
+	remoteSource := ""
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Query string }
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
@@ -409,13 +410,13 @@ func TestProfilePullSynthesizesLegacyProfileAndProtectsLocalEdits(t *testing.T) 
 		case strings.Contains(req.Query, "profileDefinition("):
 			reply(map[string]any{"profileDefinition": map[string]any{
 				"profile": map[string]any{
-					"id": "p-legacy", "slug": "vendors", "name": "Vendors",
-					"description": "Legacy UI profile", "refs": []string{"vendor_id"},
+					"id": "p-vendors", "slug": "vendors", "name": "Vendors",
+					"description": "Vendor profile", "refs": []string{"vendor_id"},
 					"latestVersion": 1, "liveVersion": 1,
 				},
 				"version": map[string]any{
 					"id": "pv1", "slug": "vendors", "version": 1, "status": "live",
-					"source": "", "refs": []string{"vendor_id"},
+					"source": remoteSource, "refs": []string{"vendor_id"},
 				},
 			}})
 		default:
@@ -423,11 +424,24 @@ func TestProfilePullSynthesizesLegacyProfileAndProtectsLocalEdits(t *testing.T) 
 		}
 	})
 
+	// Pulling a profile with no synced code source fails instead of synthesizing legacy source.
+	_, err := invoke(t, "", "profile", "pull", "vendors")
+	require.ErrorContains(t, err, "no synced code version yet")
+	target := filepath.Join(defaultProfilesDir, "vendors.profile.ts")
+	require.NoFileExists(t, target)
+
+	remoteSource = `import { profile } from "@threadify/profiles";
+
+export default profile("vendors", {
+  name: "Vendors",
+  description: "Vendor profile",
+  refs: ["vendor_id"],
+});
+`
 	out, err := invoke(t, "", "profile", "pull", "vendors")
 	require.NoError(t, err)
 	require.Contains(t, out, "Pulled vendors v1 (live)")
 
-	target := filepath.Join(defaultProfilesDir, "vendors.profile.ts")
 	comp, err := compileProfileFile(target)
 	require.NoError(t, err)
 	require.Equal(t, "vendors", comp.Slug)

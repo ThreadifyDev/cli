@@ -240,7 +240,7 @@ func TestJobEndToEndCLICommands(t *testing.T) {
 		Edges: []flowGraphEdgeDTO{
 			{From: "input:orders:checkout", To: "step:orders:order_paid", Kind: "maps_to_step"},
 			{From: "step:orders:order_paid", To: "rule:orders:check_paid", Kind: "evaluates_rule", Label: "on"},
-			{From: "rule:orders:check_paid", To: "job:notify_slack", Kind: "triggers_job", Label: "triggerJob"},
+			{From: "rule:orders:check_paid", To: "job:notify_slack", Kind: "triggers_job", Label: "triggerStep"},
 			{From: "job:notify_slack", To: "step:orders:customer_notified", Kind: "records_step", Label: "job/notify_slack"},
 			{From: "step:orders:customer_notified", To: "rule:orders:check_notified", Kind: "evaluates_rule", Label: "on"},
 		},
@@ -319,7 +319,7 @@ export default job("notify_slack", {
 	// 7. Graph (ASCII tree & JSON)
 	graphText := run("", "job", "graph", "--rulebook", "orders")
 	require.Contains(t, graphText, "Flow graph (orders)")
-	require.Contains(t, graphText, "triggerJob")
+	require.Contains(t, graphText, "triggerStep")
 	require.Contains(t, graphText, "notify_slack")
 	require.Contains(t, graphText, "customer_notified")
 	require.Contains(t, graphText, "orders.check_notified")
