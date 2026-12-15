@@ -392,18 +392,20 @@ The remote is `https://github.com/ThreadifyDev/cli.git`.
 
 ## CI and releases
 
-`.github/workflows/cli.yml` runs on pull requests, main pushes and `vX.Y.Z` tags.
-Its native jobs use [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-It builds three archives with checksums, runs the packaged executable on native
-macOS/Linux/Windows runners, and runs CLI race tests. Before publishing, its
-integration job checks out the Engine, runs the Engine authentication suite with
+`.github/workflows/cli.yml` runs CLI race tests and packages the CLI and
+OpenTelemetry helper for all three platforms with checksums. Every run tests
+the packaged CLI on Linux and Windows. Release tags, manual runs, platform
+or packaging changes, and runs with missing Git history also test on Apple Silicon.
+
+With `THREADIFY_ENGINE_INTEGRATION=true`, the integration job checks out the
+Engine, runs the Engine authentication suite with
 PostgreSQL, and exercises the packaged CLI against a real compiled Engine using
 disposable PostgreSQL and a Registry fixture. Login approval, revocation,
 rulebooks, profiles, thread refs and integrity verification are covered.
 
 Configure repository variables `THREADIFY_ENGINE_REPOSITORY` (default
-`creativeJoe007/ThreadifyEngine`) and `THREADIFY_ENGINE_REF` (default `main`; pin
-a compatible commit for reproducible releases). For a private Engine repository,
+`ThreadifyDev/engine`) and `THREADIFY_ENGINE_REF` (default `main`). Pin a
+compatible commit for reproducible releases. For a private Engine repository,
 set a read-only `THREADIFY_ENGINE_READ_TOKEN` secret. This CLI needs an Engine
 revision with `/auth/cli/*`, `/v1/profiles/sync`, `/v1/entity-profiles` and
 support for `THREADIFY_E2E_CLI_BINARY` in the Engine E2E harness. Publish those

@@ -25,8 +25,12 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      smoke_matrix: ${{ steps.smoke.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -51,8 +55,13 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Standalone CLI tests
         run: go test -race ./... -count=1
-      - name: Test archive validation
+      - name: Test archive validation and runner selection
         run: python3 .github/scripts/test_cli_packaging.py
+      - name: Select native smoke runners
+        id: smoke
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/scripts/plan_cli_smoke.py >> "$GITHUB_OUTPUT"
       - name: Build and bundle client-only binaries
         env:
           CLI_VERSION: ${{ steps.version.outputs.version }}
@@ -69,17 +78,7 @@ jobs:
     needs: bundle
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            platform: linux_amd64
-            extension: tar.gz
-          - runner: macos-15
-            platform: darwin_arm64
-            extension: tar.gz
-          - runner: windows-latest
-            platform: windows_amd64
-            extension: zip
+      matrix: ${{ fromJSON(needs.bundle.outputs.smoke_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -169,6 +168,7 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       needs.bundle.result == 'success' && needs.native-smoke.result == 'success' &&
+      contains(needs.bundle.outputs.smoke_matrix, 'darwin_arm64') &&
       (needs.test.result == 'success' || needs.test.result == 'skipped')
     needs: [bundle, native-smoke, test]
     runs-on: ubuntu-latest
