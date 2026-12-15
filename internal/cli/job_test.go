@@ -99,8 +99,9 @@ func (e *fakeJobEngine) handler(t *testing.T) http.HandlerFunc {
 		case r.Method == "POST" && r.URL.Path == "/v1/jobs/sync":
 			var req jobSyncRequest
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			name := extractJobName(req.Source, req.Compiled)
-			steps := extractJobDeclaredSteps(req.Compiled)
+			d := parseDefinition(req.Source, req.Compiled, "job")
+			name := d.name
+			steps := d.callbackNames(d.field(d.options, "run"), "step")
 			hash := hashText(req.Source + "\x00" + req.Compiled)
 			wf, ok := e.jobs[name]
 			if !ok {
@@ -162,8 +163,9 @@ func (e *fakeJobEngine) handler(t *testing.T) http.HandlerFunc {
 				MockHTTP map[string]any `json:"mockHttp"`
 			}
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			name := extractJobName("", req.Compiled)
-			steps := extractJobDeclaredSteps(req.Compiled)
+			d := parseDefinition("", req.Compiled, "job")
+			name := d.name
+			steps := d.callbackNames(d.field(d.options, "run"), "step")
 			var testSteps []jobTestStepDTO
 			for i, s := range steps {
 				testSteps = append(testSteps, jobTestStepDTO{

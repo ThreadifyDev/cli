@@ -3,11 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
-
-	esbuild "github.com/evanw/esbuild/pkg/api"
 )
 
 type compiledWebhook struct {
@@ -34,61 +30,14 @@ func compileWebhookSource(source, filePath string) (compiledWebhook, error) {
 	if strings.TrimSpace(source) == "" {
 		return compiledWebhook{}, fmt.Errorf("webhook %q is empty", filePath)
 	}
-	if forbidden := detectForbiddenWebhookImport(source); forbidden != "" {
-		return compiledWebhook{}, forbiddenWebhookImportError(filePath, forbidden)
-	}
-	resolveDir := ""
-	sourceFile := filePath
-	if filePath != "" && filePath != "-" {
-		if abs, err := filepath.Abs(filePath); err == nil {
-			resolveDir = filepath.Dir(abs)
-			sourceFile = abs
-		}
-	}
-	res := esbuild.Build(esbuild.BuildOptions{
-		Stdin: &esbuild.StdinOptions{
-			Contents:   source,
-			ResolveDir: resolveDir,
-			Sourcefile: sourceFile,
-			Loader:     esbuild.LoaderTS,
-		},
-		Bundle:   true,
-		Write:    false,
-		Format:   esbuild.FormatCommonJS,
-		Target:   esbuild.ES2020,
-		Platform: esbuild.PlatformNeutral,
-		External: []string{"@threadify/webhooks"},
-		Plugins: []esbuild.Plugin{
-			{
-				Name: "forbid-other-threadify-packages",
-				Setup: func(build esbuild.PluginBuild) {
-					build.OnResolve(esbuild.OnResolveOptions{Filter: `^@threadify/(sdk|rules|profiles|jobs)(/.*)?$`}, func(args esbuild.OnResolveArgs) (esbuild.OnResolveResult, error) {
-						return esbuild.OnResolveResult{
-							Errors: []esbuild.Message{{
-								Text: forbiddenWebhookImportMessage(args.Path),
-							}},
-						}, nil
-					})
-				},
-			},
-		},
+	compiled, err := bundleDefinition(source, filePath, "webhooks", importPolicy{
+		blocked: []string{"sdk", "rules", "profiles", "jobs"},
+		message: forbiddenWebhookImportMessage,
 	})
-	if len(res.Errors) > 0 {
-		var msgs []string
-		for _, e := range res.Errors {
-			if e.Location != nil {
-				msgs = append(msgs, fmt.Sprintf("  line %d, column %d: %s", e.Location.Line, e.Location.Column, e.Text))
-			} else {
-				msgs = append(msgs, e.Text)
-			}
-		}
-		return compiledWebhook{}, fmt.Errorf("couldn't compile %s\n%s", relPath(filePath), strings.Join(msgs, "\n"))
+	if err != nil {
+		return compiledWebhook{}, err
 	}
-	if len(res.OutputFiles) == 0 {
-		return compiledWebhook{}, fmt.Errorf("compile %s: esbuild produced no output", filePath)
-	}
-	compiled := string(res.OutputFiles[0].Contents)
-	name := extractWebhookName(source, compiled)
+	name := parseDefinition(source, compiled, "webhook").name
 	return compiledWebhook{
 		File:     filePath,
 		Name:     name,
@@ -99,35 +48,4 @@ func compileWebhookSource(source, filePath string) (compiledWebhook, error) {
 
 func forbiddenWebhookImportMessage(pkg string) string {
 	return fmt.Sprintf(`webhooks cannot import %q; use "@threadify/webhooks" instead`, pkg)
-}
-
-func forbiddenWebhookImportError(filePath, pkg string) error {
-	return fmt.Errorf("compile %s: %s", filePath, forbiddenWebhookImportMessage(pkg))
-}
-
-var (
-	reWhForbiddenImportFrom    = regexp.MustCompile(`(?:^|[\s;}])from\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']`)
-	reWhForbiddenBareImport    = regexp.MustCompile(`(?:^|[\s;])import\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']`)
-	reWhForbiddenRequireImport = regexp.MustCompile(`require\s*\(\s*["'](@threadify/(?:sdk|rules|profiles|jobs)(?:/[^"']*)?)["']\s*\)`)
-	reWebhookName              = regexp.MustCompile(`(?:^|[^\w$])webhook\s*\)?\s*\(\s*["']([^"']+)["']`)
-)
-
-func detectForbiddenWebhookImport(source string) string {
-	stripped := stripJSComments(source)
-	for _, re := range []*regexp.Regexp{reWhForbiddenImportFrom, reWhForbiddenBareImport, reWhForbiddenRequireImport} {
-		if m := re.FindStringSubmatch(stripped); len(m) == 2 {
-			return m[1]
-		}
-	}
-	return ""
-}
-
-func extractWebhookName(source, compiled string) string {
-	if m := reWebhookName.FindStringSubmatch(compiled); len(m) == 2 {
-		return strings.TrimSpace(m[1])
-	}
-	if m := reWebhookName.FindStringSubmatch(stripJSComments(source)); len(m) == 2 {
-		return strings.TrimSpace(m[1])
-	}
-	return ""
 }

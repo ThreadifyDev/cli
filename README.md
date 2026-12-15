@@ -378,8 +378,14 @@ make test
 ./bin/threadify --help
 ```
 
-The runtime library dependencies are Gorilla WebSocket, YAML parsing, and embedded `esbuild`;
-HTTP, crypto, configuration and command parsing use the Go standard library.
+The CLI bundles TypeScript with embedded `esbuild` and reads the resulting
+JavaScript syntax tree with `tdewolff/parse`. Profiles, jobs and webhooks check
+restricted packages in esbuild's import records, including unused imports and
+dependencies of local helpers. Use `import type` or `export type` for declarations
+that should disappear during compilation.
+
+The CLI also uses Gorilla WebSocket and YAML parsing. HTTP, crypto, configuration
+and command parsing use the Go standard library.
 The bundle script rejects Engine runtime dependencies in the client build graph.
 
 The remote is `https://github.com/ThreadifyDev/cli.git`.

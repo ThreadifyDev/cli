@@ -315,17 +315,11 @@ func (c client) profileDiff(ctx context.Context, pos []string, against int, json
 		if local.Slug == "" {
 			return fmt.Errorf("could not determine profile slug from %s", pos[0])
 		}
-		var remote profileDetailDTO
-		if against > 0 {
-			remote, err = c.profileDefinition(ctx, local.Slug, against, "")
-		} else {
-			remote, err = c.profileDefinition(ctx, local.Slug, 0, "live")
-			if err != nil {
-				// Fall back to latest draft if no live version exists yet.
-				remote, err = c.profileDefinition(ctx, local.Slug, 0, "")
-			}
-		}
+		remote, err := diffBase(ctx, local.Slug, against, c.profileDefinition)
 		if err != nil {
+			return err
+		}
+		if remote == nil {
 			aLabel = fmt.Sprintf("%s (not on Engine)", local.Slug)
 			aSource = ""
 		} else {

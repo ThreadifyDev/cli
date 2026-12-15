@@ -516,18 +516,11 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 		if local.Name == "" {
 			return fmt.Errorf("could not determine rulebook name from %s", pos[0])
 		}
-		var remote rulebookDetailDTO
-		if against > 0 {
-			remote, err = c.fetchRulebookVersion(ctx, local.Name, against, "")
-		} else {
-			remote, err = c.fetchRulebookVersion(ctx, local.Name, 0, "live")
-			if err != nil {
-				// Fall back to latest draft if no live version exists yet.
-				remote, err = c.fetchRulebookVersion(ctx, local.Name, 0, "")
-			}
-		}
+		remote, err := diffBase(ctx, local.Name, against, c.fetchRulebookVersion)
 		if err != nil {
-			// New local rulebook not yet on Engine.
+			return err
+		}
+		if remote == nil {
 			aLabel = fmt.Sprintf("%s (not on Engine)", local.Name)
 			aSource = ""
 		} else {

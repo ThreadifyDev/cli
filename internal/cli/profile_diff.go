@@ -16,8 +16,9 @@ type profileDiffSummary struct {
 func summarizeProfileDiff(beforeSource, afterSource string) profileDiffSummary {
 	var s profileDiffSummary
 
-	beforeRefs := toSet(extractProfileRefs(beforeSource))
-	afterRefs := toSet(extractProfileRefs(afterSource))
+	before, after := profileMetadata(beforeSource, ""), profileMetadata(afterSource, "")
+	beforeRefs := toSet(before.refs)
+	afterRefs := toSet(after.refs)
 	for r := range afterRefs {
 		if !beforeRefs[r] {
 			s.RefsAdded = append(s.RefsAdded, r)
@@ -31,8 +32,8 @@ func summarizeProfileDiff(beforeSource, afterSource string) profileDiffSummary {
 	sort.Strings(s.RefsAdded)
 	sort.Strings(s.RefsRemoved)
 
-	_, beforeMetrics := extractProfileMetricsMap(beforeSource)
-	_, afterMetrics := extractProfileMetricsMap(afterSource)
+	beforeMetrics := before.metrics
+	afterMetrics := after.metrics
 	for k, afterVal := range afterMetrics {
 		beforeVal, ok := beforeMetrics[k]
 		if !ok {
@@ -50,8 +51,8 @@ func summarizeProfileDiff(beforeSource, afterSource string) profileDiffSummary {
 	sort.Strings(s.MetricsRemoved)
 	sort.Strings(s.MetricsChanged)
 
-	beforeOverview := extractProfileOverviewSection(beforeSource)
-	afterOverview := extractProfileOverviewSection(afterSource)
+	beforeOverview := before.overview
+	afterOverview := after.overview
 	switch {
 	case beforeOverview == "" && afterOverview != "":
 		s.OverviewChange = "added"

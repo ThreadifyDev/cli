@@ -15,8 +15,9 @@ type ruleDiffSummary struct {
 }
 
 func summarizeRuleDiff(beforeSource, afterSource string) ruleDiffSummary {
-	beforeRules := toSet(extractRuleNames(beforeSource))
-	afterRules := toSet(extractRuleNames(afterSource))
+	before, after := ruleMetadata(beforeSource, ""), ruleMetadata(afterSource, "")
+	beforeRules := toSet(before.rules)
+	afterRules := toSet(after.rules)
 	var s ruleDiffSummary
 	for r := range afterRules {
 		if !beforeRules[r] {
@@ -31,8 +32,8 @@ func summarizeRuleDiff(beforeSource, afterSource string) ruleDiffSummary {
 	sort.Strings(s.RulesAdded)
 	sort.Strings(s.RulesRemoved)
 
-	beforeImps := importMap(extractRulebookImports(beforeSource))
-	afterImps := importMap(extractRulebookImports(afterSource))
+	beforeImps := importMap(before.imports)
+	afterImps := importMap(after.imports)
 	for name, afterSpec := range afterImps {
 		beforeSpec, ok := beforeImps[name]
 		if !ok {

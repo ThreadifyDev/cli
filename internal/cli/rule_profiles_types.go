@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,14 +20,6 @@ type profileTypeSummary struct {
 	LiveVersion *int
 	Metrics     []profileMetricTypeSummary
 }
-
-var (
-	reProfileNameField     = regexp.MustCompile(`(?:^|[^\w$])name\s*:\s*["']([^"']+)["']`)
-	reMetricLabelField     = regexp.MustCompile(`(?:^|[^\w$])label\s*:\s*["']([^"']+)["']`)
-	reMetricUnitField      = regexp.MustCompile(`(?:^|[^\w$])unit\s*:\s*["']([^"']+)["']`)
-	reUnsupportedDecisionM = regexp.MustCompile(`(?:\bquery\.(?:threads|violations|substeps)\s*\(|\bagg\.(?:sum|avg|min|max|rate|percentile)\s*\(|\.(?:groupBy|having|orderBy|limit)\s*\(|\bcol\.(?:context|contextNumber|contextBool|payload|payloadNumber|payloadBool|service|startedAt|finishedAt|durationMs)\b|\bhasViolation\s*\()`)
-	reDecisionStepCount    = regexp.MustCompile(`\bquery\.steps\s*\(.*\bagg\.(?:count|countDistinct)\s*\(`)
-)
 
 func (c client) listProfileTypeSummaries(ctx context.Context) ([]profileTypeSummary, error) {
 	const page = 200
@@ -167,38 +158,13 @@ func discoverLocalProfileSummaries(projectDir string) []profileTypeSummary {
 		if err != nil {
 			return nil
 		}
-		src := string(raw)
-		slug := extractProfileSlug(src, "")
-		if slug == "" {
-			return nil
-		}
-		stripped := stripJSComments(src)
-		name := firstSubmatch(reProfileNameField, stripped)
-		keys, vals := extractProfileMetricsMap(src)
-		var metrics []profileMetricTypeSummary
-		for _, k := range keys {
-			body := vals[k]
-			if !reUnsupportedDecisionM.MatchString(body) && reDecisionStepCount.MatchString(body) {
-				metrics = append(metrics, profileMetricTypeSummary{
-					Key:   k,
-					Label: firstSubmatch(reMetricLabelField, body),
-					Unit:  firstSubmatch(reMetricUnitField, body),
-				})
-			}
-		}
-		if len(metrics) > 0 {
-			out = append(out, profileTypeSummary{Slug: slug, Name: name, Refs: extractProfileRefs(src), Metrics: metrics})
+		profile := profileMetadata(string(raw), "")
+		if profile.slug != "" && len(profile.eligible) > 0 {
+			out = append(out, profileTypeSummary{Slug: profile.slug, Name: profile.name, Refs: profile.refs, Metrics: profile.eligible})
 		}
 		return nil
 	})
 	return out
-}
-
-func firstSubmatch(re *regexp.Regexp, s string) string {
-	if m := re.FindStringSubmatch(s); len(m) >= 2 {
-		return strings.TrimSpace(m[1])
-	}
-	return ""
 }
 
 func generateRulebookProfilesDTS(profiles []profileTypeSummary) string {

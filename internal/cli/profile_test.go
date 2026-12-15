@@ -119,7 +119,7 @@ func TestCompileProfileRejectsForbiddenThreadifyImports(t *testing.T) {
 		})
 	}
 
-	// Transitive import via a local helper file is also rejected by the esbuild plugin.
+	// Transitive imports are checked in each bundled input's metadata.
 	helperPath := filepath.Join(dir, "helper.ts")
 	require.NoError(t, os.WriteFile(helperPath, []byte(`import { rulebook } from "@threadify/rules"; export const bad = rulebook;`), 0644))
 	transitivePath := filepath.Join(dir, "transitive.profile.ts")
@@ -127,6 +127,10 @@ func TestCompileProfileRejectsForbiddenThreadifyImports(t *testing.T) {
 	_, err := compileProfileFile(transitivePath)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "@threadify/rules")
+	require.ErrorContains(t, err, "helper.ts")
+	require.NoError(t, os.WriteFile(helperPath, []byte(`import { unused } from "@threadify/sdk"; export const bad = 1;`), 0644))
+	_, err = compileProfileFile(transitivePath)
+	require.ErrorContains(t, err, "@threadify/sdk")
 
 	// Comments mentioning @threadify/sdk or @threadify/rules are allowed.
 	commentPath := filepath.Join(dir, "comment.profile.ts")

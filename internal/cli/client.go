@@ -154,6 +154,15 @@ func (c client) request(ctx context.Context, method, path, contentType string, b
 	return data, nil
 }
 
+type graphQLError struct {
+	Message    string `json:"message"`
+	Extensions struct {
+		Status int `json:"status"`
+	} `json:"extensions"`
+}
+
+func (e *graphQLError) Error() string { return "GraphQL: " + e.Message }
+
 func (c client) graphql(ctx context.Context, query string, variables map[string]any) (json.RawMessage, error) {
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -165,15 +174,15 @@ func (c client) graphql(ctx context.Context, query string, variables map[string]
 	}
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
+		Errors []graphQLError  `json:"errors"`
 	}
 	if err = json.Unmarshal(data, &envelope); err != nil {
 		return nil, err
 	}
 	if len(envelope.Errors) > 0 {
-		return nil, fmt.Errorf("GraphQL: %s", redact(envelope.Errors[0].Message, c.key))
+		first := envelope.Errors[0]
+		first.Message = redact(first.Message, c.key)
+		return nil, &first
 	}
 	if len(envelope.Data) == 0 {
 		return nil, fmt.Errorf("GraphQL response has no data")

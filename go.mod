@@ -6,6 +6,7 @@ require (
 	github.com/evanw/esbuild v0.28.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/stretchr/testify v1.11.1
+	github.com/tdewolff/parse/v2 v2.25.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

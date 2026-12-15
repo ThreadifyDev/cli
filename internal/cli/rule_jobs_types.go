@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -18,12 +17,6 @@ type jobTypeSummary struct {
 	Description string
 	InputSchema json.RawMessage
 }
-
-var (
-	reJobCallName      = regexp.MustCompile(`\bjob\s*\(\s*["']([^"']+)["']`)
-	reJobCallDesc      = regexp.MustCompile(`\bdescription\s*:\s*["']([^"']+)["']`)
-	reTriggerStepUsage = regexp.MustCompile(`\btriggerStep\s*\(\s*["']([^"']+)["']`)
-)
 
 func (c client) listJobTypeSummaries(ctx context.Context) ([]jobTypeSummary, error) {
 	const page = 200
@@ -81,20 +74,10 @@ func discoverLocalJobSummaries(projectDir string) []jobTypeSummary {
 		if err != nil {
 			return nil
 		}
-		src := string(raw)
-		m := reJobCallName.FindStringSubmatch(src)
-		if len(m) < 2 {
-			return nil
+		def := parseDefinition(string(raw), "", "job")
+		if def.name != "" {
+			out = append(out, jobTypeSummary{Name: def.name, Description: def.text(def.field(def.options, "description"))})
 		}
-		name := strings.TrimSpace(m[1])
-		if name == "" {
-			return nil
-		}
-		desc := ""
-		if dm := reJobCallDesc.FindStringSubmatch(src); len(dm) >= 2 {
-			desc = strings.TrimSpace(dm[1])
-		}
-		out = append(out, jobTypeSummary{Name: name, Description: desc})
 		return nil
 	})
 	return out
@@ -236,21 +219,23 @@ func schemaFieldToTS(node any) string {
 }
 
 func extractTriggeredJobNames(source string) []string {
-	matches := reTriggerStepUsage.FindAllStringSubmatch(source, -1)
-	seen := make(map[string]struct{}, len(matches))
+	d := parseDefinition(source, "", "rulebook")
+	seen := map[string]bool{}
+	for _, call := range d.calls {
+		switch d.path(call.X) {
+		case "buildRule":
+			for _, job := range d.callbackNames(d.field(arg(call, 1), "check"), "triggerStep") {
+				seen[job] = true
+			}
+		case "ctx.triggerStep", "triggerStep": // unbound calls in source snippets
+			if name := d.text(arg(call, 0)); name != "" {
+				seen[name] = true
+			}
+		}
+	}
 	var out []string
-	for _, m := range matches {
-		if len(m) < 2 {
-			continue
-		}
-		name := strings.TrimSpace(m[1])
-		if name == "" {
-			continue
-		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			out = append(out, name)
-		}
+	for name := range seen {
+		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
