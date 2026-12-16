@@ -6,16 +6,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/ThreadifyDev/cli/internal/sdkpb"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 func setup(t *testing.T, handler http.HandlerFunc) string {
@@ -218,47 +227,388 @@ func TestBadArgumentsMakeNoRequests(t *testing.T) {
 	require.Zero(t, hits)
 }
 
-func TestWebSocketAuthenticationAndNotificationFiltering(t *testing.T) {
-	setup(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/proxy/threads", r.URL.Path)
-		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		require.NoError(t, err)
-		defer conn.Close()
-		var connect map[string]any
-		require.NoError(t, conn.ReadJSON(&connect))
-		require.Equal(t, "test-private-key", connect["apiKey"])
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
-		var command map[string]any
-		require.NoError(t, conn.ReadJSON(&command))
-		require.Equal(t, "startThread", command["action"])
-		require.Equal(t, "ORD-1001", command["refs"].(map[string]any)["order_id"])
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "notification"}))
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "startThread", "status": "success", "threadId": "123"}))
+type recordedGRPCCall struct {
+	Method    string
+	SessionID string
+	Req       proto.Message
+}
+
+type fakeGRPCEngine struct {
+	mu       sync.Mutex
+	calls    []recordedGRPCCall
+	rawPaths []string
+	sessions map[string]bool
+	seq      atomic.Int64
+	apiKey   string
+
+	onConnect         func(ctx context.Context, req *sdkpb.ConnectRequest) (*sdkpb.OperationResponse, error)
+	onStartThread     func(ctx context.Context, req *sdkpb.StartThreadRequest, sessionID string) (*sdkpb.OperationResponse, error)
+	onAddRefs         func(ctx context.Context, req *sdkpb.AddRefsRequest, sessionID string) (*sdkpb.OperationResponse, error)
+	onCloseThread     func(ctx context.Context, req *sdkpb.CloseThreadRequest, sessionID string) (*sdkpb.OperationResponse, error)
+	onCloseConnection func(ctx context.Context, req *sdkpb.EmptyRequest, sessionID string) (*sdkpb.OperationResponse, error)
+}
+
+func newFakeGRPCEngine() *fakeGRPCEngine {
+	return &fakeGRPCEngine{
+		apiKey:   "test-private-key",
+		sessions: make(map[string]bool),
+	}
+}
+
+func incomingSession(ctx context.Context) string {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return ""
+	}
+	vals := md.Get(sessionMetadataKey)
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func mustStruct(t *testing.T, m map[string]any) *structpb.Struct {
+	t.Helper()
+	s, err := structpb.NewStruct(m)
+	require.NoError(t, err)
+	return s
+}
+
+func (e *fakeGRPCEngine) recordCall(method, sid string, req proto.Message) {
+	e.mu.Lock()
+	e.calls = append(e.calls, recordedGRPCCall{
+		Method:    method,
+		SessionID: sid,
+		Req:       proto.Clone(req),
 	})
+	e.mu.Unlock()
+}
+
+func (e *fakeGRPCEngine) recordRawPath(p string) {
+	e.mu.Lock()
+	e.rawPaths = append(e.rawPaths, p)
+	e.mu.Unlock()
+}
+
+func (e *fakeGRPCEngine) snapshotRawPaths() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, len(e.rawPaths))
+	copy(out, e.rawPaths)
+	return out
+}
+
+func (e *fakeGRPCEngine) countMethod(method string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, c := range e.calls {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *fakeGRPCEngine) activeSessions() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.sessions)
+}
+
+func (e *fakeGRPCEngine) validateSession(ctx context.Context) (string, error) {
+	sid := incomingSession(ctx)
+	e.mu.Lock()
+	ok := sid != "" && e.sessions[sid]
+	e.mu.Unlock()
+	if !ok {
+		return sid, status.Error(codes.Unauthenticated, "RPC session missing or expired")
+	}
+	return sid, nil
+}
+
+func (e *fakeGRPCEngine) grpcServer() *grpc.Server {
+	srv := grpc.NewServer()
+	desc := grpc.ServiceDesc{
+		ServiceName: grpcService,
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "Connect",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.ConnectRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					e.recordCall("Connect", "", req)
+					if e.onConnect != nil {
+						return e.onConnect(ctx, req)
+					}
+					if req.GetApiKey() != e.apiKey {
+						return &sdkpb.OperationResponse{Status: "error", Message: "invalid api key: " + req.GetApiKey()}, nil
+					}
+					sid := fmt.Sprintf("sess-%d", e.seq.Add(1))
+					e.mu.Lock()
+					e.sessions[sid] = true
+					e.mu.Unlock()
+					return &sdkpb.OperationResponse{Status: "success", SessionId: sid}, nil
+				},
+			},
+			{
+				MethodName: "StartThread",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.StartThreadRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					sid, err := e.validateSession(ctx)
+					e.recordCall("StartThread", sid, req)
+					if err != nil {
+						return nil, err
+					}
+					if e.onStartThread != nil {
+						return e.onStartThread(ctx, req, sid)
+					}
+					return &sdkpb.OperationResponse{Status: "success"}, nil
+				},
+			},
+			{
+				MethodName: "AddRefs",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.AddRefsRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					sid, err := e.validateSession(ctx)
+					e.recordCall("AddRefs", sid, req)
+					if err != nil {
+						return nil, err
+					}
+					if e.onAddRefs != nil {
+						return e.onAddRefs(ctx, req, sid)
+					}
+					return &sdkpb.OperationResponse{Status: "success"}, nil
+				},
+			},
+			{
+				MethodName: "CloseThread",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.CloseThreadRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					sid, err := e.validateSession(ctx)
+					e.recordCall("CloseThread", sid, req)
+					if err != nil {
+						return nil, err
+					}
+					if e.onCloseThread != nil {
+						return e.onCloseThread(ctx, req, sid)
+					}
+					return &sdkpb.OperationResponse{Status: "success"}, nil
+				},
+			},
+			{
+				MethodName: "CloseConnection",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.EmptyRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					sid := incomingSession(ctx)
+					e.recordCall("CloseConnection", sid, req)
+					e.mu.Lock()
+					delete(e.sessions, sid)
+					e.mu.Unlock()
+					if e.onCloseConnection != nil {
+						return e.onCloseConnection(ctx, req, sid)
+					}
+					return &sdkpb.OperationResponse{Status: "success"}, nil
+				},
+			},
+		},
+	}
+	srv.RegisterService(&desc, e)
+	return srv
+}
+
+func setupGRPC(t *testing.T, eng *fakeGRPCEngine, restHandler http.HandlerFunc) string {
+	t.Helper()
+	gs := eng.grpcServer()
+	strippedGRPC := http.StripPrefix("/proxy", gs)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/proxy/"+grpcService+"/") {
+			eng.recordRawPath(r.URL.Path)
+			strippedGRPC.ServeHTTP(w, r)
+			return
+		}
+		if restHandler != nil {
+			restHandler(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	httpSrv := &http.Server{
+		Handler:   handler,
+		Protocols: protocols,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = httpSrv.Serve(ln) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+		gs.Stop()
+		_ = ln.Close()
+	})
+	baseURL := "http://" + ln.Addr().String()
+	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(t.TempDir(), "cli.yaml"))
+	t.Setenv("THREADIFY_ENGINE_URL", baseURL+"/proxy")
+	t.Setenv("THREADIFY_API_KEY", "test-private-key")
+	return baseURL
+}
+
+func TestParseGRPCTarget(t *testing.T) {
+	target, prefix, creds, err := parseGRPCTarget("http://engine.local/proxy/")
+	require.NoError(t, err)
+	require.Equal(t, "dns:///engine.local:80", target)
+	require.Equal(t, "/proxy", prefix)
+	require.Equal(t, "insecure", creds.Info().SecurityProtocol)
+
+	target, prefix, creds, err = parseGRPCTarget("https://engine.local")
+	require.NoError(t, err)
+	require.Equal(t, "dns:///engine.local:443", target)
+	require.Equal(t, "", prefix)
+	require.Equal(t, "tls", creds.Info().SecurityProtocol)
+
+	target, prefix, _, err = parseGRPCTarget("http://127.0.0.1:8080/v1/proxy")
+	require.NoError(t, err)
+	require.Equal(t, "dns:///127.0.0.1:8080", target)
+	require.Equal(t, "/v1/proxy", prefix)
+
+	for _, bad := range []string{
+		"ftp://engine.local",
+		"http://user:pass@engine.local",
+		"http://engine.local?key=1",
+		"http://engine.local#frag",
+		"http://engine.local:",
+		"http://engine.local:99999",
+		"http://",
+	} {
+		_, _, _, err = parseGRPCTarget(bad)
+		require.Error(t, err, bad)
+	}
+}
+
+func TestGRPCAuthenticationAndThreadOperations(t *testing.T) {
+	eng := newFakeGRPCEngine()
+	eng.onStartThread = func(ctx context.Context, req *sdkpb.StartThreadRequest, sid string) (*sdkpb.OperationResponse, error) {
+		require.Equal(t, "ORD-1001", req.GetRefs()["order_id"])
+		require.Empty(t, req.GetThreadKey())
+		return &sdkpb.OperationResponse{
+			Status: "success",
+			Data:   mustStruct(t, map[string]any{"action": "startThread", "status": "success", "threadId": "123"}),
+		}, nil
+	}
+	eng.onAddRefs = func(ctx context.Context, req *sdkpb.AddRefsRequest, sid string) (*sdkpb.OperationResponse, error) {
+		require.Equal(t, "123", req.GetThreadId())
+		require.Equal(t, "C-7", req.GetRefs()["customer_id"])
+		return &sdkpb.OperationResponse{
+			Status: "success",
+			Data:   mustStruct(t, map[string]any{"action": "addRefs", "status": "success", "threadId": "123", "message": "References added"}),
+		}, nil
+	}
+	setupGRPC(t, eng, nil)
+
 	output, err := invoke(t, "", "threads", "start", "--refs", `{"order_id":"ORD-1001"}`, "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"threadId": "123"`)
+	require.Equal(t, []string{
+		"/proxy/threadify.v1.ThreadifyService/Connect",
+		"/proxy/threadify.v1.ThreadifyService/StartThread",
+		"/proxy/threadify.v1.ThreadifyService/CloseConnection",
+	}, eng.snapshotRawPaths())
+	require.Zero(t, eng.activeSessions())
+
+	output, err = invoke(t, "", "threads", "add-refs", "--id", "123", "--refs", `{"customer_id":"C-7"}`, "--json")
+	require.NoError(t, err)
+	require.Contains(t, output, `"threadId": "123"`)
+	require.Contains(t, output, `"message": "References added"`)
+	require.Equal(t, 1, eng.countMethod("AddRefs"))
+	require.Equal(t, 2, eng.countMethod("CloseConnection"))
+	require.Zero(t, eng.activeSessions())
 }
 
-func TestWebSocketTimeoutAndFailure(t *testing.T) {
-	for _, mode := range []string{"error", "timeout"} {
-		t.Run(mode, func(t *testing.T) {
-			setup(t, func(w http.ResponseWriter, r *http.Request) {
-				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-				require.NoError(t, err)
-				defer conn.Close()
-				var message any
-				_ = conn.ReadJSON(&message)
-				if mode == "error" {
-					_ = conn.WriteJSON(map[string]any{"action": "connect", "status": "error", "message": "denied"})
-				} else {
-					time.Sleep(100 * time.Millisecond)
-				}
-			})
-			_, err := invoke(t, "", "threads", "start", "--timeout", "50ms")
-			require.Error(t, err)
-		})
-	}
+func TestGRPCTimeoutAndFailure(t *testing.T) {
+	t.Run("connect_error", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		eng.onConnect = func(ctx context.Context, req *sdkpb.ConnectRequest) (*sdkpb.OperationResponse, error) {
+			return &sdkpb.OperationResponse{Status: "error", Message: "test-private-key denied"}, nil
+		}
+		setupGRPC(t, eng, nil)
+		_, err := invoke(t, "", "threads", "start", "--timeout", "1s")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "[redacted] denied")
+		require.NotContains(t, err.Error(), "test-private-key")
+		require.Zero(t, eng.countMethod("StartThread"))
+	})
+
+	t.Run("connect_grpc_error", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		eng.onConnect = func(ctx context.Context, req *sdkpb.ConnectRequest) (*sdkpb.OperationResponse, error) {
+			return nil, status.Error(codes.Unauthenticated, "test-private-key rejected")
+		}
+		setupGRPC(t, eng, nil)
+		_, err := invoke(t, "", "threads", "start", "--timeout", "1s")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "test-private-key")
+		require.Zero(t, eng.countMethod("StartThread"))
+	})
+
+	t.Run("empty_session", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		eng.onConnect = func(ctx context.Context, req *sdkpb.ConnectRequest) (*sdkpb.OperationResponse, error) {
+			return &sdkpb.OperationResponse{Status: "success"}, nil
+		}
+		setupGRPC(t, eng, nil)
+		_, err := invoke(t, "", "threads", "start", "--timeout", "1s")
+		require.ErrorContains(t, err, "empty session ID")
+		require.Zero(t, eng.countMethod("StartThread"))
+	})
+
+	t.Run("operation_error", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		eng.onStartThread = func(ctx context.Context, req *sdkpb.StartThreadRequest, sid string) (*sdkpb.OperationResponse, error) {
+			return &sdkpb.OperationResponse{Status: "error", Message: "test-private-key forbidden"}, nil
+		}
+		setupGRPC(t, eng, nil)
+		_, err := invoke(t, "", "threads", "start", "--timeout", "1s")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "[redacted] forbidden")
+		require.NotContains(t, err.Error(), "test-private-key")
+		require.Equal(t, 1, eng.countMethod("CloseConnection"))
+		require.Zero(t, eng.activeSessions())
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		eng.onStartThread = func(ctx context.Context, req *sdkpb.StartThreadRequest, sid string) (*sdkpb.OperationResponse, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+				return &sdkpb.OperationResponse{Status: "success"}, nil
+			}
+		}
+		setupGRPC(t, eng, nil)
+		_, err := invoke(t, "", "threads", "start", "--timeout", "50ms")
+		require.Error(t, err)
+		require.Equal(t, 1, eng.countMethod("StartThread"))
+	})
 }
 
 func TestBrowserLoginAndLogout(t *testing.T) {
@@ -306,34 +656,45 @@ func TestBrowserLoginAndLogout(t *testing.T) {
 }
 
 func TestKeyedThreadCreateAndResume(t *testing.T) {
-	calls := 0
-	setup(t, func(w http.ResponseWriter, r *http.Request) {
-		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		require.NoError(t, err)
-		defer conn.Close()
-		var connect, command map[string]any
-		require.NoError(t, conn.ReadJSON(&connect))
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
-		require.NoError(t, conn.ReadJSON(&command))
-		require.Equal(t, "thread", command["action"])
-		require.Equal(t, "order:123", command["threadKey"])
-		if calls == 0 {
-			require.Equal(t, "checkout:1", command["rulebookName"])
+	var calls atomic.Int32
+	eng := newFakeGRPCEngine()
+	eng.onStartThread = func(ctx context.Context, req *sdkpb.StartThreadRequest, sid string) (*sdkpb.OperationResponse, error) {
+		require.Equal(t, "order:123", req.GetThreadKey())
+		if calls.Add(1) == 1 {
+			require.Equal(t, "checkout:1", req.GetRulebookName())
+			require.Equal(t, "Order", req.GetLabel())
+			require.Empty(t, req.GetRole())
+			require.Empty(t, req.GetRefs())
+			require.Empty(t, req.GetTags())
 		} else {
-			for _, field := range []string{"rulebookName", "label", "refs", "tags", "role"} {
-				require.NotContains(t, command, field)
-			}
+			require.Empty(t, req.GetRulebookName())
+			require.Empty(t, req.GetLabel())
+			require.Empty(t, req.GetRole())
+			require.Empty(t, req.GetRefs())
+			require.Empty(t, req.GetTags())
 		}
-		calls++
-		require.NoError(t, conn.WriteJSON(map[string]any{"action": "thread", "status": "success", "threadId": "internal", "threadKey": "order:123", "rulebookName": "checkout", "rulebookVersion": 1}))
-	})
+		return &sdkpb.OperationResponse{
+			Status: "success",
+			Data: mustStruct(t, map[string]any{
+				"action":          "startThread",
+				"status":          "success",
+				"threadId":        "internal",
+				"threadKey":       "order:123",
+				"rulebookName":    "checkout",
+				"rulebookVersion": 1,
+			}),
+		}, nil
+	}
+	setupGRPC(t, eng, nil)
+
 	output, err := invoke(t, "", "threads", "resolve", "--thread-key", " order:123 ", "--rulebook", "checkout:1", "--label", "Order", "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"threadId": "internal"`)
 	output, err = invoke(t, "", "threads", "resolve", "--thread-key", "order:123", "--json")
 	require.NoError(t, err)
 	require.Contains(t, output, `"rulebookVersion": 1`)
-	require.Equal(t, 2, calls)
+	require.Equal(t, int32(2), calls.Load())
+	require.Zero(t, eng.activeSessions())
 }
 
 func TestInvalidThreadKeysMakeNoRequests(t *testing.T) {
@@ -574,11 +935,12 @@ func TestThreadsDeleteBatchLoopAndIncludeRunning(t *testing.T) {
 	require.Equal(t, 1, call)
 }
 
-func TestThreadsCloseRESTAnd403WebSocketFallback(t *testing.T) {
+func TestThreadsCloseRESTAnd403GRPCFallback(t *testing.T) {
 	t.Run("REST 200 with reason and default status", func(t *testing.T) {
 		var method, path string
 		var body map[string]any
-		setup(t, func(w http.ResponseWriter, r *http.Request) {
+		eng := newFakeGRPCEngine()
+		setupGRPC(t, eng, func(w http.ResponseWriter, r *http.Request) {
 			method, path = r.Method, r.URL.EscapedPath()
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			json.NewEncoder(w).Encode(map[string]any{"threadId": "thr/1", "status": body["status"]})
@@ -590,50 +952,47 @@ func TestThreadsCloseRESTAnd403WebSocketFallback(t *testing.T) {
 		require.Equal(t, "cancelled", body["status"])
 		require.Equal(t, "stuck job", body["reason"])
 		require.Contains(t, output, `"status": "cancelled"`)
+		require.Zero(t, eng.countMethod("CloseThread"))
 	})
 
-	t.Run("HTTP 403 falls back to WebSocket threadEnd", func(t *testing.T) {
-		restCalls := 0
-		wsCalls := 0
-		setup(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/proxy/v1/threads/thr-2/end" {
-				restCalls++
-				http.Error(w, "missing thread.end permission", http.StatusForbidden)
-				return
-			}
-			require.Equal(t, "/proxy/threads", r.URL.Path)
-			wsCalls++
-			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-			require.NoError(t, err)
-			defer conn.Close()
-			var connect, command map[string]any
-			require.NoError(t, conn.ReadJSON(&connect))
-			require.NoError(t, conn.WriteJSON(map[string]any{"action": "connect", "status": "success"}))
-			require.NoError(t, conn.ReadJSON(&command))
-			require.Equal(t, "threadEnd", command["action"])
-			require.Equal(t, "thr-2", command["threadId"])
-			require.Equal(t, "completed", command["status"])
-			require.Equal(t, "done", command["reason"])
-			require.NoError(t, conn.WriteJSON(map[string]any{"action": "threadEnd", "status": "success", "threadId": "thr-2"}))
+	t.Run("HTTP 403 falls back to gRPC CloseThread", func(t *testing.T) {
+		var restCalls atomic.Int32
+		eng := newFakeGRPCEngine()
+		eng.onCloseThread = func(ctx context.Context, req *sdkpb.CloseThreadRequest, sid string) (*sdkpb.OperationResponse, error) {
+			require.Equal(t, "thr-2", req.GetThreadId())
+			require.Equal(t, "completed", req.GetStatus())
+			require.Equal(t, "done", req.GetReason())
+			return &sdkpb.OperationResponse{
+				Status: "success",
+				Data: mustStruct(t, map[string]any{
+					"action":   "threadEnd",
+					"status":   "success",
+					"threadId": "thr-2",
+				}),
+			}, nil
+		}
+		setupGRPC(t, eng, func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/proxy/v1/threads/thr-2/end", r.URL.Path)
+			restCalls.Add(1)
+			http.Error(w, "missing thread.end permission", http.StatusForbidden)
 		})
 		output, err := invoke(t, "", "threads", "close", "--id", "thr-2", "--status", "completed", "--reason", "done", "--json")
 		require.NoError(t, err)
-		require.Equal(t, 1, restCalls)
-		require.Equal(t, 1, wsCalls)
+		require.Equal(t, int32(1), restCalls.Load())
+		require.Equal(t, 1, eng.countMethod("CloseThread"))
+		require.Equal(t, 1, eng.countMethod("CloseConnection"))
+		require.Zero(t, eng.activeSessions())
 		require.Contains(t, output, `"threadId": "thr-2"`)
 	})
 
-	t.Run("non-403 error does not fall back to WebSocket", func(t *testing.T) {
-		wsCalls := 0
-		setup(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/proxy/threads" {
-				wsCalls++
-				return
-			}
+	t.Run("non-403 error does not fall back to gRPC", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		setupGRPC(t, eng, func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not found", http.StatusNotFound)
 		})
 		_, err := invoke(t, "", "threads", "close", "--id", "thr-404")
 		require.ErrorContains(t, err, "Engine HTTP 404")
-		require.Zero(t, wsCalls)
+		require.Zero(t, eng.countMethod("Connect"))
+		require.Zero(t, eng.countMethod("CloseThread"))
 	})
 }

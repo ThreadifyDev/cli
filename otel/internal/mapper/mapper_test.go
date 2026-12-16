@@ -118,3 +118,107 @@ func TestMapperDefaultDenyTickedMarkedAndStrip(t *testing.T) {
 		t.Fatalf("expected 3 tallied operations, got %d", len(snap))
 	}
 }
+
+func TestMapperServiceScopedStripRefsAndAdvanced(t *testing.T) {
+	cfg := config.Config{
+		StripAttributes: []string{"http.request.header.authorization"},
+		Refs: map[string]string{
+			"customer.id": "customer_id",
+			"account.id":  "account_id",
+		},
+		Services: map[string]config.ServiceConfig{
+			"payments": {
+				StripAttributes: []string{"card.last4"},
+				Refs: map[string]string{
+					"payment.id": "payment_id",
+					"account.id": "billing_account_id",
+				},
+				Advanced: policy.AdvancedPatterns{
+					Include: []string{"POST /charges*"},
+				},
+			},
+		},
+		Rows: []policy.OperationRule{
+			{Service: "billing", Operation: "POST /charges", Ticked: true, StepName: "billing_charge"},
+		},
+	}
+	compiled, err := cfg.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := tally.NewStore(24)
+	m := New(cfg, compiled, ts)
+
+	req := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{
+			{
+				Resource: &resourcepb.Resource{
+					Attributes: []*commonpb.KeyValue{strAttr("service.name", "payments")},
+				},
+				ScopeSpans: []*tracepb.ScopeSpans{{
+					Spans: []*tracepb.Span{{
+						TraceId: []byte{2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+						SpanId:  []byte{1, 1, 1, 1, 1, 1, 1, 1},
+						Name:    "POST /charges",
+						Attributes: []*commonpb.KeyValue{
+							strAttr("customer.id", "CUST-1"),
+							strAttr("payment.id", "PAY-9"),
+							strAttr("account.id", "ACC-5"),
+							strAttr("card.last4", "4242"),
+							strAttr("http.request.header.authorization", "Bearer secret"),
+						},
+					}},
+				}},
+			},
+			{
+				Resource: &resourcepb.Resource{
+					Attributes: []*commonpb.KeyValue{strAttr("service.name", "billing")},
+				},
+				ScopeSpans: []*tracepb.ScopeSpans{{
+					Spans: []*tracepb.Span{{
+						TraceId: []byte{3, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+						SpanId:  []byte{2, 2, 2, 2, 2, 2, 2, 2},
+						Name:    "POST /charges",
+						Attributes: []*commonpb.KeyValue{
+							strAttr("customer.id", "CUST-2"),
+							strAttr("payment.id", "PAY-10"),
+							strAttr("account.id", "ACC-6"),
+							strAttr("card.last4", "1111"),
+							strAttr("http.request.header.authorization", "Bearer secret2"),
+						},
+					}},
+				}},
+			},
+		},
+	}
+
+	res := m.MapRequest(req)
+	if len(res.Steps) != 2 {
+		t.Fatalf("expected 2 steps, got %d", len(res.Steps))
+	}
+
+	payStep := res.Steps[0]
+	if _, leaked := payStep.Context["card.last4"]; leaked {
+		t.Fatalf("payments-scoped card.last4 leaked into context")
+	}
+	if _, leaked := payStep.Context["http.request.header.authorization"]; leaked {
+		t.Fatalf("global authorization header leaked into payments context")
+	}
+	if payStep.Refs["payment_id"] != "PAY-9" || payStep.Refs["customer_id"] != "CUST-1" || payStep.Refs["billing_account_id"] != "ACC-5" {
+		t.Fatalf("unexpected payments refs: %+v", payStep.Refs)
+	}
+
+	billStep := res.Steps[1]
+	if billStep.Context["card.last4"] != "1111" {
+		t.Fatalf("expected billing NOT to strip payments-scoped card.last4, got context=%+v", billStep.Context)
+	}
+	if _, leaked := billStep.Context["http.request.header.authorization"]; leaked {
+		t.Fatalf("global authorization header leaked into billing context")
+	}
+	if _, leakedRef := billStep.Refs["payment_id"]; leakedRef {
+		t.Fatalf("payments-scoped ref leaked into billing: %+v", billStep.Refs)
+	}
+	if billStep.Refs["account_id"] != "ACC-6" || billStep.Refs["customer_id"] != "CUST-2" {
+		t.Fatalf("unexpected billing refs: %+v", billStep.Refs)
+	}
+}

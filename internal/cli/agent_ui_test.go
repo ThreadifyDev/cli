@@ -408,10 +408,6 @@ func TestRenderTerminalMarkdownAndDiff(t *testing.T) {
 		diff := "--- a.ts (current)\n+++ a.ts (proposed)\n@@ -1,1 +1,1 @@\n-old\n+new\n"
 		require.Equal(t, diff, formatUnifiedDiff(diff, plain))
 		require.NotContains(t, formatUnifiedDiff(diff, plain), "\x1b[")
-
-		preview := formatNewFilePreview("a.rulebook.ts", "export default 1;\n", plain)
-		require.Equal(t, "+++ a.rulebook.ts (new file)\nexport default 1;\n", preview)
-		require.NotContains(t, preview, "\x1b[")
 	})
 
 	t.Run("color enabled formats headings, bold, inline code, bullets, fenced code, and diffs", func(t *testing.T) {
@@ -454,10 +450,6 @@ func TestRenderTerminalMarkdownAndDiff(t *testing.T) {
 		require.Contains(t, coloredDiff, "\x1b[31m-old\x1b[0m")
 		require.Contains(t, coloredDiff, "\x1b[32m+new\x1b[0m")
 		require.Contains(t, coloredDiff, " ctx\n")
-
-		coloredPreview := formatNewFilePreview("a.rulebook.ts", "export default 1;\n", styled)
-		require.Contains(t, coloredPreview, "\x1b[32m+++ a.rulebook.ts (new file)\x1b[0m")
-		require.Contains(t, coloredPreview, "│")
 	})
 }
 

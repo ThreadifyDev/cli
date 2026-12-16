@@ -194,7 +194,11 @@ func (s *Server) handleAdminOperations(w http.ResponseWriter, r *http.Request) {
 	cfg := s.mapper.SnapshotConfig()
 	obs := s.tally.Snapshot()
 	view := policy.BuildTeamOperationsView(
-		policy.TeamConfig{Rows: cfg.Rows, Advanced: cfg.Advanced},
+		policy.TeamConfig{
+			Rows:            cfg.Rows,
+			Advanced:        cfg.Advanced,
+			ServiceAdvanced: cfg.ServiceAdvancedMap(),
+		},
 		obs,
 		nil,
 		policy.DefaultWindowHours,

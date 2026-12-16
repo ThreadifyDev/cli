@@ -35,27 +35,28 @@ var (
 
 // OperationRule is one saved configuration row for (service, operation).
 type OperationRule struct {
-	Service            string `json:"service" yaml:"service"`
-	Operation          string `json:"operation" yaml:"operation"`
-	Ticked             bool   `json:"ticked" yaml:"ticked"`
-	StepName           string `json:"step_name,omitempty" yaml:"step_name,omitempty"`
-	ThreadKeyAttribute string `json:"thread_key_attribute,omitempty" yaml:"thread_key_attribute,omitempty"`
-	Rulebook           string `json:"rulebook,omitempty" yaml:"rulebook,omitempty"`
+	Service            string `json:"service" toml:"service"`
+	Operation          string `json:"operation" toml:"operation"`
+	Ticked             bool   `json:"ticked" toml:"ticked"`
+	StepName           string `json:"step_name,omitempty" toml:"step_name"`
+	ThreadKeyAttribute string `json:"thread_key_attribute,omitempty" toml:"thread_key_attribute"`
+	Rulebook           string `json:"rulebook,omitempty" toml:"rulebook"`
 }
 
 // AdvancedPatterns holds optional pattern/regex rules behind "Advanced".
 type AdvancedPatterns struct {
-	Include []string `json:"include" yaml:"include,omitempty"`
-	Exclude []string `json:"exclude" yaml:"exclude,omitempty"`
+	Include []string `json:"include" toml:"include"`
+	Exclude []string `json:"exclude" toml:"exclude"`
 }
 
 // TeamConfig is the persisted per-team OTel operation configuration.
 type TeamConfig struct {
-	TeamID    string           `json:"team_id"`
-	Revision  string           `json:"revision"`
-	Rows      []OperationRule  `json:"rows"`
-	Advanced  AdvancedPatterns `json:"advanced"`
-	UpdatedAt *time.Time       `json:"updated_at,omitempty"`
+	TeamID          string                      `json:"team_id"`
+	Revision        string                      `json:"revision"`
+	Rows            []OperationRule             `json:"rows"`
+	Advanced        AdvancedPatterns            `json:"advanced"`
+	ServiceAdvanced map[string]AdvancedPatterns `json:"service_advanced,omitempty"`
+	UpdatedAt       *time.Time                  `json:"updated_at,omitempty"`
 }
 
 // AttributeStat records how often an attribute name appeared on an operation.
@@ -179,11 +180,16 @@ type OperationKey struct {
 	Operation string
 }
 
+type compiledAdvanced struct {
+	include []pattern
+	exclude []pattern
+}
+
 // CompiledTeamPolicy is a compiled, read-only matcher for one team's OTel operations.
 type CompiledTeamPolicy struct {
-	rows     map[OperationKey]OperationRule
-	advanced *Matcher
-	hasAdv   bool
+	rows            map[OperationKey]OperationRule
+	globalAdvanced  compiledAdvanced
+	serviceAdvanced map[string]compiledAdvanced
 }
 
 // CompileTeamPolicy validates and compiles a team's saved operation rows and advanced patterns.
@@ -196,21 +202,49 @@ func CompileTeamPolicy(cfg TeamConfig) (*CompiledTeamPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
-	var m *Matcher
-	if len(adv.Include) > 0 || len(adv.Exclude) > 0 {
-		m, err = Compile(Settings{Mode: ModeInclude, Filters: adv.Include, Exclude: adv.Exclude})
-		if err != nil {
-			return nil, err
+	globalInc, err := compilePatterns(adv.Include)
+	if err != nil {
+		return nil, fmt.Errorf("advanced include: %w", err)
+	}
+	globalExc, err := compilePatterns(adv.Exclude)
+	if err != nil {
+		return nil, fmt.Errorf("advanced exclude: %w", err)
+	}
+
+	var svcAdvMap map[string]compiledAdvanced
+	if len(cfg.ServiceAdvanced) > 0 {
+		svcAdvMap = make(map[string]compiledAdvanced, len(cfg.ServiceAdvanced))
+		for rawSvc, rawAdv := range cfg.ServiceAdvanced {
+			svc := strings.TrimSpace(rawSvc)
+			if err := validateField("service", svc, MaxServiceBytes, true); err != nil {
+				return nil, fmt.Errorf("service advanced: %w", err)
+			}
+			normSvcAdv, err := NormalizeAdvanced(rawAdv)
+			if err != nil {
+				return nil, fmt.Errorf("service %q %w", svc, err)
+			}
+			inc, err := compilePatterns(normSvcAdv.Include)
+			if err != nil {
+				return nil, fmt.Errorf("service %q advanced include: %w", svc, err)
+			}
+			exc, err := compilePatterns(normSvcAdv.Exclude)
+			if err != nil {
+				return nil, fmt.Errorf("service %q advanced exclude: %w", svc, err)
+			}
+			if len(inc) > 0 || len(exc) > 0 {
+				svcAdvMap[svc] = compiledAdvanced{include: inc, exclude: exc}
+			}
 		}
 	}
+
 	rowMap := make(map[OperationKey]OperationRule, len(rows))
 	for _, r := range rows {
 		rowMap[OperationKey{Service: r.Service, Operation: r.Operation}] = r
 	}
 	return &CompiledTeamPolicy{
-		rows:     rowMap,
-		advanced: m,
-		hasAdv:   len(adv.Include) > 0,
+		rows:            rowMap,
+		globalAdvanced:  compiledAdvanced{include: globalInc, exclude: globalExc},
+		serviceAdvanced: svcAdvMap,
 	}, nil
 }
 
@@ -218,7 +252,7 @@ func CompileTeamPolicy(cfg TeamConfig) (*CompiledTeamPolicy, error) {
 // Precedence:
 //  1. Explicit row for (service, operation) always wins (allowing marked spans to be unticked).
 //  2. Marked spans (threadify.* set in code) are ticked by default.
-//  3. Advanced pattern rules (include + exclude) match unmarked spans without an explicit row.
+//  3. Advanced pattern rules (service-scoped and global include + exclude; exclude wins) match unmarked spans without an explicit row.
 //  4. Otherwise dropped (new teams start with nothing ticked).
 func (p *CompiledTeamPolicy) Evaluate(service, operation string, marked bool) Decision {
 	if p != nil {
@@ -235,12 +269,22 @@ func (p *CompiledTeamPolicy) Evaluate(service, operation string, marked bool) De
 	if marked {
 		return Decision{Capture: true}
 	}
-	if p != nil && p.hasAdv && p.advanced != nil {
-		res := p.advanced.Evaluate(operation)
-		if !res.Drop {
+	if p != nil {
+		var svcAdv compiledAdvanced
+		if len(p.serviceAdvanced) > 0 {
+			svcAdv = p.serviceAdvanced[service]
+		}
+		matched := match(svcAdv.include, operation)
+		if matched == "" {
+			matched = match(p.globalAdvanced.include, operation)
+		}
+		if matched != "" {
+			if match(svcAdv.exclude, operation) != "" || match(p.globalAdvanced.exclude, operation) != "" {
+				return Decision{Capture: false}
+			}
 			return Decision{
 				Capture:         true,
-				MatchedAdvanced: res.Pattern,
+				MatchedAdvanced: matched,
 			}
 		}
 	}

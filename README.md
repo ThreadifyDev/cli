@@ -348,26 +348,29 @@ threadify help all
 
 OpenTelemetry ingestion runs as an optional standalone binary (`threadify-otel`)
 in your own infrastructure so unticked spans and sensitive attributes are
-filtered locally before reaching your Threadify Engine:
+filtered locally before reaching your Threadify Engine. `threadify otel install`
+is the only `threadify` command for it; it downloads and verifies the binary.
+Everything else is run with `threadify-otel` directly:
 
 ```sh
 threadify otel install
-threadify otel init
-threadify otel start --config threadify-otel.yaml
+threadify-otel init                           # Creates threadify-otel.toml (includes threadify/otel/*.toml)
+threadify-otel init --service payments        # Optional per-service file in threadify/otel/payments.toml
+threadify-otel start --config threadify-otel.toml
 ```
 
 Inspect observed `(service, operation)` names and available attribute keys from
-a running bridge, then edit `threadify-otel.yaml` (and send `SIGHUP` to reload):
+a running bridge, then edit `threadify-otel.toml` or per-service TOML files in
+`threadify/otel/` (and send `SIGHUP` to reload):
 
 ```sh
-threadify otel operations
-threadify otel status
-threadify otel validate --config threadify-otel.yaml
+threadify-otel operations
+threadify-otel status
+threadify-otel validate                       # Validates threadify-otel.toml + includes (or threadify/otel/)
 ```
 
-On servers or containers without `threadify`, run `threadify-otel` directly
-(`threadify-otel start`, `init`, `validate`, `operations`, `status`, `version`).
-Credentials automatically inherit `~/.config/threadify/cli.yaml` or
+`threadify-otel` also runs on servers or containers without `threadify`
+(download it from the releases page). Credentials automatically inherit `~/.config/threadify/cli.yaml` or
 `THREADIFY_API_URL` + `THREADIFY_API_KEY`.
 
 ## Build and test
@@ -384,7 +387,7 @@ restricted packages in esbuild's import records, including unused imports and
 dependencies of local helpers. Use `import type` or `export type` for declarations
 that should disappear during compilation.
 
-The CLI also uses Gorilla WebSocket and YAML parsing. HTTP, crypto, configuration
+The CLI also uses gRPC and YAML parsing. HTTP, crypto, configuration
 and command parsing use the Go standard library.
 The bundle script rejects Engine runtime dependencies in the client build graph.
 

@@ -89,6 +89,43 @@ func TestCompiledTeamPolicyPrecedence(t *testing.T) {
 	require.False(t, d6.Capture)
 }
 
+func TestServiceScopedAdvancedPatterns(t *testing.T) {
+	p, err := CompileTeamPolicy(TeamConfig{
+		Rows: []OperationRule{
+			{Service: "payments", Operation: "GET /health", Ticked: true, StepName: "explicit_health"},
+		},
+		Advanced: AdvancedPatterns{
+			Include: []string{"POST /shared/*"},
+			Exclude: []string{"GET /health*"},
+		},
+		ServiceAdvanced: map[string]AdvancedPatterns{
+			"payments": {
+				Include: []string{"GET /*", "POST /refunds*"},
+				Exclude: []string{"POST /shared/internal*"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Explicit row still wins over global exclude.
+	dExplicit := p.Evaluate("payments", "GET /health", false)
+	require.True(t, dExplicit.Capture)
+	require.Equal(t, "explicit_health", dExplicit.StepName)
+
+	// Global exclude protects service-scoped include too.
+	require.False(t, p.Evaluate("payments", "GET /healthz", false).Capture)
+
+	// Service-scoped include matches payments, not billing.
+	dPay := p.Evaluate("payments", "POST /refunds/create", false)
+	require.True(t, dPay.Capture)
+	require.Equal(t, "POST /refunds*", dPay.MatchedAdvanced)
+	require.False(t, p.Evaluate("billing", "POST /refunds/create", false).Capture)
+
+	// Service-scoped exclude drops payments match from global include, but does not affect billing.
+	require.False(t, p.Evaluate("payments", "POST /shared/internal/check", false).Capture)
+	require.True(t, p.Evaluate("billing", "POST /shared/internal/check", false).Capture)
+}
+
 func TestBuildTeamOperationsViewAndRulebookWarnings(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	first := now.Add(-24 * time.Hour)

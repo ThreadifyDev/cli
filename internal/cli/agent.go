@@ -26,13 +26,15 @@ const (
 
 const agentHelp = `threadify agent: Inspect a repo and draft rulebooks with the Threadify agent
 
-  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--doc PATH] [--model ID] [--thinking] [--once] [--yes] [--json]
+  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--doc PATH] [--model ID] [--thinking] [--once] [--yes] [--auto] [--json]
 
 Starts an interactive session with the Engine's Threadify agent using read-only
 local repository tools (including Mermaid, BPMN, and PDF inspection/grep).
 Proposed .rulebook.ts files are compiled locally with esbuild, and scoped
-Threadify instrumentation/code changes can be reviewed per-hunk in the terminal
-or a clickable local browser review UI before anything is written to disk.
+Threadify instrumentation/code changes are generated as standard git-apply
+compatible .patch files you can inspect, open in your editor, save, apply with
+[y/N], or revert with /undo before anything is committed. Requires git for
+.patch previews; without git, confirmed changes are written directly.
 Ephemeral agent sessions are automatically deleted when the CLI exits.
 
 Flags:
@@ -44,12 +46,15 @@ Flags:
   --thinking             Show full agent reasoning blocks
   --once                 Run a single prompt (from arguments or piped stdin) and exit
   --yes, -y              Apply valid proposed rulebooks and code changes without prompting
-  --json                 Emit structured JSON output (only valid with --once)
+  --auto                 Run one clear task non-interactively: implies --once --yes and disables ask_question
+  --json                 Emit structured JSON output (only valid with --once or --auto)
 
 Interactive commands:
   /thoughts              Expand reasoning from the last turn
   /thinking              Toggle live expanded reasoning (default: hidden)
-  /changes               Show proposed/applied changes and local review UI link
+  /changes, /patches     Show proposed, applied, saved, or reverted patches
+  /undo                  Revert the last applied patch batch cleanly
+  /patch save [PATH]     Export all session patches to a single .patch file
   /clear                 Reset the conversation with a fresh ephemeral session
   /help                  Show interactive commands
   /exit, /quit           End the session and delete ephemeral session state
@@ -149,6 +154,7 @@ type agentCommandOptions struct {
 	thinking     bool
 	once         bool
 	yes          bool
+	auto         bool
 	jsonOut      bool
 	prompt       string
 }
@@ -180,9 +186,10 @@ func parseAgentFlags(args []string, stderr io.Writer) (agentCommandOptions, erro
 	f.BoolVar(&opts.thinking, "thinking", false, "show full agent reasoning blocks")
 	f.BoolVar(&opts.once, "once", false, "run a single prompt and exit")
 	var yes, yesShort bool
-	f.BoolVar(&yes, "yes", false, "auto-confirm writing valid proposed .rulebook.ts files")
+	f.BoolVar(&yes, "yes", false, "auto-confirm writing valid proposed rulebooks and code changes")
 	f.BoolVar(&yesShort, "y", false, "same as --yes")
-	f.BoolVar(&opts.jsonOut, "json", false, "emit structured JSON output (only valid with --once)")
+	f.BoolVar(&opts.auto, "auto", false, "run one clear task non-interactively, auto-approving valid changes without asking")
+	f.BoolVar(&opts.jsonOut, "json", false, "emit structured JSON output (only valid with --once or --auto)")
 	f.Usage = func() { _ = writeWrappedHelp(stderr, agentHelp) }
 
 	reordered, err := reorderRuleFlags(f, args)
@@ -193,6 +200,7 @@ func parseAgentFlags(args []string, stderr io.Writer) (agentCommandOptions, erro
 		return opts, err
 	}
 	opts.yes = yes || yesShort
+	applyAutoMode(&opts)
 	opts.prompt = strings.TrimSpace(strings.Join(f.Args(), " "))
 	if err := validateAgentOptions(&opts); err != nil {
 		return opts, err
@@ -201,12 +209,19 @@ func parseAgentFlags(args []string, stderr io.Writer) (agentCommandOptions, erro
 	return opts, nil
 }
 
+func applyAutoMode(opts *agentCommandOptions) {
+	if opts.auto {
+		opts.once = true
+		opts.yes = true
+	}
+}
+
 func validateAgentOptions(opts *agentCommandOptions) error {
 	if opts.cf.timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
 	if opts.jsonOut && !opts.once {
-		return fmt.Errorf("--json is only supported with --once")
+		return fmt.Errorf("--json is only supported with --once or --auto")
 	}
 	if _, err := resolveMountedSkills(opts.skills); err != nil {
 		return err
@@ -233,6 +248,9 @@ func resolveInitialPrompt(ctx context.Context, reader *bufio.Reader, opts agentC
 	}
 	prompt := strings.TrimSpace(string(raw))
 	if prompt == "" {
+		if opts.auto {
+			return "", fmt.Errorf("--auto requires a clear prompt argument or piped stdin")
+		}
 		return "", fmt.Errorf("--once requires a prompt argument or piped stdin")
 	}
 	return prompt, nil
@@ -248,6 +266,7 @@ func setupAgentSandbox(opts agentCommandOptions, c *client, reader *bufio.Reader
 		return nil, err
 	}
 	sandbox.ui = ui
+	sandbox.autoApprove = opts.auto
 	return sandbox, nil
 }
 
@@ -392,17 +411,61 @@ func (r *agentREPL) handleREPLCommand(ctx context.Context, input string) (replCo
 		r.ui.showThinking = !r.ui.showThinking
 		r.ui.PrintThinkingModeChanged()
 		return replActionContinue, nil
-	case "/changes":
-		r.ui.PrintSessionChanges(r.sandbox.proposed, r.sandbox.reviewDashboardURL())
-		return replActionContinue, nil
 	case "/clear":
 		if err := r.resetSession(ctx); err != nil {
 			return replActionExit, err
 		}
 		return replActionContinue, nil
 	default:
+		if r.handlePatchREPLCommand(input) {
+			return replActionContinue, nil
+		}
 		return replActionNotCommand, nil
 	}
+}
+
+func (r *agentREPL) handlePatchREPLCommand(input string) bool {
+	switch input {
+	case "/changes", "/patches":
+		hasPatches := r.sandbox.patchStore != nil && r.sandbox.patchStore.combinedGitPatch() != ""
+		r.ui.PrintSessionChanges(r.sandbox.proposed, len(r.sandbox.undoStack), hasPatches)
+		return true
+	case "/undo":
+		r.handleUndoCommand()
+		return true
+	default:
+		return r.tryHandlePatchSaveCommand(input)
+	}
+}
+
+func (r *agentREPL) handleUndoCommand() {
+	reverted, err := r.sandbox.undoLastApplied()
+	if err != nil {
+		r.ui.PrintWarning(err.Error())
+		return
+	}
+	r.ui.PrintLocalToolSuccess("reverted", strings.Join(reverted, ", "))
+}
+
+func (r *agentREPL) tryHandlePatchSaveCommand(input string) bool {
+	var rest string
+	switch {
+	case input == "/patch save" || input == "/changes save":
+		rest = ""
+	case strings.HasPrefix(input, "/patch save "):
+		rest = strings.TrimSpace(strings.TrimPrefix(input, "/patch save "))
+	case strings.HasPrefix(input, "/changes save "):
+		rest = strings.TrimSpace(strings.TrimPrefix(input, "/changes save "))
+	default:
+		return false
+	}
+	savedRel, err := r.sandbox.saveSessionPatch(rest)
+	if err != nil {
+		r.ui.PrintWarning(err.Error())
+		return true
+	}
+	r.ui.PrintLocalToolSuccess("saved patch", fmt.Sprintf("%s (apply with: git apply %s)", savedRel, savedRel))
+	return true
 }
 
 func (r *agentREPL) resetSession(ctx context.Context) error {
@@ -438,6 +501,7 @@ func runAgentSession(ctx context.Context, opts agentCommandOptions, initialPromp
 	defer sandbox.close()
 
 	hc := newHarnestClient(c, opts.model)
+	hc.autoApprove = opts.auto
 	defer hc.close()
 
 	ui.StartSpinner("Connecting to Threadify agent...")
@@ -516,6 +580,7 @@ func readAllContext(ctx context.Context, r io.Reader, limit int64) ([]byte, erro
 type harnestClient struct {
 	c           client
 	model       string
+	autoApprove bool
 	transport   *http.Transport
 	jsonHTTP    *http.Client
 	streamHTTP  *http.Client
@@ -643,14 +708,20 @@ func extractAgentErrorDetail(body []byte, key string) string {
 	return redact(string(trimmed), key)
 }
 
-func (hc *harnestClient) createSession(ctx context.Context) (string, error) {
-	payload := map[string]any{
-		"state": map[string]any{
-			"title":     "CLI session",
-			"source":    "threadify-cli",
-			"ephemeral": true,
-		},
+func (hc *harnestClient) sessionState() map[string]any {
+	state := map[string]any{
+		"title":     "CLI session",
+		"source":    "threadify-cli",
+		"ephemeral": true,
 	}
+	if hc.autoApprove {
+		state["auto_approve"] = true
+	}
+	return state
+}
+
+func (hc *harnestClient) createSession(ctx context.Context) (string, error) {
+	payload := map[string]any{"state": hc.sessionState()}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", err

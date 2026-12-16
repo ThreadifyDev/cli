@@ -279,14 +279,15 @@ existing OpenTelemetry spans into Threadify:
 1. **Install & run `threadify-otel`** locally or alongside your OTel Collector:
    ```sh
    threadify otel install
-   threadify otel init --file threadify-otel.yaml
-   threadify otel start --config threadify-otel.yaml
+   threadify-otel init
+   threadify-otel init --service payments    # optional per-service file in threadify/otel/payments.toml
+   threadify-otel start
    ```
    Listens on OTLP/gRPC (`:4317`), OTLP/HTTP protobuf (`:4318/v1/traces`), and
    loopback admin (`127.0.0.1:4319`). Default-deny: unticked spans are dropped
    locally before leaving the VPC.
 2. **Mark business spans in code** using the standard OpenTelemetry SDK (sets
-   span attributes directly; captured automatically without ticking in YAML):
+   span attributes directly; captured automatically without ticking in TOML):
    - `threadify.step_name` — business step name (marks the span)
    - `threadify.thread_key` — run correlation key (marks the span; interoperates
      with SDK `connection.thread(key)`)
@@ -296,12 +297,12 @@ existing OpenTelemetry spans into Threadify:
    - `threadify.thread_token` — signed invite token for cross-team joins
    - `threadify.invocation_id` — correlates with an SDK `can()` grant
    - `threadify.run.complete` (`true`) — closes a rulebook-free keyed run
-3. **Or select existing spans in `threadify-otel.yaml`** (with local PII
-   stripping via `strip_attributes:`):
+3. **Or select existing spans in `threadify-otel.toml` and/or per-service files under `threadify/otel/*.toml`** (with local PII
+   stripping via `strip_attributes`):
    ```sh
-   threadify otel operations        # discover operations & attribute names seen in last 24h
-   threadify otel validate          # validate threadify-otel.yaml
-   kill -HUP <pid>                  # hot-reload YAML without dropping connections
+   threadify-otel operations        # discover operations & attribute names seen in last 24h
+   threadify-otel validate          # validate threadify-otel.toml + included service TOML files
+   kill -HUP <pid>                  # hot-reload TOML configs without dropping connections
    ```
 
 ## Verify instrumentation
@@ -310,4 +311,4 @@ Run the workflow with two different keys. Use `threadify threads list --limit 10
 and `threadify threads get --id <THREAD_ID>` to check that each run has its own
 thread, related actions stay together and each action reports once with the
 expected status. Check refs, rulebook results and context for sensitive data.
-For the OTel bridge, use `threadify otel status` and `threadify otel operations`.
+For the OTel bridge, use `threadify-otel status` and `threadify-otel operations`.

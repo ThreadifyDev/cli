@@ -68,21 +68,23 @@ type traceKeyEntry struct {
 	expiresAt time.Time
 }
 
-// Mapper evaluates OTLP trace batches against the compiled YAML policy, updates
+// Mapper evaluates OTLP trace batches against the compiled TOML policy, updates
 // in-memory operation tallies, strips configured attributes, and maps kept spans
 // into Threadify steps.
 type Mapper struct {
-	mu           sync.RWMutex
-	cfg          config.Config
-	compiled     *policy.CompiledTeamPolicy
-	stripSet     map[string]struct{}
-	tally        *tally.Store
-	now          func() time.Time
-	traceCacheMu sync.Mutex
-	traceLRU     *list.List
-	traceIndex   map[string]*list.Element
-	traceMax     int
-	traceTTL     time.Duration
+	mu               sync.RWMutex
+	cfg              config.Config
+	compiled         *policy.CompiledTeamPolicy
+	stripSet         map[string]struct{}
+	serviceStripSets map[string]map[string]struct{}
+	serviceRefs      map[string]map[string]string
+	tally            *tally.Store
+	now              func() time.Time
+	traceCacheMu     sync.Mutex
+	traceLRU         *list.List
+	traceIndex       map[string]*list.Element
+	traceMax         int
+	traceTTL         time.Duration
 }
 
 // New constructs a Mapper with the given initial config, compiled policy, and tally store.
@@ -107,10 +109,46 @@ func (m *Mapper) UpdatePolicy(cfg config.Config, compiled *policy.CompiledTeamPo
 			strip[trimmed] = struct{}{}
 		}
 	}
+	var svcStrips map[string]map[string]struct{}
+	var svcRefs map[string]map[string]string
+	if len(cfg.Services) > 0 {
+		for svc, sc := range cfg.Services {
+			if len(sc.StripAttributes) > 0 {
+				if svcStrips == nil {
+					svcStrips = make(map[string]map[string]struct{}, len(cfg.Services))
+				}
+				mergedStrip := make(map[string]struct{}, len(strip)+len(sc.StripAttributes))
+				for k := range strip {
+					mergedStrip[k] = struct{}{}
+				}
+				for _, k := range sc.StripAttributes {
+					if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
+						mergedStrip[trimmed] = struct{}{}
+					}
+				}
+				svcStrips[svc] = mergedStrip
+			}
+			if len(sc.Refs) > 0 {
+				if svcRefs == nil {
+					svcRefs = make(map[string]map[string]string, len(cfg.Services))
+				}
+				mergedRefs := make(map[string]string, len(cfg.Refs)+len(sc.Refs))
+				for k, v := range cfg.Refs {
+					mergedRefs[k] = v
+				}
+				for k, v := range sc.Refs {
+					mergedRefs[k] = v
+				}
+				svcRefs[svc] = mergedRefs
+			}
+		}
+	}
 	m.mu.Lock()
 	m.cfg = cfg
 	m.compiled = compiled
 	m.stripSet = strip
+	m.serviceStripSets = svcStrips
+	m.serviceRefs = svcRefs
 	m.mu.Unlock()
 }
 
@@ -131,6 +169,8 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 	cfg := m.cfg
 	compiled := m.compiled
 	stripSet := m.stripSet
+	serviceStripSets := m.serviceStripSets
+	serviceRefs := m.serviceRefs
 	m.mu.RUnlock()
 
 	now := m.now().UTC()
@@ -141,6 +181,7 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 		resourceAttr map[string]*commonpb.AnyValue
 		spanAttr     map[string]*commonpb.AnyValue
 		mergedAttr   map[string]*commonpb.AnyValue
+		stripSet     map[string]struct{}
 		service      string
 		operation    string
 		defaultStep  string
@@ -169,6 +210,10 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 				merged := mergeAttrs(resAttr, spanAttr)
 
 				service := extractServiceName(merged, scopeName)
+				effectiveStrip := stripSet
+				if s, ok := serviceStripSets[service]; ok {
+					effectiveStrip = s
+				}
 				httpRoute := attrString(merged, "http.route")
 				httpMethod := attrString(merged, "http.request.method")
 				if httpMethod == "" {
@@ -180,7 +225,7 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 				if defaultStep == "" {
 					defaultStep = operation
 				}
-				attrNames := collectAttrNames(merged, stripSet)
+				attrNames := collectAttrNames(merged, effectiveStrip)
 
 				traceID := hex.EncodeToString(sp.GetTraceId())
 				spanID := hex.EncodeToString(sp.GetSpanId())
@@ -227,6 +272,7 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 					resourceAttr: resAttr,
 					spanAttr:     spanAttr,
 					mergedAttr:   merged,
+					stripSet:     effectiveStrip,
 					service:      service,
 					operation:    operation,
 					defaultStep:  defaultStep,
@@ -300,14 +346,18 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 		}
 		invocationID := strings.TrimSpace(attrString(it.mergedAttr, "threadify.invocation_id"))
 		tags := extractTags(it.mergedAttr)
-		refs := extractRefs(it.mergedAttr, cfg.Refs)
+		effectiveRefs := cfg.Refs
+		if r, ok := serviceRefs[it.service]; ok {
+			effectiveRefs = r
+		}
+		refs := extractRefs(it.mergedAttr, effectiveRefs)
 		if it.traceID != "" {
 			if _, exists := refs["otel_trace_id"]; !exists {
 				refs["otel_trace_id"] = it.traceID
 			}
 		}
-		ctxMap := extractContext(it.mergedAttr, stripSet)
-		subSteps := extractSubSteps(it.span.GetEvents(), stripSet, now)
+		ctxMap := extractContext(it.mergedAttr, it.stripSet)
+		subSteps := extractSubSteps(it.span.GetEvents(), it.stripSet, now)
 
 		status := "success"
 		if it.span.GetStatus().GetCode() == tracepb.Status_STATUS_CODE_ERROR {

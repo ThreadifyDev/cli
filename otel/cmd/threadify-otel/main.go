@@ -3,13 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -27,16 +28,18 @@ var version = "dev"
 const usageText = `threadify-otel — standalone OpenTelemetry bridge for Threadify Engine
 
 Usage:
-  threadify-otel start      [--config threadify-otel.yaml] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319] [--api-url URL] [--key KEY]
-  threadify-otel init       [--file threadify-otel.yaml] [--force]
-  threadify-otel validate   [--config threadify-otel.yaml] [--json]
+  threadify-otel start      [--config PATH] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319] [--api-url URL] [--key KEY]
+  threadify-otel init       [SERVICE] [--service NAME] [--dir threadify/otel] [--file PATH] [--force]
+  threadify-otel validate   [--config PATH] [--json]
   threadify-otel operations [--admin-url http://127.0.0.1:4319] [--json]
   threadify-otel status     [--admin-url http://127.0.0.1:4319] [--json]
   threadify-otel version
 
+Config defaults to threadify-otel.toml (with optional include globs) or the
+threadify/otel/ directory. --config accepts one TOML file or directory.
 Credentials fall back to ~/.config/threadify/cli.yaml (from "threadify login") or
 THREADIFY_API_URL + THREADIFY_API_KEY environment variables.
-Send SIGHUP while running to hot-reload the YAML config.
+Send SIGHUP while running to hot-reload the TOML config(s).
 `
 
 func main() {
@@ -71,22 +74,81 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 }
 
+func parseInterspersed(fs *flag.FlagSet, args []string) error {
+	var positional []string
+	cur := args
+	for {
+		if err := fs.Parse(cur); err != nil {
+			return err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if len(cur) > len(rest) && cur[len(cur)-len(rest)-1] == "--" {
+			positional = append(positional, rest...)
+			break
+		}
+		positional = append(positional, rest[0])
+		cur = rest[1:]
+	}
+	if len(positional) > 0 {
+		return fs.Parse(append([]string{"--"}, positional...))
+	}
+	return nil
+}
+
 func runInit(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var file string
+	var file, service, dir string
 	var force bool
-	fs.StringVar(&file, "file", config.DefaultConfigFile, "output YAML file path")
+	fs.StringVar(&file, "file", "", "output TOML file path")
+	fs.StringVar(&service, "service", "", "create a service-scoped TOML file (defaults to threadify/otel/<service>.toml)")
+	fs.StringVar(&dir, "dir", config.DefaultConfigDir, "output directory for service-scoped TOML files")
 	fs.BoolVar(&force, "force", false, "overwrite existing file")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() > 1 {
+		return fmt.Errorf("unexpected extra arguments: %s", strings.Join(fs.Args()[1:], " "))
+	}
+	if fs.NArg() == 1 {
+		if strings.TrimSpace(service) != "" {
+			return fmt.Errorf("specify service either as a positional argument or --service, not both")
+		}
+		service = fs.Arg(0)
+	}
+
+	service = strings.TrimSpace(service)
+	var content string
+	if service != "" {
+		filename, err := config.ServiceFilename(service)
+		if err != nil {
+			return err
+		}
+		if file == "" {
+			file = filepath.Join(dir, filename)
+		}
+		content = config.ServiceStarterTOML(service)
+	} else {
+		if file == "" {
+			file = config.DefaultConfigFile
+		}
+		content = config.StarterTOML
+	}
+
 	if !force {
 		if _, err := os.Stat(file); err == nil {
 			return fmt.Errorf("%s already exists (pass --force to overwrite)", file)
 		}
 	}
-	if err := os.WriteFile(file, []byte(config.StarterYAML), 0o600); err != nil {
+	if parent := filepath.Dir(file); parent != "" && parent != "." {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return fmt.Errorf("create directory %s: %w", parent, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", file, err)
 	}
 	_, _ = fmt.Fprintf(out, "Created %s\n", file)
@@ -96,37 +158,65 @@ func runInit(args []string, out io.Writer) error {
 func runValidate(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var cfgFile string
+	var cfgPath string
 	var asJSON bool
-	fs.StringVar(&cfgFile, "config", config.DefaultConfigFile, "YAML config path")
+	fs.StringVar(&cfgPath, "config", "", "TOML config file or directory")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, _, err := config.Load(cfgFile)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
+	}
+	if cfgPath == "" {
+		p, found, err := config.ResolveDefaultPath()
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("no %s or %s/ found (pass --config PATH or run `threadify-otel init`)", config.DefaultConfigFile, config.DefaultConfigDir)
+		}
+		cfgPath = p
+	}
+
+	cfg, _, err := config.Load(cfgPath)
 	if err != nil {
 		return err
 	}
 	ticked := 0
+	serviceSet := make(map[string]struct{})
 	for _, r := range cfg.Rows {
 		if r.Ticked {
 			ticked++
 		}
+		serviceSet[r.Service] = struct{}{}
 	}
+	for svc := range cfg.Services {
+		serviceSet[svc] = struct{}{}
+	}
+	services := make([]string, 0, len(serviceSet))
+	for svc := range serviceSet {
+		services = append(services, svc)
+	}
+	sort.Strings(services)
+
 	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{
-			"valid":             true,
-			"config":            cfgFile,
-			"rows":              len(cfg.Rows),
-			"ticked_rows":       ticked,
-			"advanced_include":  len(cfg.Advanced.Include),
-			"advanced_exclude":  len(cfg.Advanced.Exclude),
-			"strip_attributes":  len(cfg.StripAttributes),
+			"valid":            true,
+			"config":           cfgPath,
+			"files":            cfg.LoadedFiles,
+			"services":         services,
+			"rows":             len(cfg.Rows),
+			"ticked_rows":      ticked,
+			"advanced_include": len(cfg.Advanced.Include),
+			"advanced_exclude": len(cfg.Advanced.Exclude),
+			"strip_attributes": len(cfg.StripAttributes),
 		})
 	}
-	_, _ = fmt.Fprintf(out, "Valid %s (%d rows, %d ticked, %d strip_attributes)\n", cfgFile, len(cfg.Rows), ticked, len(cfg.StripAttributes))
+	_, _ = fmt.Fprintf(out, "Valid (%d file(s), %d rows, %d ticked, %d service(s), %d strip_attributes)\n",
+		len(cfg.LoadedFiles), len(cfg.Rows), ticked, len(services), len(cfg.StripAttributes))
 	return nil
 }
 
@@ -193,8 +283,8 @@ func runAdminGet(args []string, path string, out io.Writer) error {
 func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var cfgFile, grpcAddr, httpAddr, adminAddr, apiURL, apiKey string
-	fs.StringVar(&cfgFile, "config", config.DefaultConfigFile, "YAML config file")
+	var cfgPath, grpcAddr, httpAddr, adminAddr, apiURL, apiKey string
+	fs.StringVar(&cfgPath, "config", "", "TOML config file or directory")
 	fs.StringVar(&grpcAddr, "grpc-addr", "", "OTLP/gRPC listen address override")
 	fs.StringVar(&httpAddr, "http-addr", "", "OTLP/HTTP listen address override")
 	fs.StringVar(&adminAddr, "admin-addr", "", "loopback admin API listen address override")
@@ -204,24 +294,35 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
+	}
 
-	var (
-		cfg      config.Config
-		compiled *policy.CompiledTeamPolicy
-		err      error
-	)
-	if _, statErr := os.Stat(cfgFile); errors.Is(statErr, os.ErrNotExist) && cfgFile == config.DefaultConfigFile {
-		cfg.ApplyDefaults()
-		compiled, err = cfg.Validate()
-		if err != nil {
-			return err
+	loadCurrent := func() (config.Config, *policy.CompiledTeamPolicy, bool, error) {
+		p := cfgPath
+		if p == "" {
+			resolved, found, err := config.ResolveDefaultPath()
+			if err != nil {
+				return config.Config{}, nil, false, err
+			}
+			if !found {
+				var empty config.Config
+				empty.ApplyDefaults()
+				compiled, err := empty.Validate()
+				return empty, compiled, false, err
+			}
+			p = resolved
 		}
-		_, _ = fmt.Fprintf(errOut, "No %s found; starting with default-deny (only explicitly marked spans forwarded). Run `threadify otel init` to create one.\n", cfgFile)
-	} else {
-		cfg, compiled, err = config.Load(cfgFile)
-		if err != nil {
-			return err
-		}
+		cfg, compiled, err := config.Load(p)
+		return cfg, compiled, true, err
+	}
+
+	cfg, compiled, loadedFromDisk, err := loadCurrent()
+	if err != nil {
+		return err
+	}
+	if !loadedFromDisk {
+		_, _ = fmt.Fprintf(errOut, "No %s or %s/ found; starting with default-deny (only explicitly marked spans forwarded). Run `threadify-otel init` to create one.\n", config.DefaultConfigFile, config.DefaultConfigDir)
 	}
 
 	engineURL, resolvedKey, err := config.ResolveCredentials(cfg, apiURL, apiKey)
@@ -249,7 +350,7 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Support SIGHUP hot-reload of threadify-otel.yaml without dropping listeners.
+	// Support SIGHUP hot-reload of threadify-otel.toml and included/folder TOML files without dropping listeners.
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
 	defer signal.Stop(sighup)
@@ -259,19 +360,26 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 			case <-runCtx.Done():
 				return
 			case <-sighup:
-				newCfg, newCompiled, reloadErr := config.Load(cfgFile)
+				newCfg, newCompiled, ok, reloadErr := loadCurrent()
 				if reloadErr != nil {
-					_, _ = fmt.Fprintf(errOut, "Config reload failed (%s): %v\n", cfgFile, reloadErr)
+					_, _ = fmt.Fprintf(errOut, "Config reload failed: %v\n", reloadErr)
 					continue
 				}
 				spanMapper.UpdatePolicy(newCfg, newCompiled)
-				_, _ = fmt.Fprintf(errOut, "Reloaded %s (%d rows)\n", cfgFile, len(newCfg.Rows))
+				if ok {
+					_, _ = fmt.Fprintf(errOut, "Reloaded %d config file(s) (%d rows)\n", len(newCfg.LoadedFiles), len(newCfg.Rows))
+				} else {
+					_, _ = fmt.Fprintf(errOut, "Reloaded default-deny config (no config files found)\n")
+				}
 			}
 		}
 	}()
 
 	logf := func(format string, a ...any) {
 		_, _ = fmt.Fprintf(errOut, "[threadify-otel] "+format+"\n", a...)
+	}
+	if len(cfg.LoadedFiles) > 0 {
+		logf("Loaded %d TOML config file(s) (%d rows)", len(cfg.LoadedFiles), len(cfg.Rows))
 	}
 	logf("Forwarding matched OTel spans to %s", engineURL)
 	return srv.ListenAndServe(runCtx, cfg.Listen.GRPC, cfg.Listen.HTTP, cfg.Listen.Admin, logf)

@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,55 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOtelInitAndValidate(t *testing.T) {
-	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "threadify-otel.yaml")
-
-	var out, errOut bytes.Buffer
-	require.NoError(t, Run(context.Background(), []string{"otel", "init", "--file", cfgPath}, strings.NewReader(""), &out, &errOut))
-	require.Contains(t, out.String(), cfgPath)
-
-	// Re-running without --force fails.
-	out.Reset()
-	err := Run(context.Background(), []string{"otel", "init", "--file", cfgPath}, strings.NewReader(""), &out, &errOut)
-	require.Error(t, err)
-
-	// Validate generated starter YAML.
-	out.Reset()
-	require.NoError(t, Run(context.Background(), []string{"otel", "validate", "--config", cfgPath, "--json"}, strings.NewReader(""), &out, &errOut))
-	var res map[string]any
-	require.NoError(t, json.Unmarshal(out.Bytes(), &res))
-	require.Equal(t, true, res["valid"])
-
-	// Duplicate rows fail validation.
-	badPath := filepath.Join(tmp, "bad.yaml")
-	require.NoError(t, os.WriteFile(badPath, []byte("rows:\n  - service: a\n    operation: b\n  - service: a\n    operation: b\n"), 0o600))
-	require.Error(t, Run(context.Background(), []string{"otel", "validate", "--config", badPath}, strings.NewReader(""), &out, &errOut))
-}
-
-func TestOtelAdminOperationsAndStatus(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/status":
-			_, _ = w.Write([]byte(`{"connected":true,"forwarded_spans":5,"dropped_spans":10}`))
-		case "/operations":
-			_, _ = w.Write([]byte(`{"operations":[{"service":"payments","operation":"POST /refunds","ticked":true,"span_count":5,"attributes":[{"name":"order.id"}]}]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	var out, errOut bytes.Buffer
-	require.NoError(t, Run(context.Background(), []string{"otel", "status", "--admin-url", srv.URL, "--json"}, strings.NewReader(""), &out, &errOut))
-	require.Contains(t, out.String(), `"forwarded_spans":5`)
-
-	out.Reset()
-	require.NoError(t, Run(context.Background(), []string{"otel", "operations", "--admin-url", srv.URL}, strings.NewReader(""), &out, &errOut))
-	require.Contains(t, out.String(), "payments")
-	require.Contains(t, out.String(), "POST /refunds")
-	require.Contains(t, out.String(), "order.id")
+func TestOtelMovedCommandsPointToStandaloneBinary(t *testing.T) {
+	for _, cmd := range []string{"init", "validate", "start", "operations", "status"} {
+		var out, errOut bytes.Buffer
+		err := Run(context.Background(), []string{"otel", cmd}, strings.NewReader(""), &out, &errOut)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "threadify-otel "+cmd)
+	}
 }
 
 func TestOtelInstallDownloadsAndVerifiesChecksum(t *testing.T) {

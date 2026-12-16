@@ -324,7 +324,7 @@ func (u *agentUI) PrintBanner(repoRoot, rulebooksRel, model string, skills []str
 	fmt.Fprintf(u.stderr, "%s %s %s\n", bar, u.errStyle.dim("Thinking: "), thinkingMode)
 	fmt.Fprintf(u.stderr, "%s\n", u.errStyle.gray("╰"+strings.Repeat("─", 60)))
 	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Repo snippets are sent only to your configured Engine AI; session data is cleared on exit."))
-	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Commands: /thoughts  /thinking  /changes  /clear  /help  /exit"))
+	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Commands: /thoughts  /thinking  /changes  /undo  /patch save  /clear  /help  /exit"))
 }
 
 func (u *agentUI) PrintPrompt() {
@@ -351,7 +351,9 @@ func (u *agentUI) PrintHelp() {
 	fmt.Fprintf(u.stderr, "\n%s\n", u.errStyle.bold("Interactive commands:"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/thoughts   "), u.errStyle.dim("Expand reasoning from the last turn"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/thinking   "), u.errStyle.dim("Toggle live expanded reasoning (currently: "+mode+")"))
-	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/changes    "), u.errStyle.dim("Show proposed/applied changes and review UI link"))
+	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/changes    "), u.errStyle.dim("Show proposed, applied, saved, or reverted patches"))
+	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/undo       "), u.errStyle.dim("Revert the last applied patch batch cleanly"))
+	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/patch save "), u.errStyle.dim("Export all session patches into one .patch file"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/clear      "), u.errStyle.dim("Reset the conversation with a fresh ephemeral session"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/help       "), u.errStyle.dim("Show these interactive commands"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/exit, /quit"), u.errStyle.dim("End the session and delete ephemeral session state"))
@@ -600,53 +602,37 @@ func (u *agentUI) PrintQuestionPrompt(w io.Writer, question string, options []st
 }
 
 // PrintProposedRulebook renders a proposed rulebook header, summary, rules, and
-// color-coded diff or bordered new-file preview to w.
-func (u *agentUI) PrintProposedRulebook(w io.Writer, rbName, relFromRepo, summary string, rules []string, fileExists bool, existingText, normalized string) {
-	if w == nil {
+// the color-coded diff.
+func (u *agentUI) PrintProposedRulebook(w io.Writer, set *patchSet) {
+	if w == nil || set == nil || len(set.Files) == 0 {
 		return
 	}
 	u.StopSpinner()
 	style := u.styleForWriter(w)
-
-	if style.enabled {
-		fmt.Fprintf(w, "\n%s %s %s\n",
-			style.boldCyan("Proposed rulebook:"),
-			style.bold(rbName),
-			style.dim("("+relFromRepo+")"),
-		)
-	} else {
-		fmt.Fprintf(w, "\nProposed rulebook: %s (%s)\n", rbName, relFromRepo)
+	f := set.Files[0]
+	fmt.Fprintf(w, "\n%s %s %s\n", style.boldCyan("Proposed rulebook:"), style.bold(f.Name), style.dim("("+f.RelPath+")"))
+	if set.Summary != "" {
+		fmt.Fprintf(w, "%s %s\n", style.dim("Summary:"), set.Summary)
 	}
-	if summary != "" {
-		fmt.Fprintf(w, "%s %s\n", style.dim("Summary:"), summary)
+	if len(f.Rules) > 0 {
+		fmt.Fprintf(w, "%s %s\n", style.dim(fmt.Sprintf("Rules (%d):", len(f.Rules))), strings.Join(f.Rules, ", "))
 	}
-	if len(rules) > 0 {
-		fmt.Fprintf(w, "%s %s\n", style.dim(fmt.Sprintf("Rules (%d):", len(rules))), strings.Join(rules, ", "))
-	}
-	if fileExists {
-		diffText := unifiedDiff(relFromRepo+" (current)", relFromRepo+" (proposed)", existingText, normalized)
-		if diffText == "" {
-			fmt.Fprintln(w, style.dim("(No changes from existing file.)"))
-		} else {
-			fmt.Fprint(w, formatUnifiedDiff(diffText, style))
-		}
-		return
-	}
-	fmt.Fprint(w, formatNewFilePreview(relFromRepo, normalized, style))
+	fmt.Fprint(w, formatUnifiedDiff(previewDiff(set), style))
 }
 
-// PrintWriteConfirmPrompt renders the write confirmation prompt for propose_rulebook.
-func (u *agentUI) PrintWriteConfirmPrompt(w io.Writer, relFromRepo string) {
+// PrintConfirmPrompt renders "<verb> <target>? [y/N...]:". The o/s choices are
+// offered only when a .patch preview exists.
+func (u *agentUI) PrintConfirmPrompt(w io.Writer, verb, target string, hasPatch bool) {
 	if w == nil {
 		return
 	}
 	u.StopSpinner()
 	style := u.styleForWriter(w)
-	if style.enabled {
-		fmt.Fprintf(w, "%s %s%s ", style.boldYellow("Write"), style.bold(relFromRepo), style.boldYellow("? [y/N/o]:"))
-		return
+	suffix := "? [y/N]:"
+	if hasPatch {
+		suffix = "? [y/N/o/s]:"
 	}
-	fmt.Fprintf(w, "Write %s? [y/N]: ", relFromRepo)
+	fmt.Fprintf(w, "%s %s%s ", style.boldYellow(verb), style.bold(target), style.boldYellow(suffix))
 }
 
 func osc8Link(uri, label string, enabled bool) string {
@@ -656,81 +642,49 @@ func osc8Link(uri, label string, enabled bool) string {
 	return "\x1b]8;;" + uri + "\x1b\\" + label + "\x1b]8;;\x1b\\"
 }
 
-// PrintProposedCodeChange renders a proposed Threadify code/config edit with
-// clickable file location, summary, hunk headers, and colorized unified diff.
-func (u *agentUI) PrintProposedCodeChange(w io.Writer, relFromRepo, absPath string, firstLine int, summary string, fileExists bool, hunks []codeEditHunk, fullDiff string) {
-	if w == nil {
+// PrintProposedPatchSet renders the summary and colorized diff for a proposed
+// code/config change touching one or more files.
+func (u *agentUI) PrintProposedPatchSet(w io.Writer, set *patchSet) {
+	if w == nil || set == nil {
 		return
 	}
 	u.StopSpinner()
 	style := u.styleForWriter(w)
-
-	loc := fmt.Sprintf("%s:%d", relFromRepo, firstLine)
-	if !fileExists {
-		loc = relFromRepo + " (new file)"
+	title := "Proposed change:"
+	if len(set.Files) > 1 {
+		title = "Proposed patch:"
 	}
-	linkedLoc := loc
-	if fileExists && absPath != "" {
-		linkedLoc = osc8Link(fileURI(absPath), loc, style.enabled)
+	fmt.Fprintf(w, "\n%s %s %s\n", style.boldCyan(title), style.bold(patchSetLabel(set)), style.dim("("+countOf(set.editCount(), "hunk")+")"))
+	if set.Summary != "" {
+		fmt.Fprintf(w, "%s %s\n", style.dim("Summary:"), set.Summary)
 	}
-	if style.enabled {
-		fmt.Fprintf(w, "\n%s %s %s\n",
-			style.boldCyan("Proposed change:"),
-			style.bold(linkedLoc),
-			style.dim("("+countOf(len(hunks), "hunk")+")"),
-		)
-	} else {
-		fmt.Fprintf(w, "\nProposed change: %s (%s)\n", loc, countOf(len(hunks), "hunk"))
-	}
-	if summary != "" {
-		fmt.Fprintf(w, "%s %s\n", style.dim("Summary:"), summary)
-	}
-	if fileExists {
-		if fullDiff != "" {
-			fmt.Fprint(w, formatUnifiedDiff(fullDiff, style))
+	if len(set.Files) > 1 {
+		for _, f := range set.Files {
+			if f.Summary != "" && f.Summary != set.Summary {
+				fmt.Fprintf(w, "  %s %s\n", style.bold(f.RelPath), style.dim("— "+f.Summary))
+			}
 		}
-		return
 	}
-	if len(hunks) > 0 {
-		fmt.Fprint(w, formatNewFilePreview(relFromRepo, hunks[0].NewText, style))
-	}
+	fmt.Fprint(w, formatUnifiedDiff(previewDiff(set), style))
 }
 
-// PrintReviewLink prints the clickable localhost review UI link for a staged change.
-func (u *agentUI) PrintReviewLink(w io.Writer, reviewURL string) {
-	if w == nil || reviewURL == "" {
+// PrintPatchLink prints the clickable .patch file path for inspecting in an editor.
+func (u *agentUI) PrintPatchLink(w io.Writer, patchPath string) {
+	if w == nil || patchPath == "" {
 		return
 	}
 	u.StopSpinner()
 	style := u.styleForWriter(w)
-	linked := osc8Link(reviewURL, reviewURL, style.enabled)
+	linked := osc8Link(fileURI(patchPath), patchPath, style.enabled)
 	if style.enabled {
-		fmt.Fprintf(w, "%s %s\n", style.dim("Review & approve in browser:"), style.cyan(linked))
+		fmt.Fprintf(w, "%s %s\n", style.dim("Patch file:"), style.cyan(linked))
 		return
 	}
-	fmt.Fprintf(w, "Review & approve in browser: %s\n", reviewURL)
+	fmt.Fprintf(w, "Patch file: %s\n", patchPath)
 }
 
-// PrintApplyConfirmPrompt renders the confirmation prompt for propose_code_change.
-func (u *agentUI) PrintApplyConfirmPrompt(w io.Writer, relFromRepo string, hasReviewUI bool) {
-	if w == nil {
-		return
-	}
-	u.StopSpinner()
-	style := u.styleForWriter(w)
-	suffix := "? [y/N]:"
-	if hasReviewUI {
-		suffix = "? [y/N/o]:"
-	}
-	if style.enabled {
-		fmt.Fprintf(w, "%s %s%s ", style.boldYellow("Apply changes to"), style.bold(relFromRepo), style.boldYellow(suffix))
-		return
-	}
-	fmt.Fprintf(w, "Apply changes to %s%s ", relFromRepo, suffix)
-}
-
-// PrintSessionChanges prints a summary of proposed/applied/declined changes for /changes.
-func (u *agentUI) PrintSessionChanges(items []agentProposedFile, dashboardURL string) {
+// PrintSessionChanges prints a summary of proposed/applied/saved/declined/reverted changes.
+func (u *agentUI) PrintSessionChanges(items []agentProposedFile, undoCount int, hasPatches bool) {
 	if u == nil || u.jsonOut || u.stderr == nil {
 		return
 	}
@@ -741,26 +695,30 @@ func (u *agentUI) PrintSessionChanges(items []agentProposedFile, dashboardURL st
 	}
 	fmt.Fprintf(u.stderr, "\n%s\n", u.errStyle.bold("Session changes:"))
 	for _, it := range items {
-		status := u.errStyle.green("applied")
-		icon := u.errStyle.green("✓")
-		if !it.Written {
-			label := it.Reason
-			if label == "" {
-				label = "declined"
-			}
-			status = u.errStyle.dim(label)
-			icon = u.errStyle.gray("◦")
-		}
+		icon, status := u.formatProposedStatus(it)
 		extra := ""
 		if it.Hunks > 0 {
 			extra = " (" + countOf(it.Hunks, "hunk") + ")"
 		}
 		fmt.Fprintf(u.stderr, "  %s %s — %s%s\n", icon, it.Path, status, u.errStyle.dim(extra))
 	}
-	if dashboardURL != "" {
-		linked := osc8Link(dashboardURL, dashboardURL, u.errStyle.enabled)
-		fmt.Fprintf(u.stderr, "  %s %s\n", u.errStyle.dim("Review UI:"), u.errStyle.cyan(linked))
+	if undoCount > 0 {
+		fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Tip: run /undo to revert the last applied batch."))
 	}
+	if hasPatches {
+		fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Tip: run /patch save [file.patch] to export a combined git apply patch."))
+	}
+}
+
+func (u *agentUI) formatProposedStatus(it agentProposedFile) (string, string) {
+	if it.Written {
+		return u.errStyle.green("✓"), u.errStyle.green("applied")
+	}
+	label := it.Reason
+	if label == "" {
+		label = "declined"
+	}
+	return u.errStyle.gray("◦"), u.errStyle.dim(label)
 }
 
 func (u *agentUI) styleForWriter(w io.Writer) ansiStyle {
@@ -878,24 +836,6 @@ func formatUnifiedDiff(diffText string, style ansiStyle) string {
 		}
 		out.WriteByte('\n')
 	}
-	return out.String()
-}
-
-func formatNewFilePreview(relPath, content string, style ansiStyle) string {
-	if !style.enabled {
-		return fmt.Sprintf("+++ %s (new file)\n%s", relPath, content)
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "%s %s\n", style.gray("┌─"), style.green("+++ "+relPath+" (new file)"))
-	normalized := strings.ReplaceAll(content, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	for _, line := range lines {
-		fmt.Fprintf(&out, "%s %s\n", style.gray("│"), line)
-	}
-	fmt.Fprintf(&out, "%s\n", style.gray("└───"))
 	return out.String()
 }
 

@@ -9,8 +9,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +18,51 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func editArgs(oldText, newText string) []any {
+	return []any{map[string]any{"old_text": oldText, "new_text": newText}}
+}
+
+func fileEntry(path string, edits []any, newContent string) map[string]any {
+	m := map[string]any{"path": path}
+	if edits != nil {
+		m["edits"] = edits
+	}
+	if newContent != "" {
+		m["new_content"] = newContent
+	}
+	return m
+}
+
+func codeArgs(summary string, files ...map[string]any) map[string]any {
+	list := make([]any, len(files))
+	for i, f := range files {
+		list[i] = f
+	}
+	return map[string]any{"summary": summary, "files": list}
+}
+
+func payStepArgs(summary string) map[string]any {
+	return codeArgs(summary, fileEntry("src/pay.ts",
+		editArgs("export function charge() { return true; }", "export function charge() { return thread.step('charge', () => true); }"), ""))
+}
+
+// gitModes runs fn once with git (skipped when git is missing) and once with
+// the direct-write fallback.
+func gitModes(t *testing.T, fn func(t *testing.T)) {
+	t.Run("git", func(t *testing.T) {
+		if lookGit() == "" {
+			t.Skip("git not installed")
+		}
+		fn(t)
+	})
+	t.Run("direct write fallback", func(t *testing.T) {
+		orig := lookGit
+		lookGit = func() string { return "" }
+		t.Cleanup(func() { lookGit = orig })
+		fn(t)
+	})
+}
 
 func TestProposeCodeChangeGuardrailsAndValidation(t *testing.T) {
 	repo := t.TempDir()
@@ -34,357 +79,243 @@ func TestProposeCodeChangeGuardrailsAndValidation(t *testing.T) {
 	defer sb.close()
 
 	cases := []struct {
-		name    string
-		args    map[string]any
-		wantErr string
+		name      string
+		args      map[string]any
+		wantError string
 	}{
+		{"files required", map[string]any{"summary": "x"}, "files is required"},
+		{"missing path", codeArgs("test", fileEntry("", nil, "x")), "path is required"},
+		{"parent traversal blocked", codeArgs("escape", fileEntry("../outside.txt", nil, "x")), "must be relative and stay inside the repository root"},
+		{"mounted skills read-only", codeArgs("mount", fileEntry("@skills/foo/SKILL.md", nil, "x")), "read-only"},
+		{"rulebook redirected to propose_rulebook", codeArgs("rb", fileEntry("threadify/rulebooks/orders.rulebook.ts", nil, "export default {}")), "use propose_rulebook"},
+		{"secret env blocked", codeArgs("env", fileEntry(".env", editArgs("API_KEY=secret", "API_KEY=other"), "")), "sensitive/secret"},
+		{"secret key blocked", codeArgs("key", fileEntry("certs/server.key", editArgs("PRIVATE", "PUBLIC"), "")), "sensitive/secret"},
+		{"git dir blocked", codeArgs("git", fileEntry(".git/config", nil, "x")), "restricted directory"},
+		{"symlink target blocked", codeArgs("sym", fileEntry("link.ts", editArgs("secret", "changed"), "")), "stay inside the repository root"},
+		{"binary file blocked", codeArgs("bin", fileEntry("bin/blob.dat", editArgs("abc", "xyz"), "")), "binary"},
+		{"existing file requires edits not whole overwrite", codeArgs("overwrite", fileEntry("src/app.ts", nil, "completely replaced\n")), "supply edits"},
+		{"old_text not found", codeArgs("missing", fileEntry("src/app.ts", editArgs("nonexistent()", "step()"), "")), "old_text not found"},
+		{"ambiguous old_text rejected", codeArgs("ambig", fileEntry("src/app.ts", editArgs("return 1;", "return 2;"), "")), "matches multiple locations"},
 		{
-			name:    "empty path",
-			args:    map[string]any{"summary": "x"},
-			wantErr: "path is required",
+			"later edit cannot match text an earlier edit replaced",
+			codeArgs("overlap", fileEntry("src/app.ts", []any{
+				map[string]any{"old_text": "export function a() { return 1; }", "new_text": "export function a() { return 2; }"},
+				map[string]any{"old_text": "function a() { return 1; }\nexport function b()", "new_text": "x"},
+			}, "")),
+			"old_text not found",
 		},
 		{
-			name:    "parent traversal",
-			args:    map[string]any{"path": "../outside.txt", "summary": "x", "new_content": "hack"},
-			wantErr: "must stay inside",
-		},
-		{
-			name:    "rulebook redirects to propose_rulebook",
-			args:    map[string]any{"path": "threadify/rulebooks/orders.rulebook.ts", "summary": "x", "new_content": "export default 1;"},
-			wantErr: "propose_rulebook",
-		},
-		{
-			name:    "mounted skills read-only",
-			args:    map[string]any{"path": "@skills/harnest/SKILL.md", "summary": "x", "new_content": "hack"},
-			wantErr: "read-only",
-		},
-		{
-			name:    "mounted docs read-only",
-			args:    map[string]any{"path": "@docs/spec/flow.md", "summary": "x", "new_content": "hack"},
-			wantErr: "read-only",
-		},
-		{
-			name:    "secret .env blocked",
-			args:    map[string]any{"path": ".env", "summary": "x", "edits": []any{map[string]any{"old_text": "API_KEY=secret", "new_text": "API_KEY=x"}}},
-			wantErr: "secret file policy",
-		},
-		{
-			name:    "secret .key blocked",
-			args:    map[string]any{"path": "certs/server.key", "summary": "x", "edits": []any{map[string]any{"old_text": "PRIVATE", "new_text": "X"}}},
-			wantErr: "secret file policy",
-		},
-		{
-			name:    ".git blocked",
-			args:    map[string]any{"path": ".git/config", "summary": "x", "new_content": "[core]"},
-			wantErr: "restricted directory",
-		},
-		{
-			name:    "node_modules blocked",
-			args:    map[string]any{"path": "node_modules/pkg/index.js", "summary": "x", "new_content": "x"},
-			wantErr: "restricted directory",
-		},
-		{
-			name:    "symlink escape blocked",
-			args:    map[string]any{"path": "link.ts", "summary": "x", "edits": []any{map[string]any{"old_text": "secret", "new_text": "x"}}},
-			wantErr: "escapes allowed root",
-		},
-		{
-			name:    "binary file blocked",
-			args:    map[string]any{"path": "bin/blob.dat", "summary": "x", "edits": []any{map[string]any{"old_text": "abc", "new_text": "xyz"}}},
-			wantErr: "binary",
-		},
-		{
-			name:    "existing file rejects whole-file new_content without edits",
-			args:    map[string]any{"path": "src/app.ts", "summary": "x", "new_content": "replaced"},
-			wantErr: "supply surgical edits hunks",
-		},
-		{
-			name:    "non-existent file requires new_content",
-			args:    map[string]any{"path": "src/new.ts", "summary": "x", "edits": []any{map[string]any{"old_text": "a", "new_text": "b"}}},
-			wantErr: "does not exist",
-		},
-		{
-			name:    "old_text not found",
-			args:    map[string]any{"path": "src/app.ts", "summary": "x", "edits": []any{map[string]any{"old_text": "missing()", "new_text": "x()"}}},
-			wantErr: "old_text not found",
-		},
-		{
-			name:    "ambiguous multiple matches",
-			args:    map[string]any{"path": "src/app.ts", "summary": "x", "edits": []any{map[string]any{"old_text": "return 1;", "new_text": "return 2;"}}},
-			wantErr: "matches multiple locations",
-		},
-		{
-			name: "overlapping hunks rejected",
-			args: map[string]any{
-				"path":    "src/app.ts",
-				"summary": "x",
-				"edits": []any{
-					map[string]any{"old_text": "export function a() { return 1;", "new_text": "export function a() { return 2;"},
-					map[string]any{"old_text": "return 1; }\nexport function b()", "new_text": "return 3; }\nexport function b()"},
-				},
-			},
-			wantErr: "overlap",
+			"duplicate file in batch rejected",
+			codeArgs("dup",
+				fileEntry("src/app.ts", editArgs("export function a() { return 1; }", "export function a() { return 2; }"), ""),
+				fileEntry("src/app.ts", editArgs("export function b() { return 1; }", "export function b() { return 3; }"), "")),
+			"duplicate file",
 		},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := sb.execute(context.Background(), "propose_code_change", tc.args)
 			require.Equal(t, false, res["ok"])
 			require.Equal(t, false, res["written"])
-			require.Contains(t, fmt.Sprint(res["error"]), tc.wantErr)
+			require.Contains(t, res["error"], tc.wantError)
 		})
 	}
-
-	// Ensure outside file was never touched.
-	gotOutside, err := os.ReadFile(filepath.Join(outside, "outside.txt"))
-	require.NoError(t, err)
-	require.Equal(t, "secret\n", string(gotOutside))
 }
 
-func TestProposeCodeChangeAutoYesCRLFAndNewFile(t *testing.T) {
+func TestProposeCodeChangePreservesCRLFModeAndCreatesNewFiles(t *testing.T) {
+	gitModes(t, func(t *testing.T) {
+		repo := t.TempDir()
+		crlfFile := filepath.Join(repo, "scripts", "run.sh")
+		require.NoError(t, os.MkdirAll(filepath.Dir(crlfFile), 0755))
+		require.NoError(t, os.WriteFile(crlfFile, []byte("#!/bin/sh\r\necho start\r\necho end\r\n"), 0755))
+
+		var out, errOut bytes.Buffer
+		sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("")), &out, &errOut, true, false)
+		require.NoError(t, err)
+		defer sb.close()
+
+		res := sb.execute(context.Background(), "propose_code_change", codeArgs("Add Threadify step hook",
+			fileEntry("scripts/run.sh", editArgs("echo start", "echo threadify_start\necho start"), ""),
+			fileEntry("threadify-otel.toml", nil, "[bridge]\nservice = \"orders\"\n")))
+		require.Equal(t, true, res["ok"], res["error"])
+		require.Equal(t, true, res["written"])
+		require.Equal(t, 2, res["applied_hunks"])
+
+		got, err := os.ReadFile(crlfFile)
+		require.NoError(t, err)
+		require.Equal(t, "#!/bin/sh\r\necho threadify_start\r\necho start\r\necho end\r\n", string(got))
+		st, err := os.Stat(crlfFile)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0755), st.Mode().Perm())
+
+		created, err := os.ReadFile(filepath.Join(repo, "threadify-otel.toml"))
+		require.NoError(t, err)
+		require.Equal(t, "[bridge]\nservice = \"orders\"\n", string(created))
+	})
+}
+
+func TestGeneratedPatchesAreValidWithRealGitApply(t *testing.T) {
+	if lookGit() == "" {
+		t.Skip("git not installed")
+	}
 	repo := t.TempDir()
-	crlfPath := filepath.Join(repo, "src", "orders.ts")
-	require.NoError(t, os.MkdirAll(filepath.Dir(crlfPath), 0755))
-	require.NoError(t, os.WriteFile(crlfPath, []byte("import { db } from './db';\r\n\r\nexport async function createOrder() {\r\n  return db.insert();\r\n}\r\n"), 0755))
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, string(out))
+		return string(out)
+	}
+	runGit("init", "-q")
+	writeTestFile(t, repo, "src/orders.ts", "export function createOrder() {\n  return 'ok';\n}\n\nexport function refundOrder() {\n  return 'refunded';\n}\n")
+	writeTestFile(t, repo, "src/no_nl.txt", "line one\nline two") // intentionally no trailing newline
+	writeTestFile(t, repo, "src/crlf.txt", "a\r\nb\r\n")
 
 	var out, errOut bytes.Buffer
-	sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("")), &out, &errOut, true, false)
+	// Answer "s" at the prompt: save the .patch without touching any target file.
+	sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("s\n")), &out, &errOut, false, false)
 	require.NoError(t, err)
 	defer sb.close()
 
-	// 1. Apply 2 surgical hunks preserving CRLF and executable mode.
-	res := sb.execute(context.Background(), "propose_code_change", map[string]any{
-		"path":    "src/orders.ts",
-		"summary": "Wrap createOrder with Threadify step",
-		"edits": []any{
-			map[string]any{
-				"description": "Import Threadify helper",
-				"old_text":    "import { db } from './db';",
-				"new_text":    "import { db } from './db';\nimport { threadify } from './threadify';",
-			},
-			map[string]any{
-				"description": "Wrap insert in thread.step",
-				"old_text":    "  return db.insert();",
-				"new_text":    "  return threadify.step('Create order', () => db.insert());",
-			},
-		},
-	})
-	require.Equal(t, true, res["ok"], res)
-	require.Equal(t, true, res["written"])
-	require.Equal(t, 2, res["applied_hunks"])
+	res := sb.execute(context.Background(), "propose_code_change", codeArgs("Instrument orders and add Threadify client helper",
+		fileEntry("src/threadify.ts", nil, "export const threadifyClient = { ready: true };\n"),
+		fileEntry("src/orders.ts", []any{
+			map[string]any{"old_text": "export function createOrder() {\n  return 'ok';\n}", "new_text": "import { threadifyClient } from './threadify';\n\nexport function createOrder() {\n  void threadifyClient;\n  return 'ok';\n}"},
+			map[string]any{"old_text": "return 'refunded';", "new_text": "return 'refunded_step';"},
+		}, ""),
+		fileEntry("src/no_nl.txt", editArgs("line two", "line two updated"), ""),
+		fileEntry("src/crlf.txt", editArgs("b", "B"), "")))
+	require.Equal(t, true, res["ok"], res["error"])
+	require.Equal(t, false, res["written"])
+	require.Equal(t, "saved_patch", res["reason"])
+	savedPatch, _ := res["saved_patch"].(string)
+	require.Equal(t, "threadify-patch-1.patch", savedPatch)
 
-	gotBytes, err := os.ReadFile(crlfPath)
-	require.NoError(t, err)
-	require.Equal(t,
-		"import { db } from './db';\r\nimport { threadify } from './threadify';\r\n\r\nexport async function createOrder() {\r\n  return threadify.step('Create order', () => db.insert());\r\n}\r\n",
-		string(gotBytes),
-	)
-	st, err := os.Stat(crlfPath)
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0755), st.Mode().Perm())
+	_, err = os.Stat(filepath.Join(repo, "src", "threadify.ts"))
+	require.True(t, os.IsNotExist(err), "targets must be untouched until applied")
 
-	// 2. Create a brand-new Threadify helper file.
-	newRes := sb.execute(context.Background(), "propose_code_change", map[string]any{
-		"path":        "src/threadify.ts",
-		"summary":     "Add shared Threadify SDK client",
-		"new_content": "export const threadify = {};",
-	})
-	require.Equal(t, true, newRes["ok"], newRes)
-	require.Equal(t, true, newRes["written"])
-	gotHelper, err := os.ReadFile(filepath.Join(repo, "src", "threadify.ts"))
+	runGit("apply", "--check", savedPatch)
+	runGit("apply", savedPatch)
+
+	for path, want := range map[string]string{
+		"src/threadify.ts": "export const threadifyClient = { ready: true };\n",
+		"src/no_nl.txt":    "line one\nline two updated",
+		"src/crlf.txt":     "a\r\nB\r\n",
+	} {
+		got, err := os.ReadFile(filepath.Join(repo, path))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got), path)
+	}
+	orders, err := os.ReadFile(filepath.Join(repo, "src", "orders.ts"))
 	require.NoError(t, err)
-	require.Equal(t, "export const threadify = {};\n", string(gotHelper))
+	require.Contains(t, string(orders), "import { threadifyClient } from './threadify';")
+	require.Contains(t, string(orders), "return 'refunded_step';")
 }
 
-func extractReviewData(t *testing.T, htmlBody string) map[string]any {
-	t.Helper()
-	re := regexp.MustCompile(`<script id="review-data" type="application/json">(.*?)</script>`)
-	m := re.FindStringSubmatch(htmlBody)
-	require.Len(t, m, 2, "expected embedded review-data JSON")
-	var data map[string]any
-	require.NoError(t, json.Unmarshal([]byte(m[1]), &data))
-	return data
+func TestMultiFileBatchAtomicApplyConflictAndUndo(t *testing.T) {
+	gitModes(t, func(t *testing.T) {
+		repo := t.TempDir()
+		writeTestFile(t, repo, "src/a.ts", "export const a = 1;\n")
+		writeTestFile(t, repo, "src/b.ts", "export const b = 2;\n")
+
+		var out, errOut bytes.Buffer
+		sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("")), &out, &errOut, false, false)
+		require.NoError(t, err)
+		defer sb.close()
+		ctx := context.Background()
+
+		// 1. If any file changed since the proposal, nothing is written.
+		set, err := sb.preparePatchSet(ctx, codeArgs("Batch edit a and b",
+			fileEntry("src/a.ts", editArgs("a = 1;", "a = 10;"), ""),
+			fileEntry("src/b.ts", editArgs("b = 2;", "b = 20;"), "")))
+		require.NoError(t, err)
+		writeTestFile(t, repo, "src/b.ts", "export const b = 999;\n")
+		require.ErrorIs(t, sb.applyPatchSet(ctx, set), errFileChangedOnDisk)
+		gotA, _ := os.ReadFile(filepath.Join(repo, "src/a.ts"))
+		require.Equal(t, "export const a = 1;\n", string(gotA))
+
+		// 2. A modified file plus a new file apply together, and /undo reverts both.
+		writeTestFile(t, repo, "src/b.ts", "export const b = 2;\n")
+		set2, err := sb.preparePatchSet(ctx, codeArgs("Add helper and update a",
+			fileEntry("src/a.ts", editArgs("a = 1;", "a = 10;"), ""),
+			fileEntry("src/new_helper.ts", nil, "export const helper = true;\n")))
+		require.NoError(t, err)
+		previewPath := sb.ensurePatchStore().register(set2)
+		if set2.Patch != "" {
+			require.FileExists(t, previewPath)
+		} else {
+			require.Empty(t, previewPath, "no preview file without git")
+		}
+
+		require.NoError(t, sb.applyPatchSet(ctx, set2))
+		for _, f := range set2.Files {
+			got, err := os.ReadFile(f.AbsPath)
+			require.NoError(t, err)
+			require.Equal(t, string(f.New), string(got), "applied bytes must equal the previewed bytes")
+		}
+
+		// /undo refuses to clobber a manual edit made after applying.
+		writeTestFile(t, repo, "src/a.ts", "export const a = 42; // manual edit\n")
+		_, err = sb.undoLastApplied()
+		require.ErrorContains(t, err, "modified after applying")
+		require.FileExists(t, filepath.Join(repo, "src/new_helper.ts"))
+
+		writeTestFile(t, repo, "src/a.ts", "export const a = 10;\n")
+		reverted, err := sb.undoLastApplied()
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"src/a.ts", "src/new_helper.ts"}, reverted)
+		gotA, _ = os.ReadFile(filepath.Join(repo, "src/a.ts"))
+		require.Equal(t, "export const a = 1;\n", string(gotA))
+		require.NoFileExists(t, filepath.Join(repo, "src/new_helper.ts"))
+
+		// Closing the sandbox removes the temp preview directory.
+		sb.close()
+		if previewPath != "" {
+			require.NoFileExists(t, previewPath)
+		}
+	})
 }
 
-func TestLocalReviewUISelectiveHunkApprovalSecurityAndConflict(t *testing.T) {
+func TestWithoutGitPromptsAndWritesDirectly(t *testing.T) {
+	orig := lookGit
+	lookGit = func() string { return "" }
+	defer func() { lookGit = orig }()
+
 	repo := t.TempDir()
-	// Include XSS-sensitive sequence in source code to verify safe JSON embedding.
-	orig := "const tag = '</script><img src=x onerror=alert(1)>';\nfunction stepA() { return 1; }\nfunction stepB() { return 2; }\n"
-	writeTestFile(t, repo, "src/checkout.ts", orig)
-
-	// Block stdin on an unclosed pipe so the browser decision must unblock waitForDecision!
-	pr, pw := io.Pipe()
-	defer pw.Close()
-	defer pr.Close()
-
+	writeTestFile(t, repo, "src/pay.ts", "export function charge() { return true; }\n")
 	var out, errOut bytes.Buffer
-	sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(pr), &out, &errOut, false, false)
+	sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("y\n")), &out, &errOut, false, false)
 	require.NoError(t, err)
 	defer sb.close()
 
-	doneCh := make(chan map[string]any, 1)
-	go func() {
-		doneCh <- sb.execute(context.Background(), "propose_code_change", map[string]any{
-			"path":    "src/checkout.ts",
-			"summary": "Instrument stepA and stepB with Threadify",
-			"edits": []any{
-				map[string]any{
-					"description": "Wrap stepA",
-					"old_text":    "function stepA() { return 1; }",
-					"new_text":    "function stepA() { return thread.step('A', () => 1); }",
-				},
-				map[string]any{
-					"description": "Wrap stepB",
-					"old_text":    "function stepB() { return 2; }",
-					"new_text":    "function stepB() { return thread.step('B', () => 2); }",
-				},
-			},
-		})
-	}()
+	res := sb.execute(context.Background(), "propose_code_change", payStepArgs("Wrap charge"))
+	require.Equal(t, true, res["written"], res["error"])
+	require.Contains(t, out.String(), "Apply patch to src/pay.ts? [y/N]:")
+	require.NotContains(t, out.String(), "Patch file:")
+	require.Contains(t, errOut.String(), "git was not found")
+	require.Equal(t, "", sb.patchStore.combinedGitPatch())
 
-	// Wait until the review server has registered item 1.
-	var (
-		srv       *agentReviewServer
-		reviewURL string
-	)
-	require.Eventually(t, func() bool {
-		srv = sb.currentReviewServer()
-		if srv == nil {
-			return false
-		}
-		if srv.getItem("1") != nil {
-			reviewURL = srv.BaseURL() + "1"
-			return true
-		}
-		return false
-	}, 3*time.Second, 15*time.Millisecond)
-
-	// 1. Wrong URL token -> 404.
-	badResp, err := http.Get("http://" + srv.hostAddr + "/review/wrong-token/1")
-	require.NoError(t, err)
-	require.Equal(t, http.StatusNotFound, badResp.StatusCode)
-	_ = badResp.Body.Close()
-
-	// 2. Host header DNS-rebinding attack -> 403.
-	rebindReq, _ := http.NewRequest(http.MethodGet, reviewURL, nil)
-	rebindReq.Host = "evil.example.com"
-	rebindResp, err := http.DefaultClient.Do(rebindReq)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusForbidden, rebindResp.StatusCode)
-	_ = rebindResp.Body.Close()
-
-	// 3. Valid GET -> 200 with security headers and safely escaped JSON payload.
-	pageResp, err := http.Get(reviewURL)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, pageResp.StatusCode)
-	require.Equal(t, "DENY", pageResp.Header.Get("X-Frame-Options"))
-	require.Equal(t, "nosniff", pageResp.Header.Get("X-Content-Type-Options"))
-	require.Equal(t, "no-store", pageResp.Header.Get("Cache-Control"))
-	require.Contains(t, pageResp.Header.Get("Content-Security-Policy"), "default-src 'none'")
-	htmlBytes, err := io.ReadAll(pageResp.Body)
-	_ = pageResp.Body.Close()
-	require.NoError(t, err)
-	htmlStr := string(htmlBytes)
-	require.NotContains(t, htmlStr, "</script><img") // must be escaped as \u003c/script\u003e
-
-	data := extractReviewData(t, htmlStr)
-	require.Equal(t, "src/checkout.ts", data["relPath"])
-	require.Contains(t, fmt.Sprint(data["vscodeUrl"]), "vscode://file/")
-	require.Contains(t, fmt.Sprint(data["cursorUrl"]), "cursor://file/")
-	decideURL := "http://" + srv.hostAddr + fmt.Sprint(data["decideUrl"])
-	csrf := fmt.Sprint(data["csrf"])
-
-	// 4. POST with bad CSRF -> 403.
-	badCSRF, err := http.Post(decideURL, "application/json", strings.NewReader(`{"action":"apply","hunkIds":["h2"],"csrf":"bad"}`))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusForbidden, badCSRF.StatusCode)
-	_ = badCSRF.Body.Close()
-
-	// 5. POST with bad Origin -> 403.
-	badOriginReq, _ := http.NewRequest(http.MethodPost, decideURL, strings.NewReader(fmt.Sprintf(`{"action":"apply","hunkIds":["h2"],"csrf":%q}`, csrf)))
-	badOriginReq.Header.Set("Content-Type", "application/json")
-	badOriginReq.Header.Set("Origin", "http://evil.example.com")
-	badOriginResp, err := http.DefaultClient.Do(badOriginReq)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusForbidden, badOriginResp.StatusCode)
-	_ = badOriginResp.Body.Close()
-
-	// 6. Selective per-hunk approval: approve ONLY h2 (skip h1)!
-	applyBody := fmt.Sprintf(`{"action":"apply","hunkIds":["h2"],"csrf":%q}`, csrf)
-	applyResp, err := http.Post(decideURL, "application/json", strings.NewReader(applyBody))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, applyResp.StatusCode)
-	_ = applyResp.Body.Close()
-
-	toolRes := <-doneCh
-	require.Equal(t, true, toolRes["ok"], toolRes)
-	require.Equal(t, true, toolRes["written"])
-	require.Equal(t, 1, toolRes["applied_hunks"])
-	require.Equal(t, 2, toolRes["total_hunks"])
-	require.Equal(t, "review_ui", toolRes["via"])
-
-	updated, err := os.ReadFile(filepath.Join(repo, "src", "checkout.ts"))
-	require.NoError(t, err)
-	require.Contains(t, string(updated), "function stepA() { return 1; }")                      // h1 skipped!
-	require.Contains(t, string(updated), "function stepB() { return thread.step('B', () => 2); }") // h2 applied!
-
-	// 7. Concurrent disk modification conflict -> HTTP 409 and file NOT overwritten.
-	conflictDone := make(chan map[string]any, 1)
-	go func() {
-		conflictDone <- sb.execute(context.Background(), "propose_code_change", map[string]any{
-			"path":    "src/checkout.ts",
-			"summary": "Instrument stepA",
-			"edits": []any{
-				map[string]any{
-					"old_text": "function stepA() { return 1; }",
-					"new_text": "function stepA() { return thread.step('A', () => 1); }",
-				},
-			},
-		})
-	}()
-	require.Eventually(t, func() bool { return srv.getItem("2") != nil }, 3*time.Second, 15*time.Millisecond)
-	// Simulate concurrent manual edit in user's IDE while review page is open.
-	writeTestFile(t, repo, "src/checkout.ts", string(updated)+"// user edited concurrently\n")
-
-	decide2URL := "http://" + srv.hostAddr + "/api/review/" + srv.token + "/2/decide"
-	conflictResp, err := http.Post(decide2URL, "application/json", strings.NewReader(fmt.Sprintf(`{"action":"apply","hunkIds":["h1"],"csrf":%q}`, csrf)))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusConflict, conflictResp.StatusCode)
-	_ = conflictResp.Body.Close()
-
-	conflictRes := <-conflictDone
-	require.Equal(t, false, conflictRes["ok"])
-	require.Equal(t, false, conflictRes["written"])
-	require.Contains(t, fmt.Sprint(conflictRes["error"]), "changed on disk")
-	afterConflict, err := os.ReadFile(filepath.Join(repo, "src", "checkout.ts"))
-	require.NoError(t, err)
-	require.Contains(t, string(afterConflict), "// user edited concurrently")
-
-	// 8. Dashboard endpoint lists both items with their final statuses.
-	dashResp, err := http.Get(srv.BaseURL())
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, dashResp.StatusCode)
-	dashBytes, err := io.ReadAll(dashResp.Body)
-	_ = dashResp.Body.Close()
-	require.NoError(t, err)
-	dashData := extractReviewData(t, string(dashBytes))
-	require.Equal(t, "dashboard", dashData["mode"])
-	items, ok := dashData["items"].([]any)
-	require.True(t, ok)
-	require.Len(t, items, 2)
+	_, err = sb.saveSessionPatch("")
+	require.ErrorContains(t, err, "require git")
 }
 
-func TestProposeCodeChangeTerminalConfirmDeclineJSONAndChangesCommand(t *testing.T) {
+func TestPatchOpenInEditorAndInteractiveREPLCommands(t *testing.T) {
 	repo := t.TempDir()
 	writeTestFile(t, repo, "src/pay.ts", "export function charge() { return true; }\n")
 
-	// 1. --once --json without --yes never writes and records confirmation_required.
+	var openedPaths []string
+	origOpen := openPatchFile
+	openPatchFile = func(_ context.Context, patchPath string) error {
+		openedPaths = append(openedPaths, patchPath)
+		return nil
+	}
+	defer func() { openPatchFile = origOpen }()
+
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-code"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-code":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-patch-1"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-patch-1":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -392,19 +323,10 @@ func TestProposeCodeChangeTerminalConfirmDeclineJSONAndChangesCommand(t *testing
 				"type":   "response.completed",
 				"status": "requires_action",
 				"requiredAction": map[string]any{
-					"type": "client_tool",
-					"id":   "ct-code-1",
-					"name": "propose_code_change",
-					"arguments": map[string]any{
-						"path":    "src/pay.ts",
-						"summary": "Wrap charge in thread.step",
-						"edits": []any{
-							map[string]any{
-								"old_text": "export function charge() { return true; }",
-								"new_text": "export function charge() { return thread.step('charge', () => true); }",
-							},
-						},
-					},
+					"type":      "client_tool",
+					"id":        "ct-code-1",
+					"name":      "propose_code_change",
+					"arguments": payStepArgs("Wrap charge in a Threadify step"),
 				},
 			}
 			b, _ := json.Marshal(ev)
@@ -419,6 +341,7 @@ func TestProposeCodeChangeTerminalConfirmDeclineJSONAndChangesCommand(t *testing
 		}
 	})
 
+	// 1. --once --json must never write or prompt.
 	var out, errOut bytes.Buffer
 	err := Run(context.Background(), []string{"agent", "instrument", "--once", "--json", "--dir", repo}, strings.NewReader(""), &out, &errOut)
 	require.NoError(t, err)
@@ -430,20 +353,33 @@ func TestProposeCodeChangeTerminalConfirmDeclineJSONAndChangesCommand(t *testing
 	require.False(t, payload.Proposed[0].Written)
 	require.Equal(t, "confirmation_required", payload.Proposed[0].Reason)
 
-	// 2. Interactive REPL: apply with "y", then inspect with "/changes", then "/exit".
+	// 2. Interactive REPL: press "o" (open patch in editor), then "y" (apply),
+	// inspect with "/changes", export with "/patch save exported.patch",
+	// revert with "/undo", then "/exit".
 	out.Reset()
 	errOut.Reset()
-	replIn := "instrument pay\ny\n/changes\n/exit\n"
+	replIn := "instrument pay\no\ny\n/changes\n/patch save exported.patch\n/undo\n/changes\n/exit\n"
 	err = Run(context.Background(), []string{"agent", "--dir", repo}, strings.NewReader(replIn), &out, &errOut)
 	require.NoError(t, err)
-	require.Contains(t, out.String(), "Proposed change: src/pay.ts:1")
-	require.Contains(t, out.String(), "Review & approve in browser: http://127.0.0.1:")
-	require.Contains(t, out.String(), "Apply changes to src/pay.ts? [y/N/o]:")
+	require.Len(t, openedPaths, 1)
+	require.Contains(t, out.String(), "Proposed change: src/pay.ts (1 hunk)")
+	require.Contains(t, out.String(), "Patch file:")
+	require.Contains(t, out.String(), "Apply patch to src/pay.ts? [y/N/o/s]:")
+	require.Contains(t, errOut.String(), "Opened patch in editor")
 	require.Contains(t, errOut.String(), "Session changes:")
 	require.Contains(t, errOut.String(), "src/pay.ts — applied (1 hunk)")
+	require.Contains(t, errOut.String(), "exported.patch")
+	require.Contains(t, errOut.String(), "reverted")
+
+	// Exported patch exists and is a valid git diff.
+	exportedBytes, err := os.ReadFile(filepath.Join(repo, "exported.patch"))
+	require.NoError(t, err)
+	require.Contains(t, string(exportedBytes), "diff --git a/src/pay.ts b/src/pay.ts")
+
+	// After /undo, src/pay.ts is cleanly restored to its original contents.
 	got, err := os.ReadFile(filepath.Join(repo, "src", "pay.ts"))
 	require.NoError(t, err)
-	require.Contains(t, string(got), "thread.step('charge'")
+	require.Equal(t, "export function charge() { return true; }\n", string(got))
 }
 
 type notifyBuffer struct {
@@ -534,9 +470,9 @@ func TestAgentInterruptCancelsPromptsAndDeletesSession(t *testing.T) {
 		setup(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-review-sigint"})
-			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-review-sigint":
-				deleteCalled <- "sess-review-sigint"
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-patch-sigint"})
+			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-patch-sigint":
+				deleteCalled <- "sess-patch-sigint"
 				w.WriteHeader(http.StatusNoContent)
 			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -544,19 +480,10 @@ func TestAgentInterruptCancelsPromptsAndDeletesSession(t *testing.T) {
 					"type":   "response.completed",
 					"status": "requires_action",
 					"requiredAction": map[string]any{
-						"type": "client_tool",
-						"id":   "ct-cancel-1",
-						"name": "propose_code_change",
-						"arguments": map[string]any{
-							"path":    "src/pay.ts",
-							"summary": "Wrap charge",
-							"edits": []any{
-								map[string]any{
-									"old_text": "export function charge() { return true; }",
-									"new_text": "export function charge() { return thread.step('charge', () => true); }",
-								},
-							},
-						},
+						"type":      "client_tool",
+						"id":        "ct-cancel-1",
+						"name":      "propose_code_change",
+						"arguments": payStepArgs("Wrap charge"),
 					},
 				}
 				b, _ := json.Marshal(ev)
@@ -573,7 +500,7 @@ func TestAgentInterruptCancelsPromptsAndDeletesSession(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		out := newNotifyBuffer("Apply changes to src/pay.ts? [y/N/o]:")
+		out := newNotifyBuffer("Apply patch to src/pay.ts? [y/N/o/s]:")
 		errOut := newNotifyBuffer("")
 		done := make(chan error, 1)
 		go func() {
@@ -596,7 +523,7 @@ func TestAgentInterruptCancelsPromptsAndDeletesSession(t *testing.T) {
 		}
 		select {
 		case id := <-deleteCalled:
-			require.Equal(t, "sess-review-sigint", id)
+			require.Equal(t, "sess-patch-sigint", id)
 		case <-time.After(2 * time.Second):
 			t.Fatal("expected session delete after propose_code_change cancel")
 		}
@@ -627,5 +554,101 @@ func TestAgentInterruptCancelsPromptsAndDeletesSession(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("--once stdin read did not exit promptly after context cancel")
 		}
+	})
+}
+
+func TestAgentAutoApproveMode(t *testing.T) {
+	t.Run("--auto requires a prompt", func(t *testing.T) {
+		repo := t.TempDir()
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		})
+		err := Run(context.Background(), []string{"agent", "--auto", "--dir", repo}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		require.ErrorContains(t, err, "--auto requires a clear prompt")
+	})
+
+	t.Run("--auto sends auto_approve state, blocks ask_question, and applies changes without prompting", func(t *testing.T) {
+		repo := t.TempDir()
+		writeTestFile(t, repo, "src/pay.ts", "export function charge() { return true; }\n")
+
+		var createdState map[string]any
+		var askOutput map[string]any
+		var codeOutput map[string]any
+
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+				var body struct {
+					State map[string]any `json:"state"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				createdState = body.State
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-auto-1"})
+			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-auto-1":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+				w.Header().Set("Content-Type", "text/event-stream")
+				ev := map[string]any{
+					"type":   "response.completed",
+					"status": "requires_action",
+					"requiredAction": map[string]any{
+						"type":      "client_tool",
+						"id":        "ct-auto-ask",
+						"name":      "ask_question",
+						"arguments": map[string]any{"question": "Proceed?"},
+					},
+				}
+				b, _ := json.Marshal(ev)
+				fmt.Fprintf(w, "data: %s\n\n", b)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/client-tools/ct-auto-ask":
+				var body struct {
+					Output map[string]any `json:"output"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				askOutput = body.Output
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "requires_action",
+					"requiredAction": map[string]any{
+						"type":      "client_tool",
+						"id":        "ct-auto-code",
+						"name":      "propose_code_change",
+						"arguments": payStepArgs("Wrap charge automatically"),
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/client-tools/ct-auto-code":
+				var body struct {
+					Output map[string]any `json:"output"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				codeOutput = body.Output
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":     "completed",
+					"outputText": "Applied automatically.",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		// Pass an empty stdin + --json (valid because --auto implies --once).
+		var out, errOut bytes.Buffer
+		err := Run(context.Background(), []string{"agent", "--auto", "--json", "--dir", repo, "Wrap charge in a Threadify step"}, strings.NewReader(""), &out, &errOut)
+		require.NoError(t, err)
+
+		require.Equal(t, true, createdState["auto_approve"])
+		require.Equal(t, false, askOutput["ok"])
+		require.Contains(t, askOutput["error"], "disabled in --auto mode")
+		require.Equal(t, true, codeOutput["ok"])
+		require.Equal(t, true, codeOutput["written"])
+
+		got, err := os.ReadFile(filepath.Join(repo, "src", "pay.ts"))
+		require.NoError(t, err)
+		require.Contains(t, string(got), "thread.step('charge'")
+
+		var payload agentOnceJSON
+		require.NoError(t, json.Unmarshal(out.Bytes(), &payload))
+		require.Equal(t, "Applied automatically.", payload.Output)
+		require.Len(t, payload.Proposed, 1)
+		require.True(t, payload.Proposed[0].Written)
 	})
 }

@@ -34,7 +34,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            otel/go.sum
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -55,6 +57,8 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Standalone CLI tests
         run: go test -race ./... -count=1
+      - name: Standalone OTel bridge tests
+        run: cd otel && go test -race ./... -count=1
       - name: Test archive validation and runner selection
         run: python3 .github/scripts/test_cli_packaging.py
       - name: Select native smoke runners

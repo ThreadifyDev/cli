@@ -40,7 +40,7 @@ Configure
   config      Engine URL and API key
   teams       List the teams you can use
   ai          Set up the Engine's AI model
-  otel        Run the local OpenTelemetry collector
+  otel        Install the OpenTelemetry bridge (then use threadify-otel)
   rulebooks   Raw rulebook records (prefer rule for TypeScript rulebooks)
 
 Learn more

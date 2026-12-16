@@ -4,20 +4,36 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/ThreadifyDev/cli/internal/sdkpb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
-const maxResponse = 16 << 20
+const (
+	maxResponse         = 16 << 20
+	maxGRPCMessageBytes = 2 << 20
+	closeSessionTimeout = 2 * time.Second
+	grpcService         = "threadify.v1.ThreadifyService"
+	sessionMetadataKey  = "x-threadify-session"
+)
 
 type httpError struct {
 	Status int
@@ -190,57 +206,128 @@ func (c client) graphql(ctx context.Context, query string, variables map[string]
 	return envelope.Data, nil
 }
 
-// Each invocation uses one connection and one operation. Do not retry writes:
-// a lost acknowledgement must not create another thread or rulebook.
-func (c client) websocket(ctx context.Context, operation map[string]any) (json.RawMessage, error) {
-	endpoint := "ws" + strings.TrimPrefix(c.base, "http") + "/threads"
-	dialer := websocket.Dialer{HandshakeTimeout: c.timeout}
-	conn, resp, err := dialer.DialContext(ctx, endpoint, nil)
+func parseGRPCTarget(raw string) (target, prefix string, creds credentials.TransportCredentials, err error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return "", "", nil, fmt.Errorf("engine URL must be an HTTP(S) base URL without credentials, query or fragment")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", "", nil, fmt.Errorf("engine URL has empty port")
+	}
+	port := u.Port()
+	if port != "" {
+		p, convErr := strconv.Atoi(port)
+		if convErr != nil || p < 1 || p > 65535 {
+			return "", "", nil, fmt.Errorf("engine URL has invalid port %q", port)
+		}
+	}
+	if u.Scheme == "https" {
+		if port == "" {
+			port = "443"
+		}
+		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	} else {
+		if port == "" {
+			port = "80"
+		}
+		creds = insecure.NewCredentials()
+	}
+	return "dns:///" + net.JoinHostPort(u.Hostname(), port), strings.TrimRight(u.EscapedPath(), "/"), creds, nil
+}
+
+func grpcMethodPath(prefix, method string) string {
+	return prefix + "/" + grpcService + "/" + method
+}
+
+func operationErrorMessage(resp *sdkpb.OperationResponse) string {
+	if msg := strings.TrimSpace(resp.GetMessage()); msg != "" {
+		return msg
+	}
+	if code := strings.TrimSpace(resp.GetCode()); code != "" {
+		return code
+	}
+	if st := strings.TrimSpace(resp.GetStatus()); st != "" {
+		return fmt.Sprintf("status %q", st)
+	}
+	return "unknown error"
+}
+
+func redactError(err error, key string) error {
+	if err == nil || key == "" || !strings.Contains(err.Error(), key) {
+		return err
+	}
+	if s, ok := status.FromError(err); ok {
+		redacted := status.Error(s.Code(), redact(s.Message(), key))
+		if !strings.Contains(redacted.Error(), key) {
+			return redacted
+		}
+	}
+	return errors.New(redact(err.Error(), key))
+}
+
+// Each invocation uses one gRPC channel, one Engine session, and one operation.
+// Do not retry writes: a lost acknowledgement must not create another thread or rulebook.
+func (c client) rpc(ctx context.Context, method string, req proto.Message) (json.RawMessage, error) {
+	target, prefix, creds, err := parseGRPCTarget(c.base)
 	if err != nil {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
-		return nil, fmt.Errorf("Engine WebSocket: %w", err)
-	}
-	defer conn.Close()
-	conn.SetReadLimit(maxResponse)
-	deadline := time.Now().Add(c.timeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	conn.SetReadDeadline(deadline)
-	conn.SetWriteDeadline(deadline)
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	exchange := func(message map[string]any) (json.RawMessage, error) {
-		if err := conn.WriteJSON(message); err != nil {
-			return nil, err
-		}
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				return nil, fmt.Errorf("operation acknowledgement unavailable (outcome may be unknown): %w", err)
-			}
-			var reply struct {
-				Action  string `json:"action"`
-				Status  string `json:"status"`
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal(data, &reply); err != nil {
-				return nil, err
-			}
-			if reply.Action == "error" || (reply.Action == message["action"] && reply.Status != "success") {
-				return nil, fmt.Errorf("Engine: %s", redact(reply.Message, c.key))
-			}
-			if reply.Action == message["action"] {
-				return data, nil
-			}
-		}
-	}
-	if _, err := exchange(map[string]any{"action": "connect", "apiKey": c.key, "serviceName": "threadify-cli", "subscribedEvents": []string{}}); err != nil {
 		return nil, err
 	}
-	return exchange(operation)
+	conn, err := grpc.NewClient(target,
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDisableRetry(),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(maxGRPCMessageBytes),
+			grpc.MaxCallSendMsgSize(maxGRPCMessageBytes),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("Engine gRPC: %w", redactError(err, c.key))
+	}
+	defer conn.Close()
+
+	callCtx := ctx
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+
+	connectResp := &sdkpb.OperationResponse{}
+	if err := conn.Invoke(callCtx, grpcMethodPath(prefix, "Connect"), &sdkpb.ConnectRequest{
+		ApiKey:           c.key,
+		ServiceName:      "threadify-cli",
+		SubscribedEvents: []string{},
+	}, connectResp); err != nil {
+		return nil, fmt.Errorf("Engine gRPC connect: %w", redactError(err, c.key))
+	}
+	if connectResp.GetStatus() != "success" {
+		return nil, fmt.Errorf("Engine: %s", redact(operationErrorMessage(connectResp), c.key))
+	}
+	sessionID := connectResp.GetSessionId()
+	if sessionID == "" {
+		return nil, fmt.Errorf("Engine gRPC connect: server returned empty session ID")
+	}
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), closeSessionTimeout)
+		defer closeCancel()
+		closeCtx = metadata.AppendToOutgoingContext(closeCtx, sessionMetadataKey, sessionID)
+		_ = conn.Invoke(closeCtx, grpcMethodPath(prefix, "CloseConnection"), &sdkpb.EmptyRequest{}, &sdkpb.OperationResponse{})
+	}()
+
+	opCtx := metadata.AppendToOutgoingContext(callCtx, sessionMetadataKey, sessionID)
+	resp := &sdkpb.OperationResponse{}
+	if err := conn.Invoke(opCtx, grpcMethodPath(prefix, method), req, resp); err != nil {
+		return nil, fmt.Errorf("operation acknowledgement unavailable (outcome may be unknown): %w", redactError(err, c.key))
+	}
+	if resp.GetStatus() != "success" {
+		return nil, fmt.Errorf("Engine: %s", redact(operationErrorMessage(resp), c.key))
+	}
+	raw, err := json.Marshal(resp.GetData().AsMap())
+	if err != nil {
+		return nil, fmt.Errorf("encode Engine gRPC response: %w", err)
+	}
+	return json.RawMessage(raw), nil
 }
 
 func redact(message, key string) string {

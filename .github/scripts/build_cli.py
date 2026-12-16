@@ -60,11 +60,16 @@ def main():
         parser.error("output directory must be empty; use --output with a fresh directory")
     env = dict(os.environ, CGO_ENABLED="0", GOMAXPROCS="2", GOFLAGS="-p=2")
     dependencies = subprocess.check_output(["go", "list", "-deps", "./cmd/threadify-cli"], cwd=MODULE, env=env, text=True)
-    for unwanted in ("github.com/nats-io/", "github.com/jackc/pgx/", "github.com/gin-gonic/", "github.com/99designs/", "github.com/spf13/viper", "github.com/threadify/engine/internal/app"):
+    for unwanted in ("github.com/nats-io/", "github.com/jackc/pgx/", "github.com/gin-gonic/", "github.com/99designs/", "github.com/spf13/viper", "github.com/threadify/engine/internal/app", "github.com/gorilla/websocket"):
         if unwanted in dependencies:
             raise SystemExit(f"client-only build unexpectedly imports {unwanted}")
-    archives = []
     otel_module = MODULE / "otel"
+    if otel_module.is_dir():
+        otel_dependencies = subprocess.check_output(["go", "list", "-deps", "./cmd/threadify-otel"], cwd=otel_module, env=env, text=True)
+        for unwanted in ("github.com/gorilla/websocket",):
+            if unwanted in otel_dependencies:
+                raise SystemExit(f"threadify-otel build unexpectedly imports {unwanted}")
+    archives = []
     with tempfile.TemporaryDirectory(prefix="threadify-cli-build-") as temporary:
         for system, arch in TARGETS:
             binary = Path(temporary) / ("threadify.exe" if system == "windows" else "threadify")

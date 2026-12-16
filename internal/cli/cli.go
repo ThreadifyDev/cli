@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ThreadifyDev/cli/internal/sdkpb"
 )
 
 const help = `Threadify management CLI
@@ -63,12 +65,7 @@ const help = `Threadify management CLI
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai reset [--json]
-  threadify otel install [--version VERSION] [--bin-dir DIR]
-  threadify otel init [--file threadify-otel.yaml] [--force]
-  threadify otel validate [--config threadify-otel.yaml] [--json]
-  threadify otel start [--config threadify-otel.yaml] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319]
-  threadify otel operations [--admin-url http://127.0.0.1:4319] [--json]
-  threadify otel status [--admin-url http://127.0.0.1:4319] [--json]
+  threadify otel install [--version VERSION] [--bin-dir DIR]   Then use the threadify-otel binary directly
   threadify rulebooks list [--search TEXT] [--limit 50] [--offset 0]
   threadify rulebooks create --file rulebook.js
   threadify rulebooks get --id ID [--version N]
@@ -563,11 +560,11 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			result, err = c.request(ctx, "POST", "/v1/threads/"+url.PathEscape(*id)+"/end", "application/json", body)
 			var httpErr *httpError
 			if errors.As(err, &httpErr) && httpErr.Status == http.StatusForbidden {
-				wsOp := map[string]any{"action": "threadEnd", "threadId": *id, "status": closeStatus}
-				if *reason != "" {
-					wsOp["reason"] = *reason
-				}
-				result, err = c.websocket(ctx, wsOp)
+				result, err = c.rpc(ctx, "CloseThread", &sdkpb.CloseThreadRequest{
+					ThreadId: *id,
+					Status:   closeStatus,
+					Reason:   *reason,
+				})
 			}
 		case "start", "resolve", "add-refs":
 			var references map[string]string
@@ -582,31 +579,33 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				if len(references) == 0 {
 					return fmt.Errorf("--refs must contain at least one reference")
 				}
-				result, err = c.websocket(ctx, map[string]any{"action": "addRefs", "threadId": *id, "refs": references})
+				result, err = c.rpc(ctx, "AddRefs", &sdkpb.AddRefsRequest{
+					ThreadId: *id,
+					Refs:     references,
+				})
 			} else {
 				if e := json.Unmarshal([]byte(*tags), &tagList); e != nil || tagList == nil {
 					return fmt.Errorf("--tags must be a JSON array of strings")
 				}
-				operation := map[string]any{"action": "startThread", "label": *label, "rulebookName": *rulebook, "role": *role, "refs": references, "tags": tagList}
+				req := &sdkpb.StartThreadRequest{
+					Label:        *label,
+					RulebookName: *rulebook,
+					Role:         *role,
+				}
+				if len(references) > 0 {
+					req.Refs = references
+				}
+				if len(tagList) > 0 {
+					req.Tags = tagList
+				}
 				if action == "resolve" {
 					key := strings.TrimSpace(*threadKey)
 					if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
 						return fmt.Errorf("--thread-key must contain 1 to 1024 UTF-8 bytes")
 					}
-					operation = map[string]any{"action": "thread", "threadKey": key}
-					for field, value := range map[string]string{"label": *label, "rulebookName": *rulebook, "role": *role} {
-						if value != "" {
-							operation[field] = value
-						}
-					}
-					if len(references) > 0 {
-						operation["refs"] = references
-					}
-					if len(tagList) > 0 {
-						operation["tags"] = tagList
-					}
+					req.ThreadKey = key
 				}
-				result, err = c.websocket(ctx, operation)
+				result, err = c.rpc(ctx, "StartThread", req)
 			}
 		case "get", "verify":
 			if e := require(*id, "id"); e != nil {

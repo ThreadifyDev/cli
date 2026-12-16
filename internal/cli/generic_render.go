@@ -48,7 +48,7 @@ func renderGeneric(w io.Writer, group, action string, raw json.RawMessage) error
 		fmt.Fprintf(w, "%s on thread %s\n", strings.TrimSpace(str(m, "message")), shortID(str(m, "threadId")))
 		return nil
 	case "threads close":
-		// The WebSocket fallback replies with status "success" instead of the thread status.
+		// The gRPC CloseThread fallback replies with status "success" instead of the thread status.
 		if s := str(m, "status"); s != "" && s != "success" {
 			fmt.Fprintf(w, "Closed thread %s as %s\n", str(m, "threadId"), s)
 		} else {

@@ -508,9 +508,9 @@ func TestAgentProposeDeclineExistingDiffAndJSONMode(t *testing.T) {
 	var out, errOut bytes.Buffer
 	err := Run(context.Background(), []string{"agent", "update refunds", "--once", "--dir", repo}, strings.NewReader("n\n"), &out, &errOut)
 	require.NoError(t, err)
-	require.Contains(t, out.String(), "--- threadify/rulebooks/refunds.rulebook.ts (current)")
-	require.Contains(t, out.String(), "+++ threadify/rulebooks/refunds.rulebook.ts (proposed)")
-	require.Contains(t, out.String(), "Write threadify/rulebooks/refunds.rulebook.ts? [y/N]:")
+	require.Contains(t, out.String(), "--- a/threadify/rulebooks/refunds.rulebook.ts")
+	require.Contains(t, out.String(), "+++ b/threadify/rulebooks/refunds.rulebook.ts")
+	require.Contains(t, out.String(), "Write threadify/rulebooks/refunds.rulebook.ts? [y/N/o/s]:")
 	require.Equal(t, false, lastPropose["written"])
 	require.Equal(t, "user_declined", lastPropose["reason"])
 

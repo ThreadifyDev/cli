@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -116,16 +115,18 @@ type repoSandbox struct {
 	skills       []mountedSkill
 	docs         []mountedSkill
 
-	client       *client
-	reader       *bufio.Reader
-	lineReader   *sessionLineReader
-	out          io.Writer
-	stderr       io.Writer
-	autoYes      bool
-	jsonOut      bool
-	ui           *agentUI
-	reviewMu     sync.Mutex
-	reviewServer *agentReviewServer
+	client     *client
+	reader     *bufio.Reader
+	lineReader *sessionLineReader
+	out        io.Writer
+	stderr     io.Writer
+	autoYes     bool
+	autoApprove bool
+	jsonOut     bool
+	ui         *agentUI
+	patchStore *agentPatchStore
+	undoStack  []undoEntry
+	gitNoted   bool
 
 	proposed []agentProposedFile
 }
@@ -1682,6 +1683,13 @@ func (s *repoSandbox) readQuestionAnswer(ctx context.Context) (string, error) {
 }
 
 func (s *repoSandbox) toolAskQuestion(ctx context.Context, args map[string]any) map[string]any {
+	if s.autoApprove {
+		s.activeUI().PrintLocalTool("ask", "disabled in --auto mode", false)
+		return map[string]any{
+			"ok":    false,
+			"error": "ask_question is disabled in --auto mode; use sensible defaults if clear, or stop without editing and report what information is missing",
+		}
+	}
 	question := strings.TrimSpace(argString(args, "question"))
 	if question == "" {
 		return map[string]any{"ok": false, "error": "question is required"}
@@ -2022,125 +2030,6 @@ func readExistingRulebookTarget(targetAbs, relFromRepo string) (existingRulebook
 	return existing, nil
 }
 
-func (s *repoSandbox) recordDeclinedRulebook(p rulebookProposal, reason string) map[string]any {
-	s.proposed = append(s.proposed, agentProposedFile{
-		Path: p.relFromRepo, Name: p.rbName, Kind: "rulebook", Summary: p.summary, Written: false, Reason: reason, Rules: p.rules,
-	})
-	return map[string]any{
-		"ok":       true,
-		"compiled": true,
-		"written":  false,
-		"path":     p.relFromRepo,
-		"reason":   reason,
-	}
-}
-
-func (s *repoSandbox) resolveTerminalReview(reviewIt *reviewItem, status string, applied int, errMsg string) {
-	if srv := s.currentReviewServer(); srv != nil {
-		srv.ResolveFromTerminal(reviewIt, status, applied, errMsg)
-	}
-}
-
-func buildRulebookStagedChange(p rulebookProposal) *stagedFileChange {
-	diff := unifiedDiff("/dev/null", p.relFromRepo+" (new file)", "", p.normalized)
-	origSHA := ""
-	if p.existing.exists {
-		diff = unifiedDiff(p.relFromRepo+" (current)", p.relFromRepo+" (proposed)", p.existing.text, p.normalized)
-		origSHA = sha256Hex(p.existing.bytes)
-	}
-	lineCount := len(splitFileLines(p.normalized))
-	if lineCount == 0 {
-		lineCount = 1
-	}
-	return &stagedFileChange{
-		Kind:         "rulebook",
-		RulebookName: p.rbName,
-		Rules:        p.rules,
-		AbsPath:      p.targetAbs,
-		RelPath:      p.relFromRepo,
-		Summary:      p.summary,
-		FileExists:   p.existing.exists,
-		OrigPerm:     p.existing.perm,
-		OrigSHA256:   origSHA,
-		OrigLF:       normalizeLF(p.existing.text),
-		NewContentLF: normalizeLF(p.normalized),
-		Hunks: []codeEditHunk{{
-			ID:          "h1",
-			Description: "Rulebook " + p.rbName,
-			StartLine:   1,
-			EndLine:     lineCount,
-			Diff:        diff,
-		}},
-		FullDiff: diff,
-	}
-}
-
-func (s *repoSandbox) maybeRegisterRulebookReview(ui *agentUI, p rulebookProposal) (*reviewItem, string) {
-	if !ui.outTTY && !ui.stderrTTY && s.currentReviewServer() == nil {
-		return nil, ""
-	}
-	srv, srvErr := s.ensureReviewServer()
-	if srvErr != nil {
-		return nil, ""
-	}
-	reviewIt, reviewURL := srv.Register(buildRulebookStagedChange(p), nil)
-	if s.out != nil {
-		ui.PrintReviewLink(s.out, reviewURL)
-	}
-	return reviewIt, reviewURL
-}
-
-func (s *repoSandbox) handleBrowserRulebookDecision(ui *agentUI, p rulebookProposal, browserDec *reviewDecision) (string, map[string]any) {
-	if browserDec != nil && browserDec.Err != nil {
-		return "", p.compiledErrorResult(browserDec.Err.Error())
-	}
-	if s.out != nil {
-		fmt.Fprintln(s.out)
-	}
-	if browserDec == nil || !browserDec.Approved {
-		ui.PrintLocalToolMuted("declined", p.relFromRepo+" (via review UI)")
-		return "", s.recordDeclinedRulebook(p, "user_declined")
-	}
-	return "review_ui", nil
-}
-
-func (s *repoSandbox) confirmRulebookProposal(ctx context.Context, ui *agentUI, p rulebookProposal) (reviewIt *reviewItem, wroteVia string, earlyResp map[string]any) {
-	if s.autoYes {
-		return nil, "", nil
-	}
-	if s.jsonOut {
-		return nil, "", s.recordDeclinedRulebook(p, "confirmation_required")
-	}
-	var reviewURL string
-	reviewIt, reviewURL = s.maybeRegisterRulebookReview(ui, p)
-	promptFn := func() {
-		if s.out != nil {
-			ui.PrintWriteConfirmPrompt(s.out, p.relFromRepo)
-		}
-	}
-	action, browserDec := s.waitForDecision(ctx, reviewIt, reviewURL, promptFn)
-	switch action {
-	case "browser":
-		wroteVia, earlyResp = s.handleBrowserRulebookDecision(ui, p, browserDec)
-		return reviewIt, wroteVia, earlyResp
-	case "apply_all":
-		return reviewIt, "", nil
-	case "cancel":
-		s.resolveTerminalReview(reviewIt, "cancelled", 0, "")
-		return reviewIt, "", map[string]any{
-			"ok":       false,
-			"compiled": true,
-			"written":  false,
-			"path":     p.relFromRepo,
-			"reason":   "cancelled",
-		}
-	default:
-		s.resolveTerminalReview(reviewIt, "rejected", 0, "")
-		ui.PrintLocalToolMuted("declined", p.relFromRepo)
-		return reviewIt, "", s.recordDeclinedRulebook(p, "user_declined")
-	}
-}
-
 func (s *repoSandbox) prepareRulebookProposal(ui *agentUI, args map[string]any) (rulebookProposal, map[string]any) {
 	name := strings.TrimSpace(argString(args, "name"))
 	source := argString(args, "source")
@@ -2197,37 +2086,38 @@ func (s *repoSandbox) prepareRulebookProposal(ui *agentUI, args map[string]any) 
 	return p, nil
 }
 
-func (s *repoSandbox) finalizeProposedRulebook(ctx context.Context, ui *agentUI, p rulebookProposal, reviewIt *reviewItem, wroteVia string) map[string]any {
-	if wroteVia != "review_ui" {
-		if err := writeFileAtomic(p.targetAbs, []byte(p.normalized), p.existing.perm); err != nil {
-			s.resolveTerminalReview(reviewIt, "error", 0, err.Error())
-			return p.compiledErrorResult(fmt.Sprintf("write %s: %v", p.relFromRepo, err))
-		}
-		s.resolveTerminalReview(reviewIt, "applied", 1, "")
+func (p rulebookProposal) fileChange() *fileChange {
+	return &fileChange{
+		Kind:    "rulebook",
+		Name:    p.rbName,
+		Rules:   p.rules,
+		Summary: p.summary,
+		AbsPath: p.targetAbs,
+		RelPath: p.relFromRepo,
+		Existed: p.existing.exists,
+		Perm:    p.existing.perm,
+		Orig:    p.existing.bytes,
+		New:     []byte(p.normalized),
 	}
+}
 
-	setupWriter := s.stderr
-	if s.jsonOut || setupWriter == nil {
-		setupWriter = io.Discard
+func rulebookResponse(p rulebookProposal, out patchOutcome) map[string]any {
+	resp := map[string]any{"ok": true, "compiled": true, "written": false, "path": p.relFromRepo}
+	switch out.Status {
+	case "applied":
+		resp["written"], resp["rulebook"], resp["rules"] = true, p.rbName, p.rules
+	case "saved":
+		resp["reason"], resp["saved_patch"] = "saved_patch", out.SavedRel
+	case "declined":
+		resp["reason"] = "user_declined"
+	case "pending":
+		resp["reason"] = "confirmation_required"
+	case "cancelled":
+		resp["ok"], resp["reason"] = false, "cancelled"
+	case "error":
+		return p.compiledErrorResult(out.Err.Error())
 	}
-	autoRuleSetup(ctx, s.client, filepath.Dir(p.targetAbs), setupWriter)
-
-	if wroteVia == "review_ui" {
-		ui.PrintLocalToolSuccess("wrote", p.relFromRepo+" (via review UI)")
-	} else {
-		ui.PrintLocalToolSuccess("wrote", p.relFromRepo)
-	}
-	s.proposed = append(s.proposed, agentProposedFile{
-		Path: p.relFromRepo, Name: p.rbName, Kind: "rulebook", Summary: p.summary, Written: true, Rules: p.rules,
-	})
-	return map[string]any{
-		"ok":       true,
-		"compiled": true,
-		"written":  true,
-		"path":     p.relFromRepo,
-		"rulebook": p.rbName,
-		"rules":    p.rules,
-	}
+	return resp
 }
 
 func (s *repoSandbox) toolProposeRulebook(ctx context.Context, args map[string]any) map[string]any {
@@ -2236,17 +2126,30 @@ func (s *repoSandbox) toolProposeRulebook(ctx context.Context, args map[string]a
 	if errResp != nil {
 		return errResp
 	}
-
+	if p.existing.exists && bytes.Equal(p.existing.bytes, []byte(p.normalized)) {
+		ui.PrintLocalToolMuted("unchanged", p.relFromRepo)
+		resp := rulebookResponse(p, patchOutcome{})
+		resp["reason"] = "unchanged"
+		return resp
+	}
+	set := &patchSet{Kind: "rulebook", Summary: p.summary, Files: []*fileChange{p.fileChange()}}
+	attachGitPatch(ctx, set)
 	if !s.jsonOut && s.out != nil {
-		ui.PrintProposedRulebook(s.out, p.rbName, p.relFromRepo, p.summary, p.rules, p.existing.exists, p.existing.text, p.normalized)
+		ui.PrintProposedRulebook(s.out, set)
 	}
-
-	reviewIt, wroteVia, earlyResp := s.confirmRulebookProposal(ctx, ui, p)
-	if earlyResp != nil {
-		return earlyResp
+	out := s.reviewPatchSet(ctx, ui, set, func(hasPatch bool) {
+		ui.PrintConfirmPrompt(s.out, "Write", p.relFromRepo, hasPatch)
+	})
+	s.reportSharedOutcome(ui, set, out)
+	if out.Status == "applied" {
+		setupWriter := s.stderr
+		if s.jsonOut || setupWriter == nil {
+			setupWriter = io.Discard
+		}
+		autoRuleSetup(ctx, s.client, filepath.Dir(p.targetAbs), setupWriter)
+		ui.PrintLocalToolSuccess("wrote", p.relFromRepo)
 	}
-
-	return s.finalizeProposedRulebook(ctx, ui, p, reviewIt, wroteVia)
+	return rulebookResponse(p, out)
 }
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
