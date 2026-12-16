@@ -327,6 +327,31 @@ type agentREPL struct {
 	jsonOut      bool
 	sessionID    string
 	lastThoughts []string
+	history      []string
+}
+
+func (r *agentREPL) recordHistory(input string) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" || trimmed == "/exit" || trimmed == "/quit" {
+		return
+	}
+	if len(r.history) > 0 && r.history[len(r.history)-1] == trimmed {
+		return
+	}
+	r.history = append(r.history, trimmed)
+}
+
+func (r *agentREPL) readPromptLine(ctx context.Context) (string, error) {
+	lr := r.sandbox.activeLineReader()
+	if lr.hasTTY() {
+		r.ui.StopSpinner()
+		if !r.jsonOut && r.stderr != nil {
+			fmt.Fprintln(r.stderr)
+		}
+		return lr.ReadPrompt(ctx, r.ui.PromptPrefix(), r.ui.PromptWidth(), r.history)
+	}
+	r.ui.PrintPrompt()
+	return lr.ReadLine(ctx)
 }
 
 func (r *agentREPL) cleanupSession(ctx context.Context, id string) {
@@ -375,6 +400,7 @@ func (r *agentREPL) runInteractive(ctx context.Context, initialPrompt string) er
 	r.ui.PrintBanner(r.sandbox.repoRoot, r.sandbox.rulebooksRel, r.model, r.sandbox.skillSlugs(), r.sandbox.docSlugs())
 
 	if initialPrompt != "" {
+		r.recordHistory(initialPrompt)
 		if err := r.executeTurn(ctx, initialPrompt); err != nil {
 			return err
 		}
@@ -444,8 +470,7 @@ func (r *agentREPL) stepInteractive(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	r.ui.PrintPrompt()
-	line, readErr := r.sandbox.lineReader.ReadLine(ctx)
+	line, readErr := r.readPromptLine(ctx)
 	if readErr != nil && readErr != io.EOF {
 		return true, readErr
 	}
@@ -453,6 +478,7 @@ func (r *agentREPL) stepInteractive(ctx context.Context) (bool, error) {
 	if input == "" {
 		return r.handleEmptyInput(readErr == io.EOF), nil
 	}
+	r.recordHistory(input)
 	action, err := r.handleREPLCommand(ctx, input)
 	if err != nil {
 		return true, err
@@ -563,7 +589,16 @@ func (r *agentREPL) resetSession(ctx context.Context) error {
 	return nil
 }
 
-func runAgentSession(ctx context.Context, opts agentCommandOptions, initialPrompt string, reader *bufio.Reader, out, stderr io.Writer) error {
+func attachInteractiveTTY(sandbox *repoSandbox, opts agentCommandOptions, ui *agentUI, in io.Reader, stderr io.Writer) {
+	if opts.once || opts.jsonOut || !ui.stderrTTY {
+		return
+	}
+	if tty := newTTYLineEditor(in, stderr); tty != nil {
+		sandbox.activeLineReader().attachTTY(tty)
+	}
+}
+
+func runAgentSession(ctx context.Context, opts agentCommandOptions, initialPrompt string, in io.Reader, reader *bufio.Reader, out, stderr io.Writer) error {
 	c, err := resolveClient(opts.cf)
 	if err != nil {
 		return err
@@ -578,6 +613,7 @@ func runAgentSession(ctx context.Context, opts agentCommandOptions, initialPromp
 		return err
 	}
 	defer sandbox.close()
+	attachInteractiveTTY(sandbox, opts, ui, in, stderr)
 
 	hc := newHarnestClient(c, opts.model)
 	hc.autoApprove = opts.auto
@@ -628,7 +664,7 @@ func runAgentCommand(ctx context.Context, args []string, in io.Reader, out, stde
 	if err != nil {
 		return err
 	}
-	return runAgentSession(ctx, opts, initialPrompt, reader, out, stderr)
+	return runAgentSession(ctx, opts, initialPrompt, in, reader, out, stderr)
 }
 
 // readAllContext reads up to limit bytes from r while returning immediately if

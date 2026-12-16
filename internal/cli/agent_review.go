@@ -50,6 +50,7 @@ type sessionLine struct {
 // REPL lines.
 type sessionLineReader struct {
 	br   *bufio.Reader
+	tty  *ttyLineEditor
 	ch   chan sessionLine
 	stop chan struct{}
 	once sync.Once
@@ -65,6 +66,17 @@ func newSessionLineReader(br *bufio.Reader) *sessionLineReader {
 		ch:   make(chan sessionLine),
 		stop: make(chan struct{}),
 	}
+}
+
+func (r *sessionLineReader) attachTTY(tty *ttyLineEditor) {
+	if r == nil {
+		return
+	}
+	r.tty = tty
+}
+
+func (r *sessionLineReader) hasTTY() bool {
+	return r != nil && r.tty != nil
 }
 
 func (r *sessionLineReader) start() {
@@ -93,6 +105,9 @@ func (r *sessionLineReader) Close() {
 	if r == nil {
 		return
 	}
+	if r.tty != nil {
+		r.tty.Close()
+	}
 	r.end.Do(func() {
 		close(r.stop)
 	})
@@ -101,6 +116,9 @@ func (r *sessionLineReader) Close() {
 func (r *sessionLineReader) ReadLine(ctx context.Context) (string, error) {
 	if r == nil {
 		return "", io.EOF
+	}
+	if r.tty != nil {
+		return r.tty.ReadLine(ctx)
 	}
 	r.start()
 	select {
@@ -112,6 +130,16 @@ func (r *sessionLineReader) ReadLine(ctx context.Context) (string, error) {
 		}
 		return res.line, res.err
 	}
+}
+
+func (r *sessionLineReader) ReadPrompt(ctx context.Context, prompt string, promptWidth int, history []string) (string, error) {
+	if r == nil {
+		return "", io.EOF
+	}
+	if r.tty != nil {
+		return r.tty.ReadPrompt(ctx, prompt, promptWidth, history)
+	}
+	return r.ReadLine(ctx)
 }
 
 // --- Types ---

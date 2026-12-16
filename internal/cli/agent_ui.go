@@ -328,16 +328,23 @@ func (u *agentUI) PrintBanner(repoRoot, rulebooksRel, model string, skills []str
 	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Ctrl+C cancels a running turn; Ctrl+C at the prompt exits."))
 }
 
+func (u *agentUI) PromptPrefix() string {
+	if u != nil && u.stderrTTY {
+		return u.errStyle.boldCyan("›") + " "
+	}
+	return "> "
+}
+
+func (u *agentUI) PromptWidth() int {
+	return 2
+}
+
 func (u *agentUI) PrintPrompt() {
 	if u == nil || u.jsonOut || u.stderr == nil {
 		return
 	}
 	u.StopSpinner()
-	if u.stderrTTY {
-		fmt.Fprintf(u.stderr, "\n%s ", u.errStyle.boldCyan("›"))
-		return
-	}
-	fmt.Fprint(u.stderr, "\n> ")
+	fmt.Fprintf(u.stderr, "\n%s", u.PromptPrefix())
 }
 
 func (u *agentUI) PrintHelp() {
@@ -358,6 +365,7 @@ func (u *agentUI) PrintHelp() {
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/clear      "), u.errStyle.dim("Reset the conversation with a fresh ephemeral session"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/help       "), u.errStyle.dim("Show these interactive commands"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/exit, /quit"), u.errStyle.dim("End the session and delete ephemeral session state"))
+	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("Up / Down   "), u.errStyle.dim("Recall previous messages in this session"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("Ctrl+C      "), u.errStyle.dim("Cancel the current turn (or exit when at the prompt)"))
 }
 
