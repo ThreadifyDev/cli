@@ -13,54 +13,67 @@ type profileDiffSummary struct {
 	OverviewChange string   `json:"overviewChange,omitempty"`
 }
 
-func summarizeProfileDiff(beforeSource, afterSource string) profileDiffSummary {
-	var s profileDiffSummary
-
-	before, after := profileMetadata(beforeSource, ""), profileMetadata(afterSource, "")
-	beforeRefs := toSet(before.refs)
-	afterRefs := toSet(after.refs)
+func profileDiffRefSets(before, after []string) (added, removed []string) {
+	beforeRefs := toSet(before)
+	afterRefs := toSet(after)
 	for r := range afterRefs {
 		if !beforeRefs[r] {
-			s.RefsAdded = append(s.RefsAdded, r)
+			added = append(added, r)
 		}
 	}
 	for r := range beforeRefs {
 		if !afterRefs[r] {
-			s.RefsRemoved = append(s.RefsRemoved, r)
+			removed = append(removed, r)
 		}
 	}
-	sort.Strings(s.RefsAdded)
-	sort.Strings(s.RefsRemoved)
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
 
-	beforeMetrics := before.metrics
-	afterMetrics := after.metrics
-	for k, afterVal := range afterMetrics {
-		beforeVal, ok := beforeMetrics[k]
+func profileDiffMetricMaps(before, after map[string]string) (added, removed, changed []string) {
+	for k, afterVal := range after {
+		beforeVal, ok := before[k]
 		if !ok {
-			s.MetricsAdded = append(s.MetricsAdded, k)
+			added = append(added, k)
 		} else if beforeVal != afterVal {
-			s.MetricsChanged = append(s.MetricsChanged, k)
+			changed = append(changed, k)
 		}
 	}
-	for k := range beforeMetrics {
-		if _, ok := afterMetrics[k]; !ok {
-			s.MetricsRemoved = append(s.MetricsRemoved, k)
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			removed = append(removed, k)
 		}
 	}
-	sort.Strings(s.MetricsAdded)
-	sort.Strings(s.MetricsRemoved)
-	sort.Strings(s.MetricsChanged)
+	sort.Strings(added)
+	sort.Strings(removed)
+	sort.Strings(changed)
+	return added, removed, changed
+}
 
-	beforeOverview := before.overview
-	afterOverview := after.overview
+func profileOverviewChange(beforeOverview, afterOverview string) string {
 	switch {
 	case beforeOverview == "" && afterOverview != "":
-		s.OverviewChange = "added"
+		return "added"
 	case beforeOverview != "" && afterOverview == "":
-		s.OverviewChange = "removed"
+		return "removed"
 	case beforeOverview != afterOverview:
-		s.OverviewChange = "changed"
+		return "changed"
+	default:
+		return ""
 	}
+}
 
-	return s
+func summarizeProfileDiff(beforeSource, afterSource string) profileDiffSummary {
+	before, after := profileMetadata(beforeSource, ""), profileMetadata(afterSource, "")
+	refsAdded, refsRemoved := profileDiffRefSets(before.refs, after.refs)
+	metricsAdded, metricsRemoved, metricsChanged := profileDiffMetricMaps(before.metrics, after.metrics)
+	return profileDiffSummary{
+		RefsAdded:      refsAdded,
+		RefsRemoved:    refsRemoved,
+		MetricsAdded:   metricsAdded,
+		MetricsRemoved: metricsRemoved,
+		MetricsChanged: metricsChanged,
+		OverviewChange: profileOverviewChange(before.overview, after.overview),
+	}
 }

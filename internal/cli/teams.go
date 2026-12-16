@@ -31,9 +31,8 @@ type teamDTO struct {
 }
 
 func runTeamsCommand(ctx context.Context, action string, args []string, out, stderr io.Writer) error {
-	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		err := writeWrappedHelp(out, teamsHelp)
-		return err
+	if isHelpAction(action) {
+		return writeWrappedHelp(out, teamsHelp)
 	}
 	if action != "list" {
 		return fmt.Errorf("unknown teams subcommand %q; run `threadify teams help`", action)

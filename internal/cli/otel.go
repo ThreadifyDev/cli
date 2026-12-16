@@ -71,91 +71,122 @@ func runOtelInstall(ctx context.Context, args []string, out io.Writer) error {
 	releaseRoot = strings.TrimRight(releaseRoot, "/")
 
 	httpClient := &http.Client{Timeout: 60 * time.Second}
-	if version == "latest" {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, releaseRoot+"/latest", nil)
-		if reqErr != nil {
-			return reqErr
-		}
-		resp, doErr := httpClient.Do(req)
-		if doErr != nil {
-			return fmt.Errorf("resolve latest release: %w", doErr)
-		}
-		resp.Body.Close()
-		finalURL := resp.Request.URL.String()
-		idx := strings.LastIndex(finalURL, "/tag/v")
-		if idx < 0 {
-			return fmt.Errorf("latest release URL %q did not resolve to a version tag; pass --version", finalURL)
-		}
-		version = finalURL[idx+len("/tag/v"):]
-	}
-	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
-	if !semverRE.MatchString(version) {
-		return fmt.Errorf("version must be a stable semver release (e.g. v0.2.0), got %q", version)
-	}
-
-	archiveName := fmt.Sprintf("threadify-otel_%s_%s.%s", version, target, ext)
-	downloadBase := fmt.Sprintf("%s/download/v%s", releaseRoot, version)
-
-	checksumBytes, err := httpDownloadBytes(ctx, httpClient, downloadBase+"/checksums.txt", 1<<20)
-	if err != nil {
-		return fmt.Errorf("download checksums.txt: %w", err)
-	}
-	expectedHash, err := lookupChecksum(checksumBytes, archiveName)
+	version, err = otelResolveVersion(ctx, httpClient, releaseRoot, version)
 	if err != nil {
 		return err
 	}
-
-	archiveBytes, err := httpDownloadBytes(ctx, httpClient, downloadBase+"/"+archiveName, 128<<20)
+	archiveName := fmt.Sprintf("threadify-otel_%s_%s.%s", version, target, ext)
+	archiveBytes, err := otelDownloadVerifiedArchive(ctx, httpClient, releaseRoot, version, archiveName)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", archiveName, err)
+		return err
 	}
-	actualSum := sha256.Sum256(archiveBytes)
-	actualHash := hex.EncodeToString(actualSum[:])
-	if !strings.EqualFold(actualHash, expectedHash) {
-		return fmt.Errorf("checksum mismatch for %s (expected %s, got %s)", archiveName, expectedHash, actualHash)
-	}
-
 	binBytes, err := extractBinaryFromArchive(archiveBytes, ext, binaryName)
 	if err != nil {
 		return err
 	}
-
-	if binDir == "" {
-		home, hErr := os.UserHomeDir()
-		if hErr != nil {
-			return fmt.Errorf("resolve home directory: %w", hErr)
-		}
-		binDir = filepath.Join(home, ".local", "bin")
-	}
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", binDir, err)
-	}
-	dest := filepath.Join(binDir, binaryName)
-	tmp, err := os.CreateTemp(binDir, ".threadify-otel-install-*")
+	dest, err := otelInstallBinary(binDir, binaryName, binBytes)
 	if err != nil {
-		return fmt.Errorf("stage binary in %s: %w", binDir, err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(binBytes); err != nil {
-		tmp.Close()
 		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		return fmt.Errorf("install %s: %w", dest, err)
 	}
 	if _, err = fmt.Fprintf(out, "Installed threadify-otel v%s at %s\n", version, dest); err != nil {
 		return err
 	}
 	nextStep(out, "create a config and start the bridge", shellArg(dest)+" init")
 	return nil
+}
+
+func otelResolveVersion(ctx context.Context, httpClient *http.Client, releaseRoot, version string) (string, error) {
+	if version == "latest" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseRoot+"/latest", nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("resolve latest release: %w", err)
+		}
+		resp.Body.Close()
+		finalURL := resp.Request.URL.String()
+		idx := strings.LastIndex(finalURL, "/tag/v")
+		if idx < 0 {
+			return "", fmt.Errorf("latest release URL %q did not resolve to a version tag; pass --version", finalURL)
+		}
+		version = finalURL[idx+len("/tag/v"):]
+	}
+	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if !semverRE.MatchString(version) {
+		return "", fmt.Errorf("version must be a stable semver release (e.g. v0.2.0), got %q", version)
+	}
+	return version, nil
+}
+
+func otelDownloadVerifiedArchive(ctx context.Context, httpClient *http.Client, releaseRoot, version, archiveName string) ([]byte, error) {
+	downloadBase := fmt.Sprintf("%s/download/v%s", releaseRoot, version)
+	checksumBytes, err := httpDownloadBytes(ctx, httpClient, downloadBase+"/checksums.txt", 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("download checksums.txt: %w", err)
+	}
+	expectedHash, err := lookupChecksum(checksumBytes, archiveName)
+	if err != nil {
+		return nil, err
+	}
+	archiveBytes, err := httpDownloadBytes(ctx, httpClient, downloadBase+"/"+archiveName, 128<<20)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", archiveName, err)
+	}
+	actualSum := sha256.Sum256(archiveBytes)
+	actualHash := hex.EncodeToString(actualSum[:])
+	if !strings.EqualFold(actualHash, expectedHash) {
+		return nil, fmt.Errorf("checksum mismatch for %s (expected %s, got %s)", archiveName, expectedHash, actualHash)
+	}
+	return archiveBytes, nil
+}
+
+func otelInstallBinary(binDir, binaryName string, binBytes []byte) (string, error) {
+	dir, err := otelResolveBinDir(binDir)
+	if err != nil {
+		return "", err
+	}
+	return otelWriteExecutableAtomic(dir, binaryName, binBytes)
+}
+
+func otelResolveBinDir(binDir string) (string, error) {
+	if binDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home directory: %w", err)
+		}
+		binDir = filepath.Join(home, ".local", "bin")
+	}
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return "", fmt.Errorf("create %s: %w", binDir, err)
+	}
+	return binDir, nil
+}
+
+func otelWriteExecutableAtomic(binDir, binaryName string, binBytes []byte) (string, error) {
+	dest := filepath.Join(binDir, binaryName)
+	tmp, err := os.CreateTemp(binDir, ".threadify-otel-install-*")
+	if err != nil {
+		return "", fmt.Errorf("stage binary in %s: %w", binDir, err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(binBytes); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		return "", fmt.Errorf("install %s: %w", dest, err)
+	}
+	return dest, nil
 }
 
 func otelReleaseTarget(goos, goarch string) (target, ext, binary string, err error) {
@@ -217,23 +248,30 @@ func lookupChecksum(checksums []byte, filename string) (string, error) {
 
 func extractBinaryFromArchive(data []byte, ext, binaryName string) ([]byte, error) {
 	if ext == "zip" {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, fmt.Errorf("open zip archive: %w", err)
-		}
-		for _, f := range zr.File {
-			if f.Name == binaryName {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				return io.ReadAll(io.LimitReader(rc, 128<<20))
-			}
-		}
-		return nil, fmt.Errorf("%s not found in zip archive", binaryName)
+		return otelExtractZipBinary(data, binaryName)
 	}
+	return otelExtractTarGzBinary(data, binaryName)
+}
 
+func otelExtractZipBinary(data []byte, binaryName string) ([]byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("open zip archive: %w", err)
+	}
+	for _, f := range zr.File {
+		if f.Name == binaryName {
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer rc.Close()
+			return io.ReadAll(io.LimitReader(rc, 128<<20))
+		}
+	}
+	return nil, fmt.Errorf("%s not found in zip archive", binaryName)
+}
+
+func otelExtractTarGzBinary(data []byte, binaryName string) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("open tar.gz archive: %w", err)

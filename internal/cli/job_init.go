@@ -25,16 +25,7 @@ func jobInit(name, dir, provider string, jsonOut bool, out io.Writer) error {
 		return err
 	}
 
-	body := jobHTTPStarterBody
-	testArgs := ` --input '{"orderId":"ord_1"}' --mock-http '{"https://api.example.com/webhooks/threadify":{"status":200,"body":{"ok":true}}}'`
-	switch provider {
-	case "fused":
-		body = jobFusedStarterBody
-		testArgs = ` --input '{"message":"Hello from Threadify"}' --mock-fused '{"your-operation":{"status":200,"data":{"ok":true}}}'`
-	case "nango":
-		body = jobNangoStarterBody
-		testArgs = ` --input '{"providerConfigKey":"your-integration-id","connectionId":"your-connection-id","message":"Hello from Threadify"}'`
-	}
+	body, testArgs := jobInitStarter(provider)
 	source := fmt.Sprintf(`import { job } from "@threadify/jobs";
 
 // A job is work Threadify runs for you when a rule asks for it. Its steps are
@@ -60,6 +51,21 @@ export default job(%q, {
 	if closeErr != nil {
 		return closeErr
 	}
+	return jobWriteInitOutput(name, target, provider, testArgs, jsonOut, out)
+}
+
+func jobInitStarter(provider string) (body, testArgs string) {
+	switch provider {
+	case "fused":
+		return jobFusedStarterBody, ` --input '{"message":"Hello from Threadify"}' --mock-fused '{"your-operation":{"status":200,"data":{"ok":true}}}'`
+	case "nango":
+		return jobNangoStarterBody, ` --input '{"providerConfigKey":"your-integration-id","connectionId":"your-connection-id","message":"Hello from Threadify"}'`
+	default:
+		return jobHTTPStarterBody, ` --input '{"orderId":"ord_1"}' --mock-http '{"https://api.example.com/webhooks/threadify":{"status":200,"body":{"ok":true}}}'`
+	}
+}
+
+func jobWriteInitOutput(name, target, provider, testArgs string, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		result := map[string]any{"name": name, "file": target, "created": true}
 		if provider != "" {

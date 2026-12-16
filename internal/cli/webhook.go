@@ -63,135 +63,181 @@ type webhookVersionDTO struct {
 	ContentHash   string   `json:"contentHash"`
 }
 
+type webhookCmdFlags struct {
+	cf          clientFlags
+	jsonOut     bool
+	dir         string
+	version     int
+	against     int
+	publish     bool
+	yes         bool
+	yesShort    bool
+	force       bool
+	team        string
+	eventFlag   string
+	payloadFlag string
+}
+
 func runWebhookCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
-	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		err := writeWrappedHelp(out, webhookHelp)
-		return err
+	if isHelpAction(action) {
+		return writeWrappedHelp(out, webhookHelp)
 	}
-	switch action {
-	case "init", "pull", "diff", "test", "sync", "publish", "list":
-	default:
+	if !webhookIsKnownAction(action) {
 		return fmt.Errorf("unknown webhook subcommand %q; run `threadify webhook help`", action)
 	}
+	fl, pos, helpShown, err := webhookParseFlags(action, args, stderr)
+	if err != nil {
+		return err
+	}
+	if helpShown {
+		return nil
+	}
+	if action == "init" {
+		return webhookRunInitAction(ctx, fl, pos, out, stderr)
+	}
+	c, err := resolveClient(fl.cf)
+	if err != nil {
+		return err
+	}
+	return c.webhookDispatchConnected(ctx, action, fl, pos, in, out, stderr)
+}
 
+func webhookIsKnownAction(action string) bool {
+	switch action {
+	case "init", "pull", "diff", "test", "sync", "publish", "list":
+		return true
+	default:
+		return false
+	}
+}
+
+func webhookParseFlags(action string, args []string, stderr io.Writer) (webhookCmdFlags, []string, bool, error) {
 	f := flag.NewFlagSet("threadify webhook "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	cf := clientFlags{timeout: 60 * time.Second}
-	addClientFlags(f, &cf)
-	jsonOut := f.Bool("json", false, "output JSON")
-	dir := f.String("dir", "", "target directory")
-	version := f.Int("version", 0, "webhook handler version")
-	against := f.Int("against", 0, "compare against specific version")
-	publish := f.Bool("publish", false, "publish synced webhook handler straight to live")
-	yes := f.Bool("yes", false, "confirm prompts without asking")
-	yesShort := f.Bool("y", false, "same as --yes")
-	force := f.Bool("force", false, "override local or remote conflicts")
-	team := f.String("team", "", "team slug")
-	eventFlag := f.String("event", "", "target <service>.<event> for webhook test")
-	payloadFlag := f.String("payload", "{}", "JSON object or @filepath for webhook test")
+	fl := webhookCmdFlags{cf: clientFlags{timeout: 60 * time.Second}}
+	addClientFlags(f, &fl.cf)
+	f.BoolVar(&fl.jsonOut, "json", false, "output JSON")
+	f.StringVar(&fl.dir, "dir", "", "target directory")
+	f.IntVar(&fl.version, "version", 0, "webhook handler version")
+	f.IntVar(&fl.against, "against", 0, "compare against specific version")
+	f.BoolVar(&fl.publish, "publish", false, "publish synced webhook handler straight to live")
+	f.BoolVar(&fl.yes, "yes", false, "confirm prompts without asking")
+	f.BoolVar(&fl.yesShort, "y", false, "same as --yes")
+	f.BoolVar(&fl.force, "force", false, "override local or remote conflicts")
+	f.StringVar(&fl.team, "team", "", "team slug")
+	f.StringVar(&fl.eventFlag, "event", "", "target <service>.<event> for webhook test")
+	f.StringVar(&fl.payloadFlag, "payload", "{}", "JSON object or @filepath for webhook test")
 	f.Usage = func() { fmt.Fprint(stderr, webhookHelp) }
 
 	reordered, err := reorderRuleFlags(f, args)
 	if err != nil {
-		return err
+		return fl, nil, false, err
 	}
 	if err := f.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return fl, nil, true, nil
 		}
+		return fl, nil, false, err
+	}
+	if fl.cf.timeout <= 0 {
+		return fl, nil, false, fmt.Errorf("timeout must be positive")
+	}
+	return fl, f.Args(), false, nil
+}
+
+func webhookRunInitAction(ctx context.Context, fl webhookCmdFlags, pos []string, out, stderr io.Writer) error {
+	if len(pos) > 1 {
+		return fmt.Errorf("webhook init accepts at most one name, for example: threadify webhook init stripe-charges")
+	}
+	if len(pos) == 0 {
+		return webhookRunSetupAction(ctx, fl, out)
+	}
+	targetDir := defaultDir(fl.dir, defaultWebhooksDir)
+	if err := webhookInit(pos[0], targetDir, fl.jsonOut, out); err != nil {
 		return err
 	}
-	if cf.timeout <= 0 {
-		return fmt.Errorf("timeout must be positive")
+	var connected *client
+	if c, err := resolveClient(fl.cf); err == nil {
+		connected = &c
 	}
-	pos := f.Args()
+	autoWebhookSetupWithTeam(ctx, connected, targetDir, fl.team, stderr)
+	return nil
+}
 
-	if action == "init" {
-		if len(pos) > 1 {
-			return fmt.Errorf("webhook init accepts at most one name, for example: threadify webhook init stripe-charges")
-		}
-		if len(pos) == 0 {
-			targetDir := *dir
-			if targetDir == "" {
-				targetDir = "."
-			}
-			var c client
-			if resolved, err := resolveClient(cf); err == nil {
-				c = resolved
-			}
-			return c.webhookSetup(ctx, targetDir, *team, *jsonOut, out)
-		}
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultWebhooksDir
-		}
-		if err := webhookInit(pos[0], targetDir, *jsonOut, out); err != nil {
-			return err
-		}
-		var connected *client
-		if c, err := resolveClient(cf); err == nil {
-			connected = &c
-		}
-		autoWebhookSetupWithTeam(ctx, connected, targetDir, *team, stderr)
-		return nil
+func webhookRunSetupAction(ctx context.Context, fl webhookCmdFlags, out io.Writer) error {
+	targetDir := defaultDir(fl.dir, ".")
+	var c client
+	if resolved, err := resolveClient(fl.cf); err == nil {
+		c = resolved
 	}
+	return c.webhookSetup(ctx, targetDir, fl.team, fl.jsonOut, out)
+}
 
-	c, err := resolveClient(cf)
-	if err != nil {
-		return err
-	}
-
+func (c client) webhookDispatchConnected(ctx context.Context, action string, fl webhookCmdFlags, pos []string, in io.Reader, out, stderr io.Writer) error {
 	switch action {
 	case "list":
-		return c.webhookListCmd(ctx, *team, *jsonOut, out)
+		return c.webhookListCmd(ctx, fl.team, fl.jsonOut, out)
 	case "pull":
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultWebhooksDir
-		}
-		name := ""
-		if len(pos) > 0 {
-			name = pos[0]
-		}
-		if len(pos) > 1 {
-			return fmt.Errorf("webhook pull accepts at most one webhook name")
-		}
-		autoWebhookSetupWithTeam(ctx, &c, targetDir, *team, stderr)
-		return c.webhookPullCmd(ctx, name, *version, targetDir, *force, *jsonOut, out)
+		return c.webhookRunPullAction(ctx, fl, pos, out, stderr)
 	case "diff":
-		return c.webhookDiffCmd(ctx, pos, *against, *jsonOut, out)
+		return c.webhookDiffCmd(ctx, pos, fl.against, fl.jsonOut, out)
 	case "test":
-		if len(pos) != 1 {
-			return fmt.Errorf("webhook test requires a .webhook.ts file path")
-		}
-		autoWebhookSetupWithTeam(ctx, &c, filepath.Dir(pos[0]), *team, stderr)
-		return c.webhookTestCmd(ctx, pos[0], *eventFlag, *payloadFlag, *team, *jsonOut, out)
+		return c.webhookRunTestAction(ctx, fl, pos, out, stderr)
 	case "sync":
-		if len(pos) > 1 {
-			return fmt.Errorf("webhook sync takes one .webhook.ts file or a folder of webhooks")
-		}
-		target := defaultWebhooksDir
-		if len(pos) == 1 {
-			target = pos[0]
-		}
-		confirmed := *yes || *yesShort
-		if isDir(target) {
-			autoWebhookSetupWithTeam(ctx, &c, target, *team, stderr)
-			return c.webhookSyncFolderCmd(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out)
-		}
-		autoWebhookSetupWithTeam(ctx, &c, filepath.Dir(target), *team, stderr)
-		return c.webhookSyncFileCmd(ctx, target, *publish, *force, *jsonOut, *team, out)
+		return c.webhookRunSyncAction(ctx, fl, pos, in, out, stderr)
 	case "publish":
-		if len(pos) != 1 {
-			return fmt.Errorf("webhook publish requires a webhook name, for example: threadify webhook publish stripe-charges --version 1")
-		}
-		if *version <= 0 {
-			return fmt.Errorf("webhook publish requires --version N (positive integer)")
-		}
-		return c.webhookPublishCmd(ctx, pos[0], *version, *jsonOut, out)
+		return c.webhookRunPublishAction(ctx, fl, pos, out)
 	default:
-		return fmt.Errorf("unknown webhook subcommand %q", action)
+		return fmt.Errorf("unknown webhook subcommand %q; run `threadify webhook help`", action)
 	}
+}
+
+func (c client) webhookRunPullAction(ctx context.Context, fl webhookCmdFlags, pos []string, out, stderr io.Writer) error {
+	targetDir := defaultDir(fl.dir, defaultWebhooksDir)
+	name := ""
+	if len(pos) > 0 {
+		name = pos[0]
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("webhook pull accepts at most one webhook name")
+	}
+	autoWebhookSetupWithTeam(ctx, &c, targetDir, fl.team, stderr)
+	return c.webhookPullCmd(ctx, name, fl.version, targetDir, fl.force, fl.jsonOut, out)
+}
+
+func (c client) webhookRunTestAction(ctx context.Context, fl webhookCmdFlags, pos []string, out, stderr io.Writer) error {
+	if len(pos) != 1 {
+		return fmt.Errorf("webhook test requires a .webhook.ts file path")
+	}
+	autoWebhookSetupWithTeam(ctx, &c, filepath.Dir(pos[0]), fl.team, stderr)
+	return c.webhookTestCmd(ctx, pos[0], fl.eventFlag, fl.payloadFlag, fl.team, fl.jsonOut, out)
+}
+
+func (c client) webhookRunSyncAction(ctx context.Context, fl webhookCmdFlags, pos []string, in io.Reader, out, stderr io.Writer) error {
+	if len(pos) > 1 {
+		return fmt.Errorf("webhook sync takes one .webhook.ts file or a folder of webhooks")
+	}
+	target := defaultWebhooksDir
+	if len(pos) == 1 {
+		target = pos[0]
+	}
+	confirmed := fl.yes || fl.yesShort
+	if isDir(target) {
+		autoWebhookSetupWithTeam(ctx, &c, target, fl.team, stderr)
+		return c.webhookSyncFolderCmd(ctx, target, fl.publish, confirmed, fl.force, fl.jsonOut, fl.team, in, out)
+	}
+	autoWebhookSetupWithTeam(ctx, &c, filepath.Dir(target), fl.team, stderr)
+	return c.webhookSyncFileCmd(ctx, target, fl.publish, fl.force, fl.jsonOut, fl.team, out)
+}
+
+func (c client) webhookRunPublishAction(ctx context.Context, fl webhookCmdFlags, pos []string, out io.Writer) error {
+	if len(pos) != 1 {
+		return fmt.Errorf("webhook publish requires a webhook name, for example: threadify webhook publish stripe-charges --version 1")
+	}
+	if fl.version <= 0 {
+		return fmt.Errorf("webhook publish requires --version N (positive integer)")
+	}
+	return c.webhookPublishCmd(ctx, pos[0], fl.version, fl.jsonOut, out)
 }
 
 func (c client) fetchWebhookHandlers(ctx context.Context, team string) ([]webhookHandlerDTO, error) {
@@ -272,49 +318,78 @@ func (c client) webhookPullCmd(ctx context.Context, name string, version int, di
 	if err != nil {
 		return err
 	}
-	var names []string
-	if strings.TrimSpace(name) != "" {
-		names = []string{strings.TrimSpace(name)}
-	} else {
-		items, err := c.fetchWebhookHandlers(ctx, "")
-		if err != nil {
-			return err
-		}
-		for _, it := range items {
-			names = append(names, it.Name)
-		}
+	names, err := c.webhookPullNames(ctx, name)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	var pulled []map[string]any
 	for _, n := range names {
-		_, ver, err := c.fetchWebhookVersion(ctx, n, version)
+		item, err := c.webhookPullOne(ctx, n, version, dir, force, &lock)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dir, n+".webhook.ts")
-		if !force {
-			if existing, rErr := os.ReadFile(target); rErr == nil {
-				localHash := localSourceHash(string(existing))
-				if entry, ok := lock.Webhooks[n]; ok && entry.ContentHash != "" && localHash != entry.ContentHash && localHash != ver.ContentHash {
-					return fmt.Errorf("%s has unsynced local changes; pass --force to overwrite", target)
-				}
-			}
-		}
-		if err := os.WriteFile(target, []byte(ver.Source), 0644); err != nil {
-			return err
-		}
-		lock.Webhooks[n] = webhookLockEntry{
-			Name:        n,
-			File:        target,
-			BaseVersion: ver.Version,
-			ContentHash: ver.ContentHash,
-			SyncedAt:    time.Now().UTC(),
-		}
-		pulled = append(pulled, map[string]any{"name": n, "version": ver.Version, "file": target})
+		pulled = append(pulled, item)
 	}
 	_ = writeWebhookLock(webhookLockPath, lock)
+	return webhookWritePullOutput(pulled, jsonOut, out)
+}
+
+func (c client) webhookPullNames(ctx context.Context, name string) ([]string, error) {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return []string{trimmed}, nil
+	}
+	items, err := c.fetchWebhookHandlers(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(items))
+	for _, it := range items {
+		names = append(names, it.Name)
+	}
+	return names, nil
+}
+
+func (c client) webhookPullOne(ctx context.Context, name string, version int, dir string, force bool, lock *webhookLockFile) (map[string]any, error) {
+	_, ver, err := c.fetchWebhookVersion(ctx, name, version)
+	if err != nil {
+		return nil, err
+	}
+	target := filepath.Join(dir, name+".webhook.ts")
+	if err := webhookCheckLocalEditConflict(target, name, ver.ContentHash, force, *lock); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(target, []byte(ver.Source), 0644); err != nil {
+		return nil, err
+	}
+	lock.Webhooks[name] = webhookLockEntry{
+		Name:        name,
+		File:        target,
+		BaseVersion: ver.Version,
+		ContentHash: ver.ContentHash,
+		SyncedAt:    time.Now().UTC(),
+	}
+	return map[string]any{"name": name, "version": ver.Version, "file": target}, nil
+}
+
+func webhookCheckLocalEditConflict(target, name, remoteHash string, force bool, lock webhookLockFile) error {
+	if force {
+		return nil
+	}
+	existing, rErr := os.ReadFile(target)
+	if rErr != nil {
+		return nil
+	}
+	localHash := localSourceHash(string(existing))
+	if entry, ok := lock.Webhooks[name]; ok && entry.ContentHash != "" && localHash != entry.ContentHash && localHash != remoteHash {
+		return fmt.Errorf("%s has unsynced local changes; pass --force to overwrite", target)
+	}
+	return nil
+}
+
+func webhookWritePullOutput(pulled []map[string]any, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
@@ -331,53 +406,53 @@ func localSourceHash(src string) string {
 
 func (c client) webhookDiffCmd(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {
 	if len(pos) == 2 {
-		leftName, leftVer, err1 := splitNameAtVersion(pos[0])
-		rightName, rightVer, err2 := splitNameAtVersion(pos[1])
-		if err1 != nil || err2 != nil {
-			return fmt.Errorf("two-argument webhook diff expects name@v1 name@v2")
-		}
-		_, lv, err := c.fetchWebhookVersion(ctx, leftName, leftVer)
-		if err != nil {
-			return err
-		}
-		_, rv, err := c.fetchWebhookVersion(ctx, rightName, rightVer)
-		if err != nil {
-			return err
-		}
-		diffText := unifiedTextDiff(fmt.Sprintf("%s@v%d", leftName, lv.Version), lv.Source, fmt.Sprintf("%s@v%d", rightName, rv.Version), rv.Source)
-		if jsonOut {
-			return encodeJSON(out, map[string]any{"changed": lv.Source != rv.Source, "diff": diffText})
-		}
-		if diffText == "" {
-			fmt.Fprintln(out, "No differences.")
-			return nil
-		}
-		fmt.Fprint(out, diffText)
-		return nil
+		return c.webhookDiffRemoteVersions(ctx, pos[0], pos[1], jsonOut, out)
 	}
 	if len(pos) != 1 {
 		return fmt.Errorf("webhook diff expects <file> [--against N] or <name@v1> <name@v2>")
 	}
-	comp, err := compileWebhookFile(pos[0])
+	return c.webhookDiffLocalAgainstRemote(ctx, pos[0], against, jsonOut, out)
+}
+
+func (c client) webhookDiffRemoteVersions(ctx context.Context, leftSpec, rightSpec string, jsonOut bool, out io.Writer) error {
+	leftName, leftVer, err1 := splitNameAtVersion(leftSpec)
+	rightName, rightVer, err2 := splitNameAtVersion(rightSpec)
+	if err1 != nil || err2 != nil {
+		return fmt.Errorf("two-argument webhook diff expects name@v1 name@v2")
+	}
+	_, lv, err := c.fetchWebhookVersion(ctx, leftName, leftVer)
+	if err != nil {
+		return err
+	}
+	_, rv, err := c.fetchWebhookVersion(ctx, rightName, rightVer)
+	if err != nil {
+		return err
+	}
+	diffText := unifiedTextDiff(fmt.Sprintf("%s@v%d", leftName, lv.Version), lv.Source, fmt.Sprintf("%s@v%d", rightName, rv.Version), rv.Source)
+	if jsonOut {
+		return encodeJSON(out, map[string]any{"changed": lv.Source != rv.Source, "diff": diffText})
+	}
+	if diffText == "" {
+		fmt.Fprintln(out, "No differences.")
+		return nil
+	}
+	fmt.Fprint(out, diffText)
+	return nil
+}
+
+func (c client) webhookDiffLocalAgainstRemote(ctx context.Context, filePath string, against int, jsonOut bool, out io.Writer) error {
+	comp, err := compileWebhookFile(filePath)
 	if err != nil {
 		return err
 	}
 	if comp.Name == "" {
-		return fmt.Errorf("could not extract webhook(...) name from %s", pos[0])
+		return fmt.Errorf("could not extract webhook(...) name from %s", filePath)
 	}
 	_, remoteVer, err := c.fetchWebhookVersion(ctx, comp.Name, against)
 	if err != nil {
-		var he *httpError
-		if errors.As(err, &he) && he.Status == http.StatusNotFound {
-			if jsonOut {
-				return encodeJSON(out, map[string]any{"name": comp.Name, "new": true, "changed": true})
-			}
-			fmt.Fprintf(out, "%s is a new webhook handler (not yet on Engine).\n", comp.Name)
-			return nil
-		}
-		return err
+		return webhookHandleDiffFetchError(comp.Name, err, jsonOut, out)
 	}
-	diffText := unifiedTextDiff(fmt.Sprintf("%s@v%d (remote)", comp.Name, remoteVer.Version), remoteVer.Source, pos[0]+" (local)", comp.Source)
+	diffText := unifiedTextDiff(fmt.Sprintf("%s@v%d (remote)", comp.Name, remoteVer.Version), remoteVer.Source, filePath+" (local)", comp.Source)
 	if jsonOut {
 		return encodeJSON(out, map[string]any{
 			"name":          comp.Name,
@@ -392,6 +467,18 @@ func (c client) webhookDiffCmd(ctx context.Context, pos []string, against int, j
 	}
 	fmt.Fprint(out, diffText)
 	return nil
+}
+
+func webhookHandleDiffFetchError(name string, err error, jsonOut bool, out io.Writer) error {
+	var he *httpError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		if jsonOut {
+			return encodeJSON(out, map[string]any{"name": name, "new": true, "changed": true})
+		}
+		fmt.Fprintf(out, "%s is a new webhook handler (not yet on Engine).\n", name)
+		return nil
+	}
+	return err
 }
 
 func splitNameAtVersion(spec string) (string, int, error) {
@@ -423,25 +510,43 @@ func unifiedTextDiff(leftLabel, left, rightLabel, right string) string {
 	return b.String()
 }
 
+type webhookTestThreadResolutionDTO struct {
+	Action   string `json:"action"`
+	ThreadID string `json:"threadId"`
+	Label    string `json:"label"`
+	Rulebook string `json:"rulebook"`
+	General  bool   `json:"general"`
+}
+
+type webhookTestRespDTO struct {
+	Handler struct {
+		Name   string   `json:"name"`
+		Events []string `json:"events"`
+	} `json:"handler"`
+	Event  string `json:"event"`
+	Output struct {
+		Step   string `json:"step"`
+		Status string `json:"status"`
+		Thread struct {
+			RefKey   string `json:"refKey"`
+			Value    string `json:"value"`
+			Rulebook string `json:"rulebook"`
+		} `json:"thread"`
+		Context    map[string]string `json:"context"`
+		Refs       map[string]string `json:"refs"`
+		DurationMs int64             `json:"durationMs"`
+	} `json:"output"`
+	ThreadResolution *webhookTestThreadResolutionDTO `json:"threadResolution"`
+}
+
 func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payloadArg, team string, jsonOut bool, out io.Writer) error {
 	comp, err := compileWebhookFile(filePath)
 	if err != nil {
 		return err
 	}
-	rawPayload := strings.TrimSpace(payloadArg)
-	if strings.HasPrefix(rawPayload, "@") {
-		bytesFromFile, rErr := os.ReadFile(strings.TrimPrefix(rawPayload, "@"))
-		if rErr != nil {
-			return fmt.Errorf("read payload file: %w", rErr)
-		}
-		rawPayload = string(bytesFromFile)
-	}
-	if rawPayload == "" {
-		rawPayload = "{}"
-	}
-	var payloadMap map[string]any
-	if err := json.Unmarshal([]byte(rawPayload), &payloadMap); err != nil || payloadMap == nil {
-		return fmt.Errorf("--payload must be a JSON object (or @path/to/payload.json)")
+	payloadMap, err := webhookParseTestPayload(payloadArg)
+	if err != nil {
+		return err
 	}
 	reqPayload := map[string]any{
 		"compiled": comp.Compiled,
@@ -460,79 +565,91 @@ func (c client) webhookTestCmd(ctx context.Context, filePath, eventPath, payload
 		_, err := out.Write(append(rawResp, '\n'))
 		return err
 	}
-	var parsed struct {
-		Handler struct {
-			Name   string   `json:"name"`
-			Events []string `json:"events"`
-		} `json:"handler"`
-		Event  string `json:"event"`
-		Output struct {
-			Step   string `json:"step"`
-			Status string `json:"status"`
-			Thread struct {
-				RefKey   string `json:"refKey"`
-				Value    string `json:"value"`
-				Rulebook string `json:"rulebook"`
-			} `json:"thread"`
-			Context    map[string]string `json:"context"`
-			Refs       map[string]string `json:"refs"`
-			DurationMs int64             `json:"durationMs"`
-		} `json:"output"`
-		ThreadResolution *struct {
-			Action   string `json:"action"`
-			ThreadID string `json:"threadId"`
-			Label    string `json:"label"`
-			Rulebook string `json:"rulebook"`
-			General  bool   `json:"general"`
-		} `json:"threadResolution"`
-	}
+	var parsed webhookTestRespDTO
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return err
 	}
+	webhookPrintTestSummary(parsed, out)
+	return nil
+}
+
+func webhookParseTestPayload(payloadArg string) (map[string]any, error) {
+	rawPayload := strings.TrimSpace(payloadArg)
+	if strings.HasPrefix(rawPayload, "@") {
+		bytesFromFile, rErr := os.ReadFile(strings.TrimPrefix(rawPayload, "@"))
+		if rErr != nil {
+			return nil, fmt.Errorf("read payload file: %w", rErr)
+		}
+		rawPayload = string(bytesFromFile)
+	}
+	if rawPayload == "" {
+		rawPayload = "{}"
+	}
+	var payloadMap map[string]any
+	if err := json.Unmarshal([]byte(rawPayload), &payloadMap); err != nil || payloadMap == nil {
+		return nil, fmt.Errorf("--payload must be a JSON object (or @path/to/payload.json)")
+	}
+	return payloadMap, nil
+}
+
+func webhookPrintTestSummary(parsed webhookTestRespDTO, out io.Writer) {
 	fmt.Fprintf(out, "%s: %s would record step %s (%s, %dms, nothing was sent)\n",
 		parsed.Handler.Name, parsed.Event, parsed.Output.Step, parsed.Output.Status, parsed.Output.DurationMs)
-	if parsed.Output.Thread.Value != "" {
-		match := fmt.Sprintf("%s=%s", parsed.Output.Thread.RefKey, parsed.Output.Thread.Value)
-		if parsed.Output.Thread.Rulebook != "" {
-			match += " (new threads use rulebook " + parsed.Output.Thread.Rulebook + ")"
-		}
-		fmt.Fprintf(out, "  Thread    %s\n", match)
-	} else {
+	webhookPrintTestThread(parsed, out)
+	webhookPrintTestResolution(parsed.ThreadResolution, out)
+	webhookPrintTestMap("Context", parsed.Output.Context, out)
+	webhookPrintTestMap("Refs", parsed.Output.Refs, out)
+}
+
+func webhookPrintTestThread(parsed webhookTestRespDTO, out io.Writer) {
+	if parsed.Output.Thread.Value == "" {
 		fmt.Fprintln(out, "  Thread    a new thread for every event")
+		return
 	}
-	if res := parsed.ThreadResolution; res != nil {
-		if res.Action == "join_existing" && res.ThreadID != "" {
-			desc := "general thread"
-			if res.Rulebook != "" {
-				desc = "rulebook: " + res.Rulebook
-			}
-			if res.Label != "" {
-				desc += ", label: " + res.Label
-			}
-			fmt.Fprintf(out, "  Lookup    joins existing thread %s (%s)\n", shortID(res.ThreadID), desc)
-		} else if res.Action == "start_new" {
-			if res.Rulebook != "" {
-				fmt.Fprintf(out, "  Lookup    no match, starts a new thread under %s\n", res.Rulebook)
-			} else {
-				fmt.Fprintln(out, "  Lookup    no match, starts a new thread")
-			}
+	match := fmt.Sprintf("%s=%s", parsed.Output.Thread.RefKey, parsed.Output.Thread.Value)
+	if parsed.Output.Thread.Rulebook != "" {
+		match += " (new threads use rulebook " + parsed.Output.Thread.Rulebook + ")"
+	}
+	fmt.Fprintf(out, "  Thread    %s\n", match)
+}
+
+func webhookPrintTestResolution(res *webhookTestThreadResolutionDTO, out io.Writer) {
+	if res == nil {
+		return
+	}
+	if res.Action == "join_existing" && res.ThreadID != "" {
+		fmt.Fprintf(out, "  Lookup    joins existing thread %s (%s)\n", shortID(res.ThreadID), webhookFormatThreadDesc(res.Rulebook, res.Label))
+		return
+	}
+	if res.Action == "start_new" {
+		if res.Rulebook != "" {
+			fmt.Fprintf(out, "  Lookup    no match, starts a new thread under %s\n", res.Rulebook)
+		} else {
+			fmt.Fprintln(out, "  Lookup    no match, starts a new thread")
 		}
 	}
-	if len(parsed.Output.Context) > 0 {
-		ctxMap := map[string]any{}
-		for k, v := range parsed.Output.Context {
-			ctxMap[k] = v
-		}
-		fmt.Fprintf(out, "  Context   %s\n", refsText(ctxMap))
+}
+
+func webhookFormatThreadDesc(rulebook, label string) string {
+	desc := "general thread"
+	if rulebook != "" {
+		desc = "rulebook: " + rulebook
 	}
-	if len(parsed.Output.Refs) > 0 {
-		refMap := map[string]any{}
-		for k, v := range parsed.Output.Refs {
-			refMap[k] = v
-		}
-		fmt.Fprintf(out, "  Refs      %s\n", refsText(refMap))
+	if label != "" {
+		desc += ", label: " + label
 	}
-	return nil
+	return desc
+}
+
+func webhookPrintTestMap(label string, values map[string]string, out io.Writer) {
+	if len(values) == 0 {
+		return
+	}
+	mapped := make(map[string]any, len(values))
+	for k, v := range values {
+		mapped[k] = v
+	}
+	fmt.Fprintf(out, "  %-9s %s\n", label, refsText(mapped))
 }
 
 func (c client) webhookSyncFileCmd(ctx context.Context, filePath string, publish, force, jsonOut bool, team string, out io.Writer) error {
@@ -541,13 +658,8 @@ func (c client) webhookSyncFileCmd(ctx context.Context, filePath string, publish
 		return err
 	}
 	lock, _ := readWebhookLock(webhookLockPath)
-	if !force && comp.Name != "" {
-		if entry, ok := lock.Webhooks[comp.Name]; ok && entry.BaseVersion > 0 {
-			if remoteH, _, rErr := c.fetchWebhookVersion(ctx, comp.Name, 0); rErr == nil && remoteH.LatestVersion > entry.BaseVersion {
-				return fmt.Errorf("remote webhook %q is at v%d (local base is v%d); run `threadify webhook pull %s` or pass --force",
-					comp.Name, remoteH.LatestVersion, entry.BaseVersion, comp.Name)
-			}
-		}
+	if err := c.webhookCheckRemoteConflict(ctx, comp.Name, force, lock); err != nil {
+		return err
 	}
 	body, _ := json.Marshal(map[string]any{
 		"team":     strings.TrimSpace(team),
@@ -576,32 +688,75 @@ func (c client) webhookSyncFileCmd(ctx context.Context, filePath string, publish
 		SyncedAt:    time.Now().UTC(),
 	}
 	_ = writeWebhookLock(webhookLockPath, lock)
+	return webhookWriteSyncOutput(rawResp, res.Handler, res.Version, res.Created, jsonOut, out)
+}
 
+func (c client) webhookCheckRemoteConflict(ctx context.Context, name string, force bool, lock webhookLockFile) error {
+	if force || name == "" {
+		return nil
+	}
+	entry, ok := lock.Webhooks[name]
+	if !ok || entry.BaseVersion <= 0 {
+		return nil
+	}
+	if remoteH, _, rErr := c.fetchWebhookVersion(ctx, name, 0); rErr == nil && remoteH.LatestVersion > entry.BaseVersion {
+		return fmt.Errorf("remote webhook %q is at v%d (local base is v%d); run `threadify webhook pull %s` or pass --force",
+			name, remoteH.LatestVersion, entry.BaseVersion, name)
+	}
+	return nil
+}
+
+func webhookWriteSyncOutput(rawResp []byte, handler webhookHandlerDTO, version webhookVersionDTO, created, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		_, err := out.Write(append(rawResp, '\n'))
 		return err
 	}
-	if res.Created && res.Version.Status == "live" {
-		fmt.Fprintf(out, "Published %s v%d (live)\n", res.Handler.Name, res.Version.Version)
-	} else if res.Created {
-		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", res.Handler.Name, res.Version.Version, res.Version.Status)
+	if created && version.Status == "live" {
+		fmt.Fprintf(out, "Published %s v%d (live)\n", handler.Name, version.Version)
+	} else if created {
+		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", handler.Name, version.Version, version.Status)
 	} else {
-		fmt.Fprintf(out, "%s is up to date (v%d, %s)\n", res.Handler.Name, res.Version.Version, res.Version.Status)
+		fmt.Fprintf(out, "%s is up to date (v%d, %s)\n", handler.Name, version.Version, version.Status)
 	}
-	if len(res.Version.Events) > 0 {
-		fmt.Fprintf(out, "  Events  %s\n", strings.Join(res.Version.Events, ", "))
+	if len(version.Events) > 0 {
+		fmt.Fprintf(out, "  Events  %s\n", strings.Join(version.Events, ", "))
 	}
 	return nil
 }
 
 func (c client) webhookSyncFolderCmd(ctx context.Context, folder string, publish, confirmed, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
+	files, err := webhookFindFiles(folder)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no .webhook.ts files found in %s", folder)
+	}
+	compiledList, err := webhookCompileFolderFiles(files)
+	if err != nil {
+		return err
+	}
+	if !webhookConfirmFolderSync(folder, len(compiledList), publish, confirmed, jsonOut, in, out) {
+		return nil
+	}
+	results, err := c.webhookExecuteFolderSync(ctx, compiledList, publish, force, jsonOut, team, out)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return encodeJSON(out, map[string]any{"synced": results})
+	}
+	return nil
+}
+
+func webhookFindFiles(folder string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(folder, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			if d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".") {
+			if path != folder && (d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -612,65 +767,69 @@ func (c client) webhookSyncFolderCmd(ctx context.Context, folder string, publish
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sort.Strings(files)
-	if len(files) == 0 {
-		return fmt.Errorf("no .webhook.ts files found in %s", folder)
-	}
+	return files, nil
+}
 
+func webhookCompileFolderFiles(files []string) ([]compiledWebhook, error) {
 	compiledList := make([]compiledWebhook, 0, len(files))
 	seenNames := map[string]string{}
 	for _, fp := range files {
 		comp, cErr := compileWebhookFile(fp)
 		if cErr != nil {
-			return cErr
+			return nil, cErr
 		}
 		if prev, dup := seenNames[comp.Name]; dup && comp.Name != "" {
-			return fmt.Errorf("duplicate webhook name %q in %s and %s", comp.Name, prev, fp)
+			return nil, fmt.Errorf("duplicate webhook name %q in %s and %s", comp.Name, prev, fp)
 		}
 		if comp.Name != "" {
 			seenNames[comp.Name] = fp
 		}
 		compiledList = append(compiledList, comp)
 	}
+	return compiledList, nil
+}
 
-	if !confirmed && !jsonOut {
-		fmt.Fprintf(out, "Sync %s from %s", countOf(len(compiledList), "webhook handler"), relPath(folder))
-		if publish {
-			fmt.Fprint(out, " and publish live")
-		}
-		fmt.Fprint(out, "? [y/N] ")
-		reader := bufio.NewReader(in)
-		line, _ := reader.ReadString('\n')
-		if !strings.HasSuffix(line, "\n") {
-			fmt.Fprintln(out)
-		}
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "y" && ans != "yes" {
-			fmt.Fprintln(out, "Cancelled; nothing was uploaded.")
-			return nil
-		}
+func webhookConfirmFolderSync(folder string, count int, publish, confirmed, jsonOut bool, in io.Reader, out io.Writer) bool {
+	if confirmed || jsonOut {
+		return true
 	}
+	fmt.Fprintf(out, "Sync %s from %s", countOf(count, "webhook handler"), relPath(folder))
+	if publish {
+		fmt.Fprint(out, " and publish live")
+	}
+	fmt.Fprint(out, "? [y/N] ")
+	reader := bufio.NewReader(in)
+	line, _ := reader.ReadString('\n')
+	if !strings.HasSuffix(line, "\n") {
+		fmt.Fprintln(out)
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		fmt.Fprintln(out, "Cancelled; nothing was uploaded.")
+		return false
+	}
+	return true
+}
 
+func (c client) webhookExecuteFolderSync(ctx context.Context, compiledList []compiledWebhook, publish, force, jsonOut bool, team string, out io.Writer) ([]json.RawMessage, error) {
 	var results []json.RawMessage
 	for _, comp := range compiledList {
 		if jsonOut {
 			var buf strings.Builder
 			if err := c.webhookSyncFileCmd(ctx, comp.File, publish, force, true, team, &buf); err != nil {
-				return err
+				return nil, err
 			}
 			results = append(results, json.RawMessage(strings.TrimSpace(buf.String())))
 		} else {
 			if err := c.webhookSyncFileCmd(ctx, comp.File, publish, force, false, team, out); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	if jsonOut {
-		return encodeJSON(out, map[string]any{"synced": results})
-	}
-	return nil
+	return results, nil
 }
 
 func (c client) webhookPublishCmd(ctx context.Context, name string, version int, jsonOut bool, out io.Writer) error {

@@ -119,10 +119,12 @@ func resolveClient(flags clientFlags) (client, error) {
 	return c, err
 }
 
+var errInvalidEngineURL = errors.New("engine URL must be an HTTP(S) base URL without credentials, query or fragment")
+
 func engineURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("engine URL must be an HTTP(S) base URL without credentials, query or fragment")
+		return "", errInvalidEngineURL
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
@@ -209,31 +211,56 @@ func (c client) graphql(ctx context.Context, query string, variables map[string]
 func parseGRPCTarget(raw string) (target, prefix string, creds credentials.TransportCredentials, err error) {
 	trimmed := strings.TrimSpace(raw)
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
-		return "", "", nil, fmt.Errorf("engine URL must be an HTTP(S) base URL without credentials, query or fragment")
+	if err != nil {
+		return "", "", nil, errInvalidEngineURL
 	}
+	if err := grpcValidateBaseURL(u, trimmed); err != nil {
+		return "", "", nil, err
+	}
+	port, err := grpcValidatePort(u)
+	if err != nil {
+		return "", "", nil, err
+	}
+	port, creds = grpcTransportCreds(u.Scheme, port)
+	return "dns:///" + net.JoinHostPort(u.Hostname(), port), strings.TrimRight(u.EscapedPath(), "/"), creds, nil
+}
+
+func grpcHasDisallowedURLParts(u *url.URL, trimmed string) bool {
+	return u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#")
+}
+
+func grpcValidateBaseURL(u *url.URL, trimmed string) error {
+	if u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || grpcHasDisallowedURLParts(u, trimmed) {
+		return errInvalidEngineURL
+	}
+	return nil
+}
+
+func grpcValidatePort(u *url.URL) (string, error) {
 	if strings.HasSuffix(u.Host, ":") {
-		return "", "", nil, fmt.Errorf("engine URL has empty port")
+		return "", fmt.Errorf("engine URL has empty port")
 	}
 	port := u.Port()
 	if port != "" {
 		p, convErr := strconv.Atoi(port)
 		if convErr != nil || p < 1 || p > 65535 {
-			return "", "", nil, fmt.Errorf("engine URL has invalid port %q", port)
+			return "", fmt.Errorf("engine URL has invalid port %q", port)
 		}
 	}
-	if u.Scheme == "https" {
+	return port, nil
+}
+
+func grpcTransportCreds(scheme, port string) (string, credentials.TransportCredentials) {
+	if scheme == "https" {
 		if port == "" {
 			port = "443"
 		}
-		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
-	} else {
-		if port == "" {
-			port = "80"
-		}
-		creds = insecure.NewCredentials()
+		return port, credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	}
-	return "dns:///" + net.JoinHostPort(u.Hostname(), port), strings.TrimRight(u.EscapedPath(), "/"), creds, nil
+	if port == "" {
+		port = "80"
+	}
+	return port, insecure.NewCredentials()
 }
 
 func grpcMethodPath(prefix, method string) string {

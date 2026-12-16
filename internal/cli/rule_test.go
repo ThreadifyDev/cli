@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -398,4 +402,131 @@ func TestRuleSyncPublishPromptsForHiddenImporters(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, "Published payments v2 (live)")
 	require.Equal(t, 1, syncHits)
+}
+
+func TestRuleConfirmPublishReachRejectsInteractivePromptInJSONMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"rulebookReach": map[string]any{
+					"followingLatest": []map[string]any{{"name": "orders", "version": 1, "status": "live"}},
+					"pinned":          []any{},
+					"hiddenImporters": 0,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+	var out bytes.Buffer
+	err := c.ruleConfirmPublishReach(context.Background(), "payments", true, false, true, strings.NewReader("y\n"), &out)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "--yes")
+	require.Empty(t, out.String())
+}
+
+func TestRulePullTrailingNewlinePathTraversalAndPartialLock(t *testing.T) {
+	t.Run("trailing newline normalized before conflict check", func(t *testing.T) {
+		dir := t.TempDir()
+		remoteNoNewline := strings.TrimRight(samplePaymentsTS, "\n")
+		target := filepath.Join(dir, "payments.rulebook.ts")
+		require.NoError(t, os.WriteFile(target, []byte(remoteNoNewline+"\n"), 0o644))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"rulebook": map[string]any{
+						"rulebook": map[string]any{"id": "rb1", "name": "payments", "latestVersion": 2},
+						"version":  map[string]any{"version": 2, "status": "live", "source": remoteNoNewline},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+		lock := rulebookLockFile{
+			Version: 1,
+			Rulebooks: map[string]rulebookLockEntry{
+				"payments": {Name: "payments", File: target, BaseVersion: 1, ContentHash: hashText("older version\n")},
+			},
+		}
+		item, err := c.rulePullOne(context.Background(), "payments", 0, dir, false, &lock)
+		require.NoError(t, err)
+		require.Equal(t, 2, item.Version)
+		require.Equal(t, 2, lock.Rulebooks["payments"].BaseVersion)
+	})
+
+	t.Run("rejects unsafe path traversal remote name", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "rulebooks")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"rulebook": map[string]any{
+						"rulebook": map[string]any{"id": "rb1", "name": "../evil", "latestVersion": 1},
+						"version":  map[string]any{"version": 1, "status": "live", "source": samplePaymentsTS},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+		lock := rulebookLockFile{Version: 1, Rulebooks: map[string]rulebookLockEntry{}}
+		_, err := c.rulePullOne(context.Background(), "evil", 0, dir, true, &lock)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "unsafe remote name")
+		require.NoFileExists(t, filepath.Join(parent, "evil.rulebook.ts"))
+	})
+
+	t.Run("persists lock entry for succeeded item when later item fails", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch {
+			case strings.Contains(req.Query, "rulebooks("):
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"rulebooks": map[string]any{
+							"totalCount": 2,
+							"items":      []map[string]string{{"name": "payments"}, {"name": "broken"}},
+						},
+					},
+				})
+			case req.Variables["name"] == "payments":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"rulebook": map[string]any{
+							"rulebook": map[string]any{"id": "rb1", "name": "payments", "latestVersion": 1},
+							"version":  map[string]any{"version": 1, "status": "live", "source": samplePaymentsTS},
+						},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"errors": []map[string]any{{"message": "boom on broken"}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+		var out bytes.Buffer
+		err := c.rulePull(context.Background(), "", 0, defaultRulebooksDir, false, false, &out)
+		require.ErrorContains(t, err, "boom on broken")
+		require.FileExists(t, filepath.Join(defaultRulebooksDir, "payments.rulebook.ts"))
+
+		lock, lockErr := readRulebookLock(rulebookLockPath)
+		require.NoError(t, lockErr)
+		require.Contains(t, lock.Rulebooks, "payments")
+		require.Equal(t, 1, lock.Rulebooks["payments"].BaseVersion)
+	})
 }

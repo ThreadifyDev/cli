@@ -210,3 +210,20 @@ func TestAutomaticProfileSetupHonorsCancellation(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second)
 	require.Contains(t, stderr.String(), "Editor setup deferred")
 }
+
+func TestInstallProfileDirConfigWithRelativeProjectDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	projectDir := "relproj"
+	profileDir := filepath.Join(projectDir, defaultProfilesDir)
+	typesFile := filepath.Join(projectDir, ".threadify", "profiles.d.ts")
+	require.NoError(t, os.MkdirAll(filepath.Dir(typesFile), 0o755))
+	require.NoError(t, os.WriteFile(typesFile, []byte(testProfileTypes), 0o644))
+
+	target, created, err := installProfileDirConfig(projectDir, profileDir, typesFile)
+	require.NoError(t, err)
+	require.True(t, created)
+	cfg, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(cfg), `"../../.threadify/profiles.d.ts"`)
+	require.True(t, json.Valid(cfg))
+}

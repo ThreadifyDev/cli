@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+var renderGenericHandlers = map[string]func(io.Writer, map[string]any) error{
+	"whoami ":          renderWhoami,
+	"threads list":     func(w io.Writer, m map[string]any) error { return renderThreadList(w, obj(m, "threads")) },
+	"threads find":     func(w io.Writer, m map[string]any) error { return renderThreadList(w, obj(m, "threadsByRef")) },
+	"threads get":      func(w io.Writer, m map[string]any) error { return renderThread(w, obj(m, "thread")) },
+	"threads verify":   func(w io.Writer, m map[string]any) error { return renderVerify(w, obj(m, "verifyThreadIntegrity")) },
+	"threads resolve":  renderThreadResolve,
+	"threads start":    renderThreadStart,
+	"threads add-refs": renderThreadAddRefs,
+	"threads close":    renderThreadClose,
+	"rulebooks list":   func(w io.Writer, m map[string]any) error { return renderRulebookList(w, obj(m, "rulebooks")) },
+	"rulebooks get":    func(w io.Writer, m map[string]any) error { return renderRulebook(w, obj(m, "rulebook")) },
+	"rulebooks versions": func(w io.Writer, m map[string]any) error {
+		return renderRulebookVersions(w, obj(m, "rulebookVersions"))
+	},
+	"profiles list":    func(w io.Writer, m map[string]any) error { return renderProfileList(w, obj(m, "entityProfilesByType")) },
+	"profiles get":     func(w io.Writer, m map[string]any) error { return renderProfile(w, obj(m, "entityProfile")) },
+	"profiles history": renderProfileHistory,
+}
+
 // renderGeneric prints the readable form of a generic command's result.
 // --json prints the raw result instead (see Run).
 func renderGeneric(w io.Writer, group, action string, raw json.RawMessage) error {
@@ -18,59 +38,48 @@ func renderGeneric(w io.Writer, group, action string, raw json.RawMessage) error
 		_, err := w.Write(append(raw, '\n'))
 		return err
 	}
-	switch group + " " + action {
-	case "whoami ":
-		return renderWhoami(w, m)
-	case "threads list", "threads find":
-		key := "threads"
-		if action == "find" {
-			key = "threadsByRef"
-		}
-		return renderThreadList(w, obj(m, key))
-	case "threads get":
-		return renderThread(w, obj(m, "thread"))
-	case "threads verify":
-		return renderVerify(w, obj(m, "verifyThreadIntegrity"))
-	case "threads resolve":
-		line := "Thread " + str(m, "threadId")
-		if label := str(m, "label"); label != "" {
-			line += "  " + label
-		}
-		fmt.Fprintln(w, line)
-		if refs := refsText(m["refs"]); refs != "-" {
-			fmt.Fprintf(w, "  refs  %s\n", refs)
-		}
-		return nil
-	case "threads start":
-		fmt.Fprintf(w, "Started thread %s\n", str(m, "threadId"))
-		return nil
-	case "threads add-refs":
-		fmt.Fprintf(w, "%s on thread %s\n", strings.TrimSpace(str(m, "message")), shortID(str(m, "threadId")))
-		return nil
-	case "threads close":
-		// The gRPC CloseThread fallback replies with status "success" instead of the thread status.
-		if s := str(m, "status"); s != "" && s != "success" {
-			fmt.Fprintf(w, "Closed thread %s as %s\n", str(m, "threadId"), s)
-		} else {
-			fmt.Fprintf(w, "Closed thread %s\n", str(m, "threadId"))
-		}
-		return nil
-	case "rulebooks list":
-		return renderRulebookList(w, obj(m, "rulebooks"))
-	case "rulebooks get":
-		return renderRulebook(w, obj(m, "rulebook"))
-	case "rulebooks versions":
-		return renderRulebookVersions(w, obj(m, "rulebookVersions"))
-	case "profiles list":
-		return renderProfileList(w, obj(m, "entityProfilesByType"))
-	case "profiles get":
-		return renderProfile(w, obj(m, "entityProfile"))
-	case "profiles history":
-		h := obj(m, "entityProfileHistory")
-		fmt.Fprintln(w, countOf(int(num(h, "totalCount")), "thread"))
-		return writeThreadRows(w, list(h, "threads"), false)
+	if fn, ok := renderGenericHandlers[group+" "+action]; ok {
+		return fn(w, m)
 	}
 	return renderFallback(w, m)
+}
+
+func renderThreadResolve(w io.Writer, m map[string]any) error {
+	line := "Thread " + str(m, "threadId")
+	if label := str(m, "label"); label != "" {
+		line += "  " + label
+	}
+	fmt.Fprintln(w, line)
+	if refs := refsText(m["refs"]); refs != "-" {
+		fmt.Fprintf(w, "  refs  %s\n", refs)
+	}
+	return nil
+}
+
+func renderThreadStart(w io.Writer, m map[string]any) error {
+	fmt.Fprintf(w, "Started thread %s\n", str(m, "threadId"))
+	return nil
+}
+
+func renderThreadAddRefs(w io.Writer, m map[string]any) error {
+	fmt.Fprintf(w, "%s on thread %s\n", strings.TrimSpace(str(m, "message")), shortID(str(m, "threadId")))
+	return nil
+}
+
+func renderThreadClose(w io.Writer, m map[string]any) error {
+	// The gRPC CloseThread fallback replies with status "success" instead of the thread status.
+	if s := str(m, "status"); s != "" && s != "success" {
+		fmt.Fprintf(w, "Closed thread %s as %s\n", str(m, "threadId"), s)
+	} else {
+		fmt.Fprintf(w, "Closed thread %s\n", str(m, "threadId"))
+	}
+	return nil
+}
+
+func renderProfileHistory(w io.Writer, m map[string]any) error {
+	h := obj(m, "entityProfileHistory")
+	fmt.Fprintln(w, countOf(int(num(h, "totalCount")), "thread"))
+	return writeThreadRows(w, list(h, "threads"), false)
 }
 
 func num(m map[string]any, key string) float64 {
@@ -80,26 +89,14 @@ func num(m map[string]any, key string) float64 {
 
 func renderWhoami(w io.Writer, m map[string]any) error {
 	u := obj(m, "user")
-	name := str(u, "full_name")
-	if name == "" {
-		name = str(u, "email")
-	}
-	kind := strings.ReplaceAll(str(u, "principal_type"), "_", " ")
-	if email := str(u, "email"); email != "" && email != name {
-		name += " <" + email + ">"
-	}
+	name, kind := renderWhoamiIdentity(u)
 	fmt.Fprintf(w, "Signed in as %s (%s)\n", name, kind)
-	team := obj(u, "team")
 	rows := [][]string{}
-	if team != nil {
+	if team := obj(u, "team"); team != nil {
 		rows = append(rows, []string{"  Team", fmt.Sprintf("%s (%s)", str(team, "slug"), str(team, "name"))})
 	}
-	if roles, ok := u["roles"].([]any); ok && len(roles) > 0 {
-		parts := make([]string, 0, len(roles))
-		for _, r := range roles {
-			parts = append(parts, fmt.Sprint(r))
-		}
-		rows = append(rows, []string{"  Roles", strings.Join(parts, ", ")})
+	if roles := renderWhoamiRoles(u); roles != "" {
+		rows = append(rows, []string{"  Roles", roles})
 	}
 	rows = append(rows, []string{"  Engine", str(m, "api_url")})
 	if src := str(m, "local_credential_source"); src != "" {
@@ -115,6 +112,30 @@ func renderWhoami(w io.Writer, m map[string]any) error {
 		fmt.Fprintf(w, "  %s (see --json)\n", countOf(len(perms), "permission"))
 	}
 	return nil
+}
+
+func renderWhoamiIdentity(u map[string]any) (string, string) {
+	name := str(u, "full_name")
+	if name == "" {
+		name = str(u, "email")
+	}
+	kind := strings.ReplaceAll(str(u, "principal_type"), "_", " ")
+	if email := str(u, "email"); email != "" && email != name {
+		name += " <" + email + ">"
+	}
+	return name, kind
+}
+
+func renderWhoamiRoles(u map[string]any) string {
+	roles, ok := u["roles"].([]any)
+	if !ok || len(roles) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(roles))
+	for _, r := range roles {
+		parts = append(parts, fmt.Sprint(r))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func renderThreadList(w io.Writer, page map[string]any) error {

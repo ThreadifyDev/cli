@@ -150,29 +150,14 @@ func wrapUsageLine(line string, width int) string {
 	trimmed := strings.TrimLeft(line, " ")
 	lead := len(line) - len(trimmed)
 	toks := usageTokens(trimmed)
-	head := 0
-	for head < len(toks) && head < 3 {
-		if head >= 2 && strings.ContainsAny(toks[head][:1], "-[<(") {
-			break
-		}
-		head++
-	}
+	head := helpUsageHeadCount(toks)
 	indent := lead + len(strings.Join(toks[:head], " ")) + 1
 	if indent > width/2 {
 		indent = lead + 4
 	}
 	var b strings.Builder
 	cur := strings.Repeat(" ", lead) + strings.Join(toks[:head], " ")
-	var flat []string
-	for _, tok := range toks[head:] {
-		if indent+len(tok) > width {
-			// Too long for any line: break it inside its outer brackets.
-			flat = append(flat, usageTokensDepth(tok, 1)...)
-			continue
-		}
-		flat = append(flat, tok)
-	}
-	for _, tok := range flat {
+	for _, tok := range helpFlattenUsageTokens(toks[head:], indent, width) {
 		if len(cur)+1+len(tok) > width && strings.TrimSpace(cur) != "" && len(cur) > indent {
 			b.WriteString(cur)
 			b.WriteByte('\n')
@@ -183,6 +168,30 @@ func wrapUsageLine(line string, width int) string {
 	}
 	b.WriteString(cur)
 	return b.String()
+}
+
+func helpUsageHeadCount(toks []string) int {
+	head := 0
+	for head < len(toks) && head < 3 {
+		if head >= 2 && strings.ContainsAny(toks[head][:1], "-[<(") {
+			break
+		}
+		head++
+	}
+	return head
+}
+
+func helpFlattenUsageTokens(toks []string, indent, width int) []string {
+	var flat []string
+	for _, tok := range toks {
+		if indent+len(tok) > width {
+			// Too long for any line: break it inside its outer brackets.
+			flat = append(flat, usageTokensDepth(tok, 1)...)
+			continue
+		}
+		flat = append(flat, tok)
+	}
+	return flat
 }
 
 // writeWrappedHelp prints a group help page, wrapping its usage lines.
@@ -226,6 +235,15 @@ func usageTokensDepth(s string, maxDepth int) []string {
 		toks = append(toks, s[start:])
 	}
 	return toks
+}
+
+func isHelpAction(action string) bool {
+	switch action {
+	case "", "help", "--help", "-h", "-help":
+		return true
+	default:
+		return false
+	}
 }
 
 // runHelp serves `threadify help [all | <command>]`.

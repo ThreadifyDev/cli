@@ -1,9 +1,16 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGenerateRulebookJobsDTS_IncludesAppJobInputSchema(t *testing.T) {
@@ -41,5 +48,64 @@ func TestExtractTriggeredJobNames(t *testing.T) {
 	names := extractTriggeredJobNames(src)
 	if len(names) != 2 || names[0] != "fulfill_paid_order" || names[1] != "notify_slack" {
 		t.Fatalf("unexpected triggered job names: %v", names)
+	}
+}
+
+func TestWarnUnknownTriggeredJobsDiscoversLocalProjectJobs(t *testing.T) {
+	project := t.TempDir()
+	jobsDir := filepath.Join(project, defaultJobsDir)
+	rulesDir := filepath.Join(project, defaultRulebooksDir)
+	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jobSrc := `import { job } from "@threadify/jobs";
+export default job("bar", { description: "Local sibling job", run() {} });
+`
+	if err := os.WriteFile(filepath.Join(jobsDir, "bar.job.ts"), []byte(jobSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ruleSrc := `import { rulebook, buildRule } from "@threadify/rules";
+export default rulebook("foo", [
+  buildRule("trigger local job", {
+    on: "order_paid",
+    check(ctx) {
+      ctx.triggerStep("bar", {});
+    },
+  }),
+]);
+`
+	rulePath := filepath.Join(rulesDir, "foo.rulebook.ts")
+	if err := os.WriteFile(rulePath, []byte(ruleSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"jobs": map[string]any{"items": []any{}, "totalCount": 0},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := &client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+	var stderr bytes.Buffer
+	warnUnknownTriggeredJobs(context.Background(), c, rulePath, false, &stderr)
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no unknown-job warning for local job bar, got:\n%s", stderr.String())
+	}
+
+	// Verify an actually unknown job still warns.
+	unknownRulePath := filepath.Join(rulesDir, "unknown.rulebook.ts")
+	unknownRuleSrc := strings.Replace(ruleSrc, `"bar"`, `"missing_job"`, 1)
+	if err := os.WriteFile(unknownRulePath, []byte(unknownRuleSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warnUnknownTriggeredJobs(context.Background(), c, unknownRulePath, false, &stderr)
+	if !strings.Contains(stderr.String(), `unknown job "missing_job"`) {
+		t.Fatalf("expected warning for missing_job, got:\n%s", stderr.String())
 	}
 }

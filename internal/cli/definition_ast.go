@@ -28,16 +28,30 @@ func (jsVisitor) Exit(js.INode)                  {}
 func parseDefinition(source, compiled, kind string) *definitionAST {
 	d := &definitionAST{values: map[*js.Var]js.IExpr{}, paths: map[*js.Var]string{}}
 	if compiled == "" {
-		res := esbuild.Transform(source, esbuild.TransformOptions{Loader: esbuild.LoaderTS, Target: esbuild.ES2020, Format: esbuild.FormatCommonJS, LogLevel: esbuild.LogLevelSilent})
-		if len(res.Errors) != 0 {
+		var ok bool
+		compiled, ok = defTransformTS(source)
+		if !ok {
 			return d
 		}
-		compiled = string(res.Code)
 	}
 	ast, err := js.Parse(parse.NewInputString(compiled), js.Options{})
 	if err != nil {
 		return d
 	}
+	defWalkAST(d, ast)
+	defExtractDefinitionCall(d, kind)
+	return d
+}
+
+func defTransformTS(source string) (string, bool) {
+	res := esbuild.Transform(source, esbuild.TransformOptions{Loader: esbuild.LoaderTS, Target: esbuild.ES2020, Format: esbuild.FormatCommonJS, LogLevel: esbuild.LogLevelSilent})
+	if len(res.Errors) != 0 {
+		return "", false
+	}
+	return string(res.Code), true
+}
+
+func defWalkAST(d *definitionAST, ast *js.AST) {
 	js.Walk(jsVisitor(func(n js.INode) {
 		switch x := n.(type) {
 		case *js.VarDecl:
@@ -50,6 +64,9 @@ func parseDefinition(source, compiled, kind string) *definitionAST {
 			d.calls = append(d.calls, x)
 		}
 	}), ast)
+}
+
+func defExtractDefinitionCall(d *definitionAST, kind string) {
 	for _, call := range d.calls {
 		if d.path(call.X) != kind {
 			continue
@@ -62,7 +79,6 @@ func parseDefinition(source, compiled, kind string) *definitionAST {
 		}
 		break
 	}
-	return d
 }
 
 func symbol(id *js.Var) *js.Var {
@@ -154,13 +170,7 @@ func memberPath(path, key string) string {
 func (d *definitionAST) path(expr js.IExpr) string {
 	switch x := ungroup(expr).(type) {
 	case *js.Var:
-		id := symbol(x)
-		if name, ok := d.paths[id]; ok {
-			return name
-		}
-		if id.Decl == js.NoDecl {
-			return string(id.Name())
-		}
+		return d.defVarPath(x)
 	case *js.CommaExpr:
 		return d.path(x.List[len(x.List)-1])
 	case *js.DotExpr:
@@ -168,29 +178,51 @@ func (d *definitionAST) path(expr js.IExpr) string {
 	case *js.IndexExpr:
 		return memberPath(d.path(x.X), jsString(x.Y))
 	case *js.CallExpr:
-		if id, ok := x.X.(*js.Var); ok && string(id.Name()) == "require" && strings.HasPrefix(jsString(arg(x, 0)), "@threadify/") {
+		if defIsThreadifyRequire(x) {
 			return "@threadify"
 		}
 	}
 	return ""
 }
 
+func (d *definitionAST) defVarPath(x *js.Var) string {
+	id := symbol(x)
+	if name, ok := d.paths[id]; ok {
+		return name
+	}
+	if id.Decl == js.NoDecl {
+		return string(id.Name())
+	}
+	return ""
+}
+
+func defIsThreadifyRequire(call *js.CallExpr) bool {
+	id, ok := call.X.(*js.Var)
+	return ok && string(id.Name()) == "require" && strings.HasPrefix(jsString(arg(call, 0)), "@threadify/")
+}
+
 func jsString(expr js.IExpr) string {
-	var raw []byte
+	return defUnquoteJSString(defRawStringToken(expr))
+}
+
+func defRawStringToken(expr js.IExpr) []byte {
 	switch x := ungroup(expr).(type) {
 	case *js.LiteralExpr:
 		if x.TokenType != js.StringToken {
-			return ""
+			return nil
 		}
-		raw = x.Data
+		return x.Data
 	case *js.TemplateExpr:
 		if x.Tag != nil || len(x.List) != 0 {
-			return ""
+			return nil
 		}
-		raw = x.Tail
+		return x.Tail
 	default:
-		return ""
+		return nil
 	}
+}
+
+func defUnquoteJSString(raw []byte) string {
 	if len(raw) < 2 {
 		return ""
 	}

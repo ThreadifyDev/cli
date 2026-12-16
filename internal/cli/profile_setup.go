@@ -55,9 +55,11 @@ type profileSetupResult struct {
 // Explicit setup refreshes types; automatic setup only fills in missing files.
 func (c client) profileSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
 	// Editor files are linked with relative paths, which needs an absolute base.
-	if abs, err := filepath.Abs(projectDir); err == nil {
-		projectDir = abs
+	absDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		return err
 	}
+	projectDir = absDir
 	profileDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultProfilesDir)); err == nil && info.IsDir() {
 		profileDir = filepath.Join(projectDir, defaultProfilesDir)
@@ -114,6 +116,32 @@ func refreshRulebookProfileTypes(ctx context.Context, c *client, startDir string
 	_, _, _ = syncRulebookProfilesTypes(setupCtx, c, projectDir, true)
 }
 
+func profileDownloadTypesFile(ctx context.Context, c *client, sdkDir, typesFile string, refresh bool) (etag string, installed bool, err error) {
+	if c == nil {
+		return "", false, errors.New("sign in to download editor types")
+	}
+	types, etag, err := c.profilesSdk(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(types) == "" {
+		return "", false, errors.New("the Engine returned empty profile types")
+	}
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		return "", false, err
+	}
+	installed, err = writeRuleEditorFile(typesFile, []byte(types), refresh)
+	if err != nil {
+		return "", installed, err
+	}
+	if installed && etag != "" {
+		if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "profiles-sdk.etag"), []byte(etag+"\n"), true); err != nil {
+			return "", installed, err
+		}
+	}
+	return etag, installed, nil
+}
+
 // profileDir is the folder holding the profiles ("" to skip its tsconfig.json).
 func installProfileEditorFiles(ctx context.Context, c *client, projectDir, profileDir string, refresh bool) (profileSetupResult, error) {
 	sdkDir := filepath.Join(projectDir, ".threadify")
@@ -126,27 +154,10 @@ func installProfileEditorFiles(ctx context.Context, c *client, projectDir, profi
 		return result, err
 	}
 	if refresh || os.IsNotExist(err) {
-		if c == nil {
-			return result, errors.New("sign in to download editor types")
-		}
-		types, etag, err := c.profilesSdk(ctx)
+		etag, installed, err := profileDownloadTypesFile(ctx, c, sdkDir, result.TypesFile, refresh)
+		result.typesInstalled = installed
 		if err != nil {
 			return result, err
-		}
-		if strings.TrimSpace(types) == "" {
-			return result, errors.New("the Engine returned empty profile types")
-		}
-		if err := os.MkdirAll(sdkDir, 0755); err != nil {
-			return result, err
-		}
-		result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), refresh)
-		if err != nil {
-			return result, err
-		}
-		if result.typesInstalled && etag != "" {
-			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "profiles-sdk.etag"), []byte(etag+"\n"), true); err != nil {
-				return result, err
-			}
 		}
 		result.ETag = etag
 	} else if etag, err := os.ReadFile(filepath.Join(sdkDir, "profiles-sdk.etag")); err == nil {
@@ -166,36 +177,15 @@ func installProfileEditorFiles(ctx context.Context, c *client, projectDir, profi
 // folder containing no non-profile .ts/.js code so app and rulebook configs
 // stay completely untouched.
 func installProfileDirConfig(projectDir, profileDir, typesFile string) (string, bool, error) {
-	if profileDir == "" {
-		return "", false, nil
-	}
-	project, err := filepath.Abs(projectDir)
-	if err != nil {
+	dir, ok, err := resolveEditorSubdir(projectDir, profileDir)
+	if err != nil || !ok {
 		return "", false, err
 	}
-	dir, err := filepath.Abs(profileDir)
-	if err != nil {
+	hasOther, err := dirHasOtherScriptFiles(dir, ".profile.ts")
+	if err != nil || hasOther {
 		return "", false, err
 	}
-	rel, err := filepath.Rel(project, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !os.IsNotExist(err) {
-		return "", false, err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".profile.ts") {
-			continue
-		}
-		switch filepath.Ext(name) {
-		case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
-			return "", false, nil // shared with app or rulebook code: leave its TypeScript alone
-		}
-	}
-	types, err := filepath.Rel(dir, typesFile)
+	types, _, err := editorDirConfigPaths(dir, typesFile)
 	if err != nil {
 		return "", false, err
 	}
@@ -210,28 +200,5 @@ func installProfileDirConfig(projectDir, profileDir, typesFile string) (string, 
 // profileEditorProjectDir locates the project root around the profile file or
 // output directory, including repos without Git and nested directories.
 func profileEditorProjectDir(profileDir string) (string, error) {
-	start, err := filepath.Abs(profileDir)
-	if err != nil {
-		return "", err
-	}
-	for current := start; ; current = filepath.Dir(current) {
-		for _, marker := range []string{".threadify", ".git"} {
-			if _, err := os.Stat(filepath.Join(current, marker)); err == nil {
-				return current, nil
-			}
-		}
-		parent := filepath.Dir(current)
-		if filepath.Base(current) == "profiles" && filepath.Base(parent) == "threadify" {
-			return filepath.Dir(parent), nil
-		}
-		if parent == current {
-			break
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		if rel, err := filepath.Rel(cwd, start); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return cwd, nil
-		}
-	}
-	return start, nil
+	return editorProjectDir(profileDir, "profiles")
 }

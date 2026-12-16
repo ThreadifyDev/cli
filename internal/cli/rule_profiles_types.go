@@ -21,7 +21,7 @@ type profileTypeSummary struct {
 	Metrics     []profileMetricTypeSummary
 }
 
-func (c client) listProfileTypeSummaries(ctx context.Context) ([]profileTypeSummary, error) {
+func (c client) ruleListAllProfileDefs(ctx context.Context) ([]profileDefinitionDTO, error) {
 	const page = 200
 	var defs []profileDefinitionDTO
 	for offset := 0; ; offset += page {
@@ -31,40 +31,94 @@ func (c client) listProfileTypeSummaries(ctx context.Context) ([]profileTypeSumm
 		}
 		defs = append(defs, list.Items...)
 		if len(list.Items) < page || len(defs) >= list.TotalCount {
-			break
+			return defs, nil
 		}
 	}
+}
 
+func ruleExtractEligibleProfileMetrics(defs []profileMetricDefDTO) []profileMetricTypeSummary {
+	var metrics []profileMetricTypeSummary
+	for _, m := range defs {
+		if k := strings.TrimSpace(m.Key); k != "" && isDecisionEligibleQueryAST(m.QueryAst) {
+			metrics = append(metrics, profileMetricTypeSummary{Key: k, Label: strings.TrimSpace(m.Label), Unit: strings.TrimSpace(m.Unit)})
+		}
+	}
+	return metrics
+}
+
+func (c client) ruleLoadProfileTypeSummary(ctx context.Context, def profileDefinitionDTO) (profileTypeSummary, bool) {
+	slug := strings.TrimSpace(def.Slug)
+	if slug == "" {
+		return profileTypeSummary{}, false
+	}
+	status := ""
+	if def.LiveVersion != nil && *def.LiveVersion > 0 {
+		status = "live"
+	}
+	detail, err := c.profileDefinition(ctx, slug, 0, status)
+	if err != nil {
+		return profileTypeSummary{}, false
+	}
+	metrics := ruleExtractEligibleProfileMetrics(detail.Version.Metrics)
+	if len(metrics) == 0 {
+		return profileTypeSummary{}, false
+	}
+	refs := detail.Version.Refs
+	if len(refs) == 0 {
+		refs = def.Refs
+	}
+	return profileTypeSummary{Slug: slug, Name: strings.TrimSpace(def.Name), Refs: refs, LiveVersion: def.LiveVersion, Metrics: metrics}, true
+}
+
+func (c client) listProfileTypeSummaries(ctx context.Context) ([]profileTypeSummary, error) {
+	defs, err := c.ruleListAllProfileDefs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []profileTypeSummary
 	for _, def := range defs {
-		slug := strings.TrimSpace(def.Slug)
-		if slug == "" {
-			continue
+		if summary, ok := c.ruleLoadProfileTypeSummary(ctx, def); ok {
+			out = append(out, summary)
 		}
-		status := ""
-		if def.LiveVersion != nil && *def.LiveVersion > 0 {
-			status = "live"
-		}
-		detail, err := c.profileDefinition(ctx, slug, 0, status)
-		if err != nil {
-			continue
-		}
-		var metrics []profileMetricTypeSummary
-		for _, m := range detail.Version.Metrics {
-			if k := strings.TrimSpace(m.Key); k != "" && isDecisionEligibleQueryAST(m.QueryAst) {
-				metrics = append(metrics, profileMetricTypeSummary{Key: k, Label: strings.TrimSpace(m.Label), Unit: strings.TrimSpace(m.Unit)})
-			}
-		}
-		if len(metrics) == 0 {
-			continue
-		}
-		refs := detail.Version.Refs
-		if len(refs) == 0 {
-			refs = def.Refs
-		}
-		out = append(out, profileTypeSummary{Slug: slug, Name: strings.TrimSpace(def.Name), Refs: refs, LiveVersion: def.LiveVersion, Metrics: metrics})
 	}
 	return out, nil
+}
+
+func ruleASTHasSimpleStepSource(ast map[string]any) bool {
+	if v, _ := ast["version"].(float64); v != 1 || ast["from"] != "steps" {
+		return false
+	}
+	if ast["substepName"] != nil && ast["substepName"] != "" {
+		return false
+	}
+	return true
+}
+
+func ruleASTHasDisallowedClauses(ast map[string]any) bool {
+	if gb, _ := ast["groupBy"].([]any); len(gb) > 0 || ast["having"] != nil {
+		return true
+	}
+	if ob, _ := ast["orderBy"].([]any); len(ob) > 0 {
+		return true
+	}
+	if lim, _ := ast["limit"].(float64); lim != 0 {
+		return true
+	}
+	return false
+}
+
+func ruleASTSingleCountExpr(ast map[string]any) (map[string]any, bool) {
+	sels, _ := ast["select"].([]any)
+	if len(sels) != 1 {
+		return nil, false
+	}
+	sel, _ := sels[0].(map[string]any)
+	expr, _ := sel["expr"].(map[string]any)
+	fn, _ := expr["fn"].(string)
+	if expr["kind"] != "agg" || (fn != "count" && fn != "countDistinct") {
+		return nil, false
+	}
+	return expr, true
 }
 
 // isDecisionEligibleQueryAST filters remote profile metrics to v1 decision-compatible
@@ -74,36 +128,17 @@ func isDecisionEligibleQueryAST(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &ast) != nil {
 		return false
 	}
-	if v, _ := ast["version"].(float64); v != 1 || ast["from"] != "steps" || ast["substepName"] != nil && ast["substepName"] != "" {
+	if !ruleASTHasSimpleStepSource(ast) || ruleASTHasDisallowedClauses(ast) {
 		return false
 	}
-	if gb, _ := ast["groupBy"].([]any); len(gb) > 0 || ast["having"] != nil {
-		return false
-	}
-	if ob, _ := ast["orderBy"].([]any); len(ob) > 0 {
-		return false
-	}
-	if lim, _ := ast["limit"].(float64); lim != 0 {
-		return false
-	}
-	sels, _ := ast["select"].([]any)
-	if len(sels) != 1 {
-		return false
-	}
-	sel, _ := sels[0].(map[string]any)
-	expr, _ := sel["expr"].(map[string]any)
-	fn, _ := expr["fn"].(string)
-	if expr["kind"] != "agg" || (fn != "count" && fn != "countDistinct") {
+	expr, ok := ruleASTSingleCountExpr(ast)
+	if !ok {
 		return false
 	}
 	return astNodeDecisionOK(expr) && (ast["where"] == nil || astNodeDecisionOK(ast["where"]))
 }
 
-func astNodeDecisionOK(node any) bool {
-	m, ok := node.(map[string]any)
-	if !ok {
-		return true
-	}
+func ruleASTNodeSelfOK(m map[string]any) bool {
 	switch m["kind"] {
 	case "context", "payload", "bucket", "arith":
 		return false
@@ -117,7 +152,15 @@ func astNodeDecisionOK(node any) bool {
 			return false
 		}
 	}
-	if m["op"] == "hasViolation" {
+	return m["op"] != "hasViolation"
+}
+
+func astNodeDecisionOK(node any) bool {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return true
+	}
+	if !ruleASTNodeSelfOK(m) {
 		return false
 	}
 	for _, k := range []string{"arg", "expr", "predicate", "left", "right"} {
@@ -133,6 +176,18 @@ func astNodeDecisionOK(node any) bool {
 		}
 	}
 	return true
+}
+
+func ruleReadLocalProfileSummary(path string) (profileTypeSummary, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return profileTypeSummary{}, false
+	}
+	profile := profileMetadata(string(raw), "")
+	if profile.slug == "" || len(profile.eligible) == 0 {
+		return profileTypeSummary{}, false
+	}
+	return profileTypeSummary{Slug: profile.slug, Name: profile.name, Refs: profile.refs, Metrics: profile.eligible}, true
 }
 
 func discoverLocalProfileSummaries(projectDir string) []profileTypeSummary {
@@ -154,45 +209,110 @@ func discoverLocalProfileSummaries(projectDir string) []profileTypeSummary {
 		if !strings.HasSuffix(d.Name(), ".profile.ts") {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		profile := profileMetadata(string(raw), "")
-		if profile.slug != "" && len(profile.eligible) > 0 {
-			out = append(out, profileTypeSummary{Slug: profile.slug, Name: profile.name, Refs: profile.refs, Metrics: profile.eligible})
+		if summary, ok := ruleReadLocalProfileSummary(path); ok {
+			out = append(out, summary)
 		}
 		return nil
 	})
 	return out
 }
 
-func generateRulebookProfilesDTS(profiles []profileTypeSummary) string {
+func ruleMergeProfileEntry(ex, p profileTypeSummary, slug string) profileTypeSummary {
+	ex.Slug = slug
+	if ex.Name == "" {
+		ex.Name = p.Name
+	}
+	if len(ex.Refs) == 0 {
+		ex.Refs = p.Refs
+	}
+	if ex.LiveVersion == nil {
+		ex.LiveVersion = p.LiveVersion
+	}
+	ex.Metrics = append(ex.Metrics, p.Metrics...)
+	return ex
+}
+
+func ruleMergeProfileSummaries(profiles []profileTypeSummary) (map[string]profileTypeSummary, []string) {
 	merged := map[string]profileTypeSummary{}
 	for _, p := range profiles {
 		slug := strings.TrimSpace(p.Slug)
 		if slug == "" || len(p.Metrics) == 0 {
 			continue
 		}
-		ex := merged[slug]
-		ex.Slug = slug
-		if ex.Name == "" {
-			ex.Name = p.Name
-		}
-		if len(ex.Refs) == 0 {
-			ex.Refs = p.Refs
-		}
-		if ex.LiveVersion == nil {
-			ex.LiveVersion = p.LiveVersion
-		}
-		ex.Metrics = append(ex.Metrics, p.Metrics...)
-		merged[slug] = ex
+		merged[slug] = ruleMergeProfileEntry(merged[slug], p, slug)
 	}
 	slugs := make([]string, 0, len(merged))
 	for s := range merged {
 		slugs = append(slugs, s)
 	}
 	sort.Strings(slugs)
+	return merged, slugs
+}
+
+func ruleFormatProfileDoc(p profileTypeSummary) string {
+	var docParts []string
+	if p.Name != "" {
+		docParts = append(docParts, sanitizeJSDoc(p.Name))
+	}
+	if len(p.Refs) > 0 {
+		docParts = append(docParts, "refs: "+sanitizeJSDoc(strings.Join(p.Refs, ", ")))
+	}
+	if p.LiveVersion != nil && *p.LiveVersion > 0 {
+		docParts = append(docParts, "live v"+strconv.Itoa(*p.LiveVersion))
+	}
+	if len(docParts) == 0 {
+		return ""
+	}
+	return "    /** " + strings.Join(docParts, " · ") + " */\n"
+}
+
+func ruleMergeProfileMetrics(metrics []profileMetricTypeSummary) (map[string]profileMetricTypeSummary, []string) {
+	byKey := map[string]profileMetricTypeSummary{}
+	for _, m := range metrics {
+		k := strings.TrimSpace(m.Key)
+		if k == "" {
+			continue
+		}
+		cur := byKey[k]
+		cur.Key = k
+		if cur.Label == "" {
+			cur.Label = strings.TrimSpace(m.Label)
+		}
+		if cur.Unit == "" {
+			cur.Unit = strings.TrimSpace(m.Unit)
+		}
+		byKey[k] = cur
+	}
+	mKeys := make([]string, 0, len(byKey))
+	for k := range byKey {
+		mKeys = append(mKeys, k)
+	}
+	sort.Strings(mKeys)
+	return byKey, mKeys
+}
+
+func ruleWriteProfileEntryDTS(b *strings.Builder, slug string, p profileTypeSummary) {
+	b.WriteString(ruleFormatProfileDoc(p))
+	rawSlug, _ := json.Marshal(slug)
+	b.WriteString("    " + string(rawSlug) + ": {\n")
+	byKey, mKeys := ruleMergeProfileMetrics(p.Metrics)
+	for _, k := range mKeys {
+		m := byKey[k]
+		if m.Label != "" {
+			doc := sanitizeJSDoc(m.Label)
+			if m.Unit != "" {
+				doc += " (" + sanitizeJSDoc(m.Unit) + ")"
+			}
+			b.WriteString("      /** " + doc + " */\n")
+		}
+		rawKey, _ := json.Marshal(k)
+		b.WriteString("      " + string(rawKey) + ": ProfileMetricReader;\n")
+	}
+	b.WriteString("    };\n")
+}
+
+func generateRulebookProfilesDTS(profiles []profileTypeSummary) string {
+	merged, slugs := ruleMergeProfileSummaries(profiles)
 
 	var b strings.Builder
 	b.WriteString("// Auto-generated by Threadify for `ctx.profiles.*` autocomplete in rulebooks.\n")
@@ -205,54 +325,7 @@ func generateRulebookProfilesDTS(profiles []profileTypeSummary) string {
 	}
 	b.WriteString("  interface ThreadifyProfiles {\n")
 	for _, slug := range slugs {
-		p := merged[slug]
-		var docParts []string
-		if p.Name != "" {
-			docParts = append(docParts, sanitizeJSDoc(p.Name))
-		}
-		if len(p.Refs) > 0 {
-			docParts = append(docParts, "refs: "+sanitizeJSDoc(strings.Join(p.Refs, ", ")))
-		}
-		if p.LiveVersion != nil && *p.LiveVersion > 0 {
-			docParts = append(docParts, "live v"+strconv.Itoa(*p.LiveVersion))
-		}
-		if len(docParts) > 0 {
-			b.WriteString("    /** " + strings.Join(docParts, " · ") + " */\n")
-		}
-		rawSlug, _ := json.Marshal(slug)
-		b.WriteString("    " + string(rawSlug) + ": {\n")
-		byKey := map[string]profileMetricTypeSummary{}
-		for _, m := range p.Metrics {
-			if k := strings.TrimSpace(m.Key); k != "" {
-				cur := byKey[k]
-				cur.Key = k
-				if cur.Label == "" {
-					cur.Label = strings.TrimSpace(m.Label)
-				}
-				if cur.Unit == "" {
-					cur.Unit = strings.TrimSpace(m.Unit)
-				}
-				byKey[k] = cur
-			}
-		}
-		mKeys := make([]string, 0, len(byKey))
-		for k := range byKey {
-			mKeys = append(mKeys, k)
-		}
-		sort.Strings(mKeys)
-		for _, k := range mKeys {
-			m := byKey[k]
-			if m.Label != "" {
-				doc := sanitizeJSDoc(m.Label)
-				if m.Unit != "" {
-					doc += " (" + sanitizeJSDoc(m.Unit) + ")"
-				}
-				b.WriteString("      /** " + doc + " */\n")
-			}
-			rawKey, _ := json.Marshal(k)
-			b.WriteString("      " + string(rawKey) + ": ProfileMetricReader;\n")
-		}
-		b.WriteString("    };\n")
+		ruleWriteProfileEntryDTS(&b, slug, merged[slug])
 	}
 	b.WriteString("  }\n}\n")
 	return b.String()
@@ -262,31 +335,34 @@ func sanitizeJSDoc(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "*/", "* /"), "\n", " "))
 }
 
-func syncRulebookProfilesTypes(ctx context.Context, c *client, projectDir string, fetchRemote bool) (string, int, error) {
-	typesDir := filepath.Join(projectDir, ".threadify", "types")
-	target := filepath.Join(typesDir, "rulebook-profiles.d.ts")
-	var all []profileTypeSummary
-	if fetchRemote && c != nil && c.base != "" && c.key != "" {
-		if remote, err := c.listProfileTypeSummaries(ctx); err == nil {
-			all = append(all, remote...)
-		}
-	}
-	all = append(all, discoverLocalProfileSummaries(projectDir)...)
-
+func ruleCountDistinctProfileSlugs(all []profileTypeSummary) int {
 	seen := map[string]struct{}{}
 	for _, p := range all {
 		if s := strings.TrimSpace(p.Slug); s != "" && len(p.Metrics) > 0 {
 			seen[s] = struct{}{}
 		}
 	}
+	return len(seen)
+}
+
+func syncRulebookProfilesTypes(ctx context.Context, c *client, projectDir string, fetchRemote bool) (string, int, error) {
+	typesDir := filepath.Join(projectDir, ".threadify", "types")
+	target := filepath.Join(typesDir, "rulebook-profiles.d.ts")
+	var all []profileTypeSummary
+	if fetchRemote && ruleClientConfigured(c) {
+		if remote, err := c.listProfileTypeSummaries(ctx); err == nil {
+			all = append(all, remote...)
+		}
+	}
+	all = append(all, discoverLocalProfileSummaries(projectDir)...)
+
+	count := ruleCountDistinctProfileSlugs(all)
 	dts := generateRulebookProfilesDTS(all)
 	if err := os.MkdirAll(typesDir, 0755); err != nil {
 		return target, 0, err
 	}
-	if existing, err := os.ReadFile(target); err != nil || string(existing) != dts {
-		if _, err := writeRuleEditorFile(target, []byte(dts), true); err != nil {
-			return target, len(seen), err
-		}
+	if err := ruleWriteTypesIfChanged(target, dts); err != nil {
+		return target, count, err
 	}
-	return target, len(seen), nil
+	return target, count, nil
 }

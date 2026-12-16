@@ -102,6 +102,24 @@ type jobEditorOptions struct {
 	refresh  bool
 }
 
+func jobSetupEditorFiles(result jobSetupResult) []editorFile {
+	files := []editorFile{{path: result.TypesFile}}
+	if result.FusedTypesFile != "" {
+		note := "Fused not connected (stub)"
+		if result.FusedConnected {
+			note = countOf(result.FusedOperationCount, "Fused operation")
+		}
+		files = append(files, editorFile{result.FusedTypesFile, note})
+	}
+	if result.TSConfigCreated {
+		files = append(files, editorFile{result.TSConfigFile, "created"})
+	}
+	if result.JobTSConfigCreated {
+		files = append(files, editorFile{result.JobTSConfigFile, "created"})
+	}
+	return files
+}
+
 func (c client) jobSetup(ctx context.Context, projectDir string, options jobEditorOptions, jsonOut bool, out io.Writer) error {
 	wfDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultJobsDir)); err == nil && info.IsDir() {
@@ -119,21 +137,7 @@ func (c client) jobSetup(ctx context.Context, projectDir string, options jobEdit
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	files := []editorFile{{path: result.TypesFile}}
-	if result.FusedTypesFile != "" {
-		note := "Fused not connected (stub)"
-		if result.FusedConnected {
-			note = countOf(result.FusedOperationCount, "Fused operation")
-		}
-		files = append(files, editorFile{result.FusedTypesFile, note})
-	}
-	if result.TSConfigCreated {
-		files = append(files, editorFile{result.TSConfigFile, "created"})
-	}
-	if result.JobTSConfigCreated {
-		files = append(files, editorFile{result.JobTSConfigFile, "created"})
-	}
-	printEditorSetup(out, "@threadify/jobs", files)
+	printEditorSetup(out, "@threadify/jobs", jobSetupEditorFiles(result))
 	return nil
 }
 
@@ -166,85 +170,104 @@ func installJobEditorFiles(ctx context.Context, c *client, projectDir, wfDir str
 }
 
 func installJobEditorFilesWithOptions(ctx context.Context, c *client, projectDir, wfDir string, options jobEditorOptions) (jobSetupResult, error) {
-	refresh := options.refresh
 	sdkDir := filepath.Join(projectDir, ".threadify")
 	typesDir := filepath.Join(sdkDir, "types")
 	result := jobSetupResult{
 		TypesFile:    filepath.Join(sdkDir, "jobs.d.ts"),
 		TSConfigFile: filepath.Join(sdkDir, "jobs.tsconfig.json"),
 	}
-	_, err := os.Stat(result.TypesFile)
-	if err != nil && !os.IsNotExist(err) {
+	if err := jobInstallCoreTypes(ctx, c, sdkDir, options.refresh, &result); err != nil {
 		return result, err
 	}
-	if refresh || os.IsNotExist(err) {
-		types, etag := "", ""
-		source := "embedded"
-		if c != nil && c.base != "" {
-			if downloaded, dlEtag, dlErr := c.jobsSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
-				types = downloaded
-				etag = dlEtag
-				source = "engine"
-			}
-		}
-		if strings.TrimSpace(types) == "" {
-			types = embeddedJobsDTS
-			sum := sha256.Sum256([]byte(types))
-			etag = `"` + hex.EncodeToString(sum[:8]) + `"`
-			source = "embedded"
-		}
-		if err := os.MkdirAll(sdkDir, 0755); err != nil {
-			return result, err
-		}
-		result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), refresh)
-		if err != nil {
-			return result, err
-		}
-		if result.typesInstalled && etag != "" {
-			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "jobs-sdk.etag"), []byte(etag+"\n"), true); err != nil {
-				return result, err
-			}
-		}
-		result.ETag = etag
-		result.Source = source
-	} else {
-		result.Source = "existing"
-		if etag, err := os.ReadFile(filepath.Join(sdkDir, "jobs-sdk.etag")); err == nil {
-			result.ETag = strings.TrimSpace(string(etag))
-		}
+	if err := jobInstallFusedTypes(ctx, c, typesDir, options, &result); err != nil {
+		return result, err
 	}
 
-	// Nango uses the shared SDK types; it has no Fused operation schema to fetch.
-	if options.provider != "nango" {
-		result.FusedTypesFile = filepath.Join(typesDir, "fused-operations.d.ts")
-		if err := os.MkdirAll(typesDir, 0755); err != nil {
-			return result, err
-		}
-		_, fusedStatErr := os.Stat(result.FusedTypesFile)
-		if refresh || os.IsNotExist(fusedStatErr) {
-			fusedDTS := fallbackFusedOperationsDTS
-			if c != nil && c.base != "" && c.key != "" {
-				if info, fErr := c.fetchFusedOpenAPI(ctx, options.team); fErr == nil && strings.TrimSpace(info.Types) != "" {
-					fusedDTS = info.Types
-					result.FusedConnected = info.Connected
-					result.FusedAppName = info.AppName
-					result.FusedOperationCount = len(info.Operations)
-				}
-			}
-			if _, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), refresh); err != nil {
-				return result, err
-			}
-		}
-	}
-
-	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(jobEditorConfig), refresh)
+	var err error
+	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(jobEditorConfig), options.refresh)
 	if err != nil {
 		return result, err
 	}
-	_, _, _ = syncRulebookJobsTypes(ctx, c, projectDir, refresh)
+	_, _, _ = syncRulebookJobsTypes(ctx, c, projectDir, options.refresh)
 	ensureProjectTSConfigIncludesTypes(projectDir)
 	result.JobTSConfigFile, result.JobTSConfigCreated, err = installJobDirConfig(projectDir, wfDir, result.TypesFile)
 	return result, err
+}
+
+func jobInstallCoreTypes(ctx context.Context, c *client, sdkDir string, refresh bool, result *jobSetupResult) error {
+	_, err := os.Stat(result.TypesFile)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if refresh || os.IsNotExist(err) {
+		types, etag, source := jobResolveCoreTypes(ctx, c)
+		return jobWriteCoreTypes(sdkDir, types, etag, source, refresh, result)
+	}
+	result.Source = "existing"
+	if etag, rErr := os.ReadFile(filepath.Join(sdkDir, "jobs-sdk.etag")); rErr == nil {
+		result.ETag = strings.TrimSpace(string(etag))
+	}
+	return nil
+}
+
+func jobResolveCoreTypes(ctx context.Context, c *client) (types, etag, source string) {
+	if c != nil && c.base != "" {
+		if downloaded, dlEtag, dlErr := c.jobsSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
+			return downloaded, dlEtag, "engine"
+		}
+	}
+	types = embeddedJobsDTS
+	sum := sha256.Sum256([]byte(types))
+	return types, `"` + hex.EncodeToString(sum[:8]) + `"`, "embedded"
+}
+
+func jobWriteCoreTypes(sdkDir, types, etag, source string, refresh bool, result *jobSetupResult) error {
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		return err
+	}
+	var err error
+	result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), refresh)
+	if err != nil {
+		return err
+	}
+	if result.typesInstalled && etag != "" {
+		if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "jobs-sdk.etag"), []byte(etag+"\n"), true); err != nil {
+			return err
+		}
+	}
+	result.ETag = etag
+	result.Source = source
+	return nil
+}
+
+func jobInstallFusedTypes(ctx context.Context, c *client, typesDir string, options jobEditorOptions, result *jobSetupResult) error {
+	// Nango uses the shared SDK types; it has no Fused operation schema to fetch.
+	if options.provider == "nango" {
+		return nil
+	}
+	result.FusedTypesFile = filepath.Join(typesDir, "fused-operations.d.ts")
+	if err := os.MkdirAll(typesDir, 0755); err != nil {
+		return err
+	}
+	_, fusedStatErr := os.Stat(result.FusedTypesFile)
+	if !options.refresh && !os.IsNotExist(fusedStatErr) {
+		return nil
+	}
+	fusedDTS := jobResolveFusedTypes(ctx, c, options.team, result)
+	_, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), options.refresh)
+	return err
+}
+
+func jobResolveFusedTypes(ctx context.Context, c *client, team string, result *jobSetupResult) string {
+	if c != nil && c.base != "" && c.key != "" {
+		if info, fErr := c.fetchFusedOpenAPI(ctx, team); fErr == nil && strings.TrimSpace(info.Types) != "" {
+			result.FusedConnected = info.Connected
+			result.FusedAppName = info.AppName
+			result.FusedOperationCount = len(info.Operations)
+			return info.Types
+		}
+	}
+	return fallbackFusedOperationsDTS
 }
 
 // ensureProjectTSConfigIncludesTypes adds `.threadify/types` to an existing root `tsconfig.json`'s
@@ -280,44 +303,15 @@ func ensureProjectTSConfigIncludesTypes(projectDir string) {
 // never at project root, never over an existing file, and only in a folder
 // containing no non-job .ts/.js files.
 func installJobDirConfig(projectDir, wfDir, typesFile string) (string, bool, error) {
-	if wfDir == "" {
-		return "", false, nil
-	}
-	project, err := filepath.Abs(projectDir)
-	if err != nil {
+	dir, inside, err := resolveEditorSubdir(projectDir, wfDir)
+	if err != nil || !inside {
 		return "", false, err
 	}
-	dir, err := filepath.Abs(wfDir)
-	if err != nil {
+	hasOther, err := dirHasOtherScriptFiles(dir, ".job.ts")
+	if err != nil || hasOther {
 		return "", false, err
 	}
-	rel, err := filepath.Rel(project, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !os.IsNotExist(err) {
-		return "", false, err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".job.ts") {
-			continue
-		}
-		switch filepath.Ext(name) {
-		case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
-			return "", false, nil
-		}
-	}
-	absTypesFile, err := filepath.Abs(typesFile)
-	if err != nil {
-		return "", false, err
-	}
-	types, err := filepath.Rel(dir, absTypesFile)
-	if err != nil {
-		return "", false, err
-	}
-	typesDirRel, err := filepath.Rel(dir, filepath.Join(filepath.Dir(absTypesFile), "types"))
+	typesRel, typesDirRel, err := editorDirConfigPaths(dir, typesFile)
 	if err != nil {
 		return "", false, err
 	}
@@ -327,35 +321,12 @@ func installJobDirConfig(projectDir, wfDir, typesFile string) (string, bool, err
 	target := filepath.Join(dir, "tsconfig.json")
 	created, err := writeRuleEditorFile(
 		target,
-		[]byte(jobDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(typesDirRel)+"/**/*.d.ts")),
+		[]byte(jobDirEditorConfig(filepath.ToSlash(typesRel), filepath.ToSlash(typesDirRel)+"/**/*.d.ts")),
 		false,
 	)
 	return target, created, err
 }
 
 func jobEditorProjectDir(wfDir string) (string, error) {
-	start, err := filepath.Abs(wfDir)
-	if err != nil {
-		return "", err
-	}
-	for current := start; ; current = filepath.Dir(current) {
-		for _, marker := range []string{".threadify", ".git"} {
-			if _, err := os.Stat(filepath.Join(current, marker)); err == nil {
-				return current, nil
-			}
-		}
-		parent := filepath.Dir(current)
-		if filepath.Base(current) == "jobs" && filepath.Base(parent) == "threadify" {
-			return filepath.Dir(parent), nil
-		}
-		if parent == current {
-			break
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		if rel, err := filepath.Rel(cwd, start); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return cwd, nil
-		}
-	}
-	return start, nil
+	return editorProjectDir(wfDir, "jobs")
 }

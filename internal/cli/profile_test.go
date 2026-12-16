@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -541,4 +544,78 @@ export default profile("customers", { name: "Customers", refs: ["customer_id"] }
 `
 	require.Equal(t, "added", summarizeProfileDiff(noOverview, after).OverviewChange)
 	require.Equal(t, "removed", summarizeProfileDiff(before, noOverview).OverviewChange)
+}
+
+func TestProfilePullPathTraversalAndPartialLock(t *testing.T) {
+	t.Run("rejects unsafe path traversal remote slug", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "profiles")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"profileDefinition": map[string]any{
+						"profile": map[string]any{"id": "p1", "slug": "../evil", "name": "Evil", "latestVersion": 1},
+						"version": map[string]any{"version": 1, "slug": "../evil", "status": "live", "source": sampleCustomersProfileTS},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+		lock := profileLockFile{Version: 1, Profiles: map[string]profileLockEntry{}}
+		_, err := c.profilePullOne(context.Background(), "evil", 0, dir, true, &lock)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "unsafe remote name")
+		require.NoFileExists(t, filepath.Join(parent, "evil.profile.ts"))
+	})
+
+	t.Run("persists lock entry for succeeded item when later item fails", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch {
+			case strings.Contains(req.Query, "profileDefinitions("):
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"profileDefinitions": map[string]any{
+							"totalCount": 2,
+							"items":      []map[string]any{{"id": "p1", "slug": "customers"}, {"id": "p2", "slug": "broken"}},
+						},
+					},
+				})
+			case req.Variables["slug"] == "customers":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"profileDefinition": map[string]any{
+							"profile": map[string]any{"id": "p1", "slug": "customers", "name": "Customers", "latestVersion": 1},
+							"version": map[string]any{"version": 1, "slug": "customers", "status": "live", "source": sampleCustomersProfileTS},
+						},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"errors": []map[string]any{{"message": "boom on broken"}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+		var out bytes.Buffer
+		err := c.profilePull(context.Background(), "", 0, defaultProfilesDir, false, false, &out)
+		require.ErrorContains(t, err, "boom on broken")
+		require.FileExists(t, filepath.Join(defaultProfilesDir, "customers.profile.ts"))
+
+		lock, lockErr := readProfileLock(profileLockPath)
+		require.NoError(t, lockErr)
+		require.Contains(t, lock.Profiles, "customers")
+		require.Equal(t, 1, lock.Profiles["customers"].BaseVersion)
+	})
 }

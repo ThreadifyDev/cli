@@ -177,18 +177,57 @@ Rule commands automatically install missing editor types when connected.
 Use rule setup to refresh them explicitly. Add at least one rule or import before syncing.
 `
 
-// runRuleCommand executes `threadify rule <action> ...`.
-func runRuleCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
-	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		err := writeWrappedHelp(out, ruleHelp)
-		return err
-	}
+type ruleCommandFlags struct {
+	cf             clientFlags
+	jsonOut        bool
+	dir            string
+	version        int
+	against        int
+	publish        bool
+	yes            bool
+	force          bool
+	team           string
+	privateSharing bool
+	teamsFlagSet   bool
+	teamsSharing   string
+	engineSharing  bool
+	depMessage     string
+	depDate        string
+	depRemove      bool
+	rulebook       string
+	refs           []string
+	step           string
+	tag            string
+	status         string
+	since          string
+	until          string
+	limit          int
+	failOn         string
+	pos            []string
+}
+
+func ruleValidAction(action string) bool {
 	switch action {
 	case "init", "setup", "pull", "diff", "test", "sync", "share", "deprecate", "delete":
+		return true
 	default:
-		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
+		return false
 	}
+}
 
+func ruleVisitedFlags(f *flag.FlagSet) (teamSet, teamsSet bool) {
+	f.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "team":
+			teamSet = true
+		case "teams":
+			teamsSet = true
+		}
+	})
+	return teamSet, teamsSet
+}
+
+func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommandFlags, bool, error) {
 	f := flag.NewFlagSet("threadify rule "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	cf := clientFlags{timeout: 60 * time.Second}
@@ -224,147 +263,221 @@ func runRuleCommand(ctx context.Context, action string, args []string, in io.Rea
 	// and `rule sync --publish file.ts` parse cleanly with Go's flag package.
 	reordered, err := reorderRuleFlags(f, args)
 	if err != nil {
-		return err
+		return ruleCommandFlags{}, false, err
 	}
 	if err := f.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return ruleCommandFlags{}, true, nil
 		}
-		return err
+		return ruleCommandFlags{}, false, err
 	}
 	if cf.timeout <= 0 {
-		return fmt.Errorf("timeout must be positive")
+		return ruleCommandFlags{}, false, fmt.Errorf("timeout must be positive")
 	}
-	teamSet := false
-	teamsFlagSet := false
-	f.Visit(func(fl *flag.Flag) {
-		switch fl.Name {
-		case "team":
-			teamSet = true
-		case "teams":
-			teamsFlagSet = true
-		}
-	})
+	teamSet, teamsFlagSet := ruleVisitedFlags(f)
 	if teamSet && action != "sync" {
-		return fmt.Errorf("--team is only supported by `threadify rule sync`")
+		return ruleCommandFlags{}, false, fmt.Errorf("--team is only supported by `threadify rule sync`")
 	}
-	pos := f.Args()
+	return ruleCommandFlags{
+		cf:             cf,
+		jsonOut:        *jsonOut,
+		dir:            *dir,
+		version:        *version,
+		against:        *against,
+		publish:        *publish,
+		yes:            *yes || *yesShort,
+		force:          *force,
+		team:           *team,
+		privateSharing: *privateSharing,
+		teamsFlagSet:   teamsFlagSet,
+		teamsSharing:   *teamsSharing,
+		engineSharing:  *engineSharing,
+		depMessage:     *depMessage,
+		depDate:        *depDate,
+		depRemove:      *depRemove,
+		rulebook:       *rulebook,
+		refs:           refs,
+		step:           *step,
+		tag:            *tag,
+		status:         *status,
+		since:          *since,
+		until:          *until,
+		limit:          *limit,
+		failOn:         *failOn,
+		pos:            f.Args(),
+	}, false, nil
+}
 
-	if action == "init" {
-		if len(pos) != 1 {
-			return fmt.Errorf("rule init requires a name, for example: threadify rule init checkout")
-		}
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultRulebooksDir
-		}
-		if err := ruleInit(pos[0], targetDir, *jsonOut, out); err != nil {
-			return err
-		}
-		// Scaffolding remains usable before login or with an unavailable Engine.
-		var connected *client
-		if c, err := resolveClient(cf); err == nil {
-			connected = &c
-		}
-		autoRuleSetup(ctx, connected, targetDir, stderr)
-		return nil
+func ruleRunInit(ctx context.Context, opts ruleCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("rule init requires a name, for example: threadify rule init checkout")
 	}
-
-	c, err := resolveClient(cf)
-	if err != nil {
+	targetDir := defaultDir(opts.dir, defaultRulebooksDir)
+	if err := ruleInit(opts.pos[0], targetDir, opts.jsonOut, out); err != nil {
 		return err
 	}
+	// Scaffolding remains usable before login or with an unavailable Engine.
+	var connected *client
+	if c, err := resolveClient(opts.cf); err == nil {
+		connected = &c
+	}
+	autoRuleSetup(ctx, connected, targetDir, stderr)
+	return nil
+}
 
+func (c client) ruleRunPullAction(ctx context.Context, opts ruleCommandFlags, out, stderr io.Writer) error {
+	targetDir := defaultDir(opts.dir, defaultRulebooksDir)
+	name := ""
+	if len(opts.pos) > 0 {
+		name = opts.pos[0]
+	}
+	if len(opts.pos) > 1 {
+		return fmt.Errorf("rule pull accepts at most one rulebook name")
+	}
+	autoRuleSetup(ctx, &c, targetDir, stderr)
+	return c.rulePull(ctx, name, opts.version, targetDir, opts.force, opts.jsonOut, out)
+}
+
+func (c client) ruleRunDiffAction(ctx context.Context, opts ruleCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) == 1 {
+		autoRuleSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
+	} else if len(opts.pos) == 2 {
+		autoRuleSetup(ctx, &c, ".", stderr)
+	}
+	return c.ruleDiff(ctx, opts.pos, opts.against, opts.jsonOut, out)
+}
+
+func (c client) ruleRunTestAction(ctx context.Context, opts ruleCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("rule test requires a .rulebook.ts file path")
+	}
+	autoRuleSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
+	warnUnknownTriggeredJobs(ctx, &c, opts.pos[0], opts.jsonOut, stderr)
+	return c.ruleTest(ctx, opts.pos[0], ruleTestOpts{
+		Rulebook: opts.rulebook,
+		Refs:     opts.refs,
+		Step:     opts.step,
+		Tag:      opts.tag,
+		Status:   opts.status,
+		Since:    opts.since,
+		Until:    opts.until,
+		Limit:    opts.limit,
+		Against:  opts.against,
+		FailOn:   opts.failOn,
+		JSONOut:  opts.jsonOut,
+	}, out)
+}
+
+func (c client) ruleRunSyncAction(ctx context.Context, opts ruleCommandFlags, in io.Reader, out, stderr io.Writer) error {
+	if len(opts.pos) > 1 {
+		return fmt.Errorf("rule sync takes one .rulebook.ts file or a folder of rulebooks")
+	}
+	target := defaultRulebooksDir
+	if len(opts.pos) == 1 {
+		target = opts.pos[0]
+	}
+	if isDir(target) {
+		autoRuleSetup(ctx, &c, target, stderr)
+		return c.ruleSyncFolder(ctx, target, opts.publish, opts.yes, opts.force, opts.jsonOut, opts.team, opts.failOn, in, out)
+	}
+	autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
+	warnUnknownTriggeredJobs(ctx, &c, target, opts.jsonOut, stderr)
+	return c.ruleSync(ctx, target, opts.publish, opts.yes, opts.force, opts.jsonOut, opts.team, opts.failOn, in, out)
+}
+
+func (c client) ruleRunShareAction(ctx context.Context, opts ruleCommandFlags, in io.Reader, out io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("usage: threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]")
+	}
+	return c.ruleShare(ctx, opts.pos[0], opts.privateSharing, opts.teamsFlagSet, opts.teamsSharing, opts.engineSharing, opts.yes, opts.jsonOut, in, out)
+}
+
+func (c client) ruleRunDeprecateAction(ctx context.Context, opts ruleCommandFlags, out io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("usage: threadify rule deprecate <name> (--message \"...\" [--date YYYY-MM-DD] | --remove) [--json]")
+	}
+	return c.ruleDeprecate(ctx, opts.pos[0], opts.depMessage, opts.depDate, opts.depRemove, opts.jsonOut, out)
+}
+
+func (c client) ruleRunDeleteAction(ctx context.Context, opts ruleCommandFlags, in io.Reader, out io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("usage: threadify rule delete <name> [--version N] [--yes] [--json]")
+	}
+	return c.ruleDelete(ctx, opts.pos[0], opts.version, opts.yes, opts.jsonOut, in, out)
+}
+
+func (c client) ruleDispatchAction(ctx context.Context, action string, opts ruleCommandFlags, in io.Reader, out, stderr io.Writer) error {
 	switch action {
 	case "setup":
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = "."
-		}
-		return c.ruleSetup(ctx, targetDir, *jsonOut, out)
+		return c.ruleSetup(ctx, defaultDir(opts.dir, "."), opts.jsonOut, out)
 	case "pull":
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultRulebooksDir
-		}
-		name := ""
-		if len(pos) > 0 {
-			name = pos[0]
-		}
-		if len(pos) > 1 {
-			return fmt.Errorf("rule pull accepts at most one rulebook name")
-		}
-		autoRuleSetup(ctx, &c, targetDir, stderr)
-		return c.rulePull(ctx, name, *version, targetDir, *force, *jsonOut, out)
+		return c.ruleRunPullAction(ctx, opts, out, stderr)
 	case "diff":
-		if len(pos) == 1 {
-			autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		} else if len(pos) == 2 {
-			autoRuleSetup(ctx, &c, ".", stderr)
-		}
-		return c.ruleDiff(ctx, pos, *against, *jsonOut, out)
+		return c.ruleRunDiffAction(ctx, opts, out, stderr)
 	case "test":
-		if len(pos) != 1 {
-			return fmt.Errorf("rule test requires a .rulebook.ts file path")
-		}
-		autoRuleSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		warnUnknownTriggeredJobs(ctx, &c, pos[0], *jsonOut, stderr)
-		return c.ruleTest(ctx, pos[0], ruleTestOpts{
-			Rulebook: *rulebook,
-			Refs:     refs,
-			Step:     *step,
-			Tag:      *tag,
-			Status:   *status,
-			Since:    *since,
-			Until:    *until,
-			Limit:    *limit,
-			Against:  *against,
-			FailOn:   *failOn,
-			JSONOut:  *jsonOut,
-		}, out)
+		return c.ruleRunTestAction(ctx, opts, out, stderr)
 	case "sync":
-		if len(pos) > 1 {
-			return fmt.Errorf("rule sync takes one .rulebook.ts file or a folder of rulebooks")
-		}
-		target := defaultRulebooksDir
-		if len(pos) == 1 {
-			target = pos[0]
-		}
-		confirmed := *yes || *yesShort
-		if isDir(target) {
-			autoRuleSetup(ctx, &c, target, stderr)
-			return c.ruleSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
-		}
-		autoRuleSetup(ctx, &c, filepath.Dir(target), stderr)
-		warnUnknownTriggeredJobs(ctx, &c, target, *jsonOut, stderr)
-		return c.ruleSync(ctx, target, *publish, confirmed, *force, *jsonOut, *team, *failOn, in, out)
+		return c.ruleRunSyncAction(ctx, opts, in, out, stderr)
 	case "share":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]")
-		}
-		return c.ruleShare(ctx, pos[0], *privateSharing, teamsFlagSet, *teamsSharing, *engineSharing, *yes || *yesShort, *jsonOut, in, out)
+		return c.ruleRunShareAction(ctx, opts, in, out)
 	case "deprecate":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: threadify rule deprecate <name> (--message \"...\" [--date YYYY-MM-DD] | --remove) [--json]")
-		}
-		return c.ruleDeprecate(ctx, pos[0], *depMessage, *depDate, *depRemove, *jsonOut, out)
+		return c.ruleRunDeprecateAction(ctx, opts, out)
 	case "delete":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: threadify rule delete <name> [--version N] [--yes] [--json]")
-		}
-		return c.ruleDelete(ctx, pos[0], *version, *yes || *yesShort, *jsonOut, in, out)
+		return c.ruleRunDeleteAction(ctx, opts, in, out)
 	default:
 		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
 	}
 }
 
+// runRuleCommand executes `threadify rule <action> ...`.
+func runRuleCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
+	if isHelpAction(action) {
+		return writeWrappedHelp(out, ruleHelp)
+	}
+	if !ruleValidAction(action) {
+		return fmt.Errorf("unknown rule subcommand %q; run `threadify rule help`", action)
+	}
+	opts, shownHelp, err := ruleParseFlags(action, args, stderr)
+	if err != nil {
+		return err
+	}
+	if shownHelp {
+		return nil
+	}
+	if action == "init" {
+		return ruleRunInit(ctx, opts, out, stderr)
+	}
+	c, err := resolveClient(opts.cf)
+	if err != nil {
+		return err
+	}
+	return c.ruleDispatchAction(ctx, action, opts, in, out, stderr)
+}
+
+func ruleIsBoolFlag(fl *flag.Flag) bool {
+	bf, ok := fl.Value.(interface{ IsBoolFlag() bool })
+	return ok && bf.IsBoolFlag()
+}
+
+func ruleFlagTakesValue(f *flag.FlagSet, token string) bool {
+	if len(token) < 2 || token[0] != '-' {
+		return false
+	}
+	raw := strings.TrimPrefix(token[1:], "-")
+	if raw == "" || strings.ContainsAny(raw[:1], "-=") {
+		return false
+	}
+	name, _, hasEq := strings.Cut(raw, "=")
+	if hasEq || name == "h" || name == "help" {
+		return false
+	}
+	fl := f.Lookup(name)
+	return fl != nil && !ruleIsBoolFlag(fl)
+}
+
 // reorderRuleFlags moves flag tokens ahead of positional arguments so users can
 // write `threadify rule sync refunds.rulebook.ts --publish` naturally.
 func reorderRuleFlags(f *flag.FlagSet, args []string) ([]string, error) {
-	isBoolFlag := func(fl *flag.Flag) bool {
-		bf, ok := fl.Value.(interface{ IsBoolFlag() bool })
-		return ok && bf.IsBoolFlag()
-	}
 	var flagsPart, posPart []string
 	hasDashDash := false
 	for i := 0; i < len(args); i++ {
@@ -374,31 +487,19 @@ func reorderRuleFlags(f *flag.FlagSet, args []string) ([]string, error) {
 			posPart = append(posPart, args[i+1:]...)
 			break
 		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			flagsPart = append(flagsPart, a)
-			raw := a[1:]
-			if strings.HasPrefix(raw, "-") {
-				raw = raw[1:]
-			}
-			if raw == "" || raw[0] == '-' || raw[0] == '=' {
-				continue
-			}
-			name, _, hasEq := strings.Cut(raw, "=")
-			if hasEq || name == "h" || name == "help" {
-				continue
-			}
-			fl := f.Lookup(name)
-			if fl == nil || isBoolFlag(fl) {
-				continue
-			}
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("flag needs an argument: %s", a)
-			}
-			flagsPart = append(flagsPart, args[i+1])
-			i++
-		} else {
+		if !strings.HasPrefix(a, "-") || len(a) <= 1 {
 			posPart = append(posPart, a)
+			continue
 		}
+		flagsPart = append(flagsPart, a)
+		if !ruleFlagTakesValue(f, a) {
+			continue
+		}
+		if i+1 >= len(args) {
+			return nil, fmt.Errorf("flag needs an argument: %s", a)
+		}
+		flagsPart = append(flagsPart, args[i+1])
+		i++
 	}
 	if len(posPart) > 0 || hasDashDash {
 		flagsPart = append(flagsPart, "--")
@@ -407,67 +508,70 @@ func reorderRuleFlags(f *flag.FlagSet, args []string) ([]string, error) {
 	return flagsPart, nil
 }
 
-func (c client) rulePull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
-	lock, err := readRulebookLock(rulebookLockPath)
-	if err != nil {
-		return err
-	}
-	var names []string
+type rulePulledItem struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Status  string `json:"status"`
+	File    string `json:"file"`
+}
+
+func (c client) ruleResolvePullNames(ctx context.Context, name string) ([]string, error) {
 	if name != "" {
-		names = []string{name}
-	} else {
-		names, err = c.rulebookNames(ctx)
-		if err != nil {
-			return err
-		}
+		return []string{name}, nil
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
+	return c.rulebookNames(ctx)
+}
+
+func ruleCheckLocalPullConflict(target, remoteSource string, force bool, lock rulebookLockFile, name string) error {
+	if force {
+		return nil
 	}
-	type pulledItem struct {
-		Name    string `json:"name"`
-		Version int    `json:"version"`
-		Status  string `json:"status"`
-		File    string `json:"file"`
+	existingBytes, err := os.ReadFile(target)
+	if err != nil {
+		return nil
 	}
-	var pulled []pulledItem
-	for _, n := range names {
-		detail, err := c.fetchRulebookVersion(ctx, n, version, "")
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dir, detail.Rulebook.Name+".rulebook.ts")
-		if existingBytes, err := os.ReadFile(target); err == nil && !force {
-			if prev, ok := lock.Rulebooks[detail.Rulebook.Name]; ok {
-				if hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != detail.Version.Source {
-					return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
-				}
-			}
-		}
-		source := detail.Version.Source
-		if !strings.HasSuffix(source, "\n") {
-			source += "\n"
-		}
-		if err := os.WriteFile(target, []byte(source), 0644); err != nil {
-			return err
-		}
-		lock.Rulebooks[detail.Rulebook.Name] = rulebookLockEntry{
-			Name:        detail.Rulebook.Name,
-			File:        target,
-			BaseVersion: detail.Version.Version,
-			ContentHash: hashText(source),
-			SyncedAt:    time.Now().UTC(),
-		}
-		pulled = append(pulled, pulledItem{
-			Name:    detail.Rulebook.Name,
-			Version: detail.Version.Version,
-			Status:  detail.Version.Status,
-			File:    target,
-		})
+	prev, ok := lock.Rulebooks[name]
+	if ok && hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != remoteSource {
+		return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
 	}
-	if err := writeRulebookLock(rulebookLockPath, lock); err != nil {
-		return err
+	return nil
+}
+
+func (c client) rulePullOne(ctx context.Context, n string, version int, dir string, force bool, lock *rulebookLockFile) (rulePulledItem, error) {
+	detail, err := c.fetchRulebookVersion(ctx, n, version, "")
+	if err != nil {
+		return rulePulledItem{}, err
 	}
+	target, err := safePullTarget(dir, detail.Rulebook.Name, ".rulebook.ts")
+	if err != nil {
+		return rulePulledItem{}, err
+	}
+	source := detail.Version.Source
+	if !strings.HasSuffix(source, "\n") {
+		source += "\n"
+	}
+	if err := ruleCheckLocalPullConflict(target, source, force, *lock, detail.Rulebook.Name); err != nil {
+		return rulePulledItem{}, err
+	}
+	if err := os.WriteFile(target, []byte(source), 0644); err != nil {
+		return rulePulledItem{}, err
+	}
+	lock.Rulebooks[detail.Rulebook.Name] = rulebookLockEntry{
+		Name:        detail.Rulebook.Name,
+		File:        target,
+		BaseVersion: detail.Version.Version,
+		ContentHash: hashText(source),
+		SyncedAt:    time.Now().UTC(),
+	}
+	return rulePulledItem{
+		Name:    detail.Rulebook.Name,
+		Version: detail.Version.Version,
+		Status:  detail.Version.Status,
+		File:    target,
+	}, nil
+}
+
+func rulePrintPulled(out io.Writer, pulled []rulePulledItem, jsonOut bool) error {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
@@ -481,86 +585,134 @@ func (c client) rulePull(ctx context.Context, name string, version int, dir stri
 	return nil
 }
 
+func (c client) rulePull(ctx context.Context, name string, version int, dir string, force, jsonOut bool, out io.Writer) error {
+	lock, err := readRulebookLock(rulebookLockPath)
+	if err != nil {
+		return err
+	}
+	names, err := c.ruleResolvePullNames(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	var pulled []rulePulledItem
+	for _, n := range names {
+		item, err := c.rulePullOne(ctx, n, version, dir, force, &lock)
+		if err != nil {
+			if len(pulled) > 0 {
+				_ = writeRulebookLock(rulebookLockPath, lock)
+			}
+			return err
+		}
+		pulled = append(pulled, item)
+	}
+	if err := writeRulebookLock(rulebookLockPath, lock); err != nil {
+		return err
+	}
+	return rulePrintPulled(out, pulled, jsonOut)
+}
+
+func (c client) ruleLoadVersionDiffPair(ctx context.Context, refA, refB string) (diffPair, error) {
+	nameA, verA, err := parseVersionRef(refA)
+	if err != nil {
+		return diffPair{}, err
+	}
+	nameB, verB, err := parseVersionRef(refB)
+	if err != nil {
+		return diffPair{}, err
+	}
+	detA, err := c.fetchRulebookVersion(ctx, nameA, verA, "")
+	if err != nil {
+		return diffPair{}, err
+	}
+	detB, err := c.fetchRulebookVersion(ctx, nameB, verB, "")
+	if err != nil {
+		return diffPair{}, err
+	}
+	return diffPair{
+		aLabel:  fmt.Sprintf("%s@v%d (%s)", detA.Rulebook.Name, detA.Version.Version, detA.Version.Status),
+		bLabel:  fmt.Sprintf("%s@v%d (%s)", detB.Rulebook.Name, detB.Version.Version, detB.Version.Status),
+		aSource: detA.Version.Source,
+		bSource: detB.Version.Source,
+	}, nil
+}
+
+func (c client) ruleLoadLocalDiffPair(ctx context.Context, filePath string, against int) (diffPair, error) {
+	local, err := compileRulebookFile(filePath)
+	if err != nil {
+		return diffPair{}, err
+	}
+	if local.Name == "" {
+		return diffPair{}, fmt.Errorf("could not determine rulebook name from %s", filePath)
+	}
+	remote, err := diffBase(ctx, local.Name, against, c.fetchRulebookVersion)
+	if err != nil {
+		return diffPair{}, err
+	}
+	pair := diffPair{
+		aLabel:  fmt.Sprintf("%s (not on Engine)", local.Name),
+		bLabel:  filePath + " (local)",
+		bSource: local.Source,
+	}
+	if remote != nil {
+		pair.aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Rulebook.Name, remote.Version.Version, remote.Version.Status)
+		pair.aSource = remote.Version.Source
+	}
+	return pair, nil
+}
+
+func rulePrintDiffSummary(out io.Writer, summary ruleDiffSummary) {
+	rows := []struct {
+		prefix string
+		items  []string
+	}{
+		{"Rules added:     ", summary.RulesAdded},
+		{"Rules removed:   ", summary.RulesRemoved},
+		{"Imports added:   ", summary.ImportsAdded},
+		{"Imports removed: ", summary.ImportsRemoved},
+		{"Imports changed: ", summary.ImportsChanged},
+	}
+	for _, row := range rows {
+		if len(row.items) > 0 {
+			fmt.Fprintf(out, "%s%s\n", row.prefix, strings.Join(row.items, ", "))
+		}
+	}
+}
+
 func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {
 	if len(pos) == 0 || len(pos) > 2 {
 		return fmt.Errorf("usage: threadify rule diff <file> [--against N]  OR  threadify rule diff <name@v1> <name@v2>")
 	}
 
-	var aLabel, bLabel, aSource, bSource string
+	var pair diffPair
+	var err error
 	if len(pos) == 2 {
-		nameA, verA, err := parseVersionRef(pos[0])
-		if err != nil {
-			return err
-		}
-		nameB, verB, err := parseVersionRef(pos[1])
-		if err != nil {
-			return err
-		}
-		detA, err := c.fetchRulebookVersion(ctx, nameA, verA, "")
-		if err != nil {
-			return err
-		}
-		detB, err := c.fetchRulebookVersion(ctx, nameB, verB, "")
-		if err != nil {
-			return err
-		}
-		aLabel = fmt.Sprintf("%s@v%d (%s)", detA.Rulebook.Name, detA.Version.Version, detA.Version.Status)
-		bLabel = fmt.Sprintf("%s@v%d (%s)", detB.Rulebook.Name, detB.Version.Version, detB.Version.Status)
-		aSource = detA.Version.Source
-		bSource = detB.Version.Source
+		pair, err = c.ruleLoadVersionDiffPair(ctx, pos[0], pos[1])
 	} else {
-		local, err := compileRulebookFile(pos[0])
-		if err != nil {
-			return err
-		}
-		if local.Name == "" {
-			return fmt.Errorf("could not determine rulebook name from %s", pos[0])
-		}
-		remote, err := diffBase(ctx, local.Name, against, c.fetchRulebookVersion)
-		if err != nil {
-			return err
-		}
-		if remote == nil {
-			aLabel = fmt.Sprintf("%s (not on Engine)", local.Name)
-			aSource = ""
-		} else {
-			aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Rulebook.Name, remote.Version.Version, remote.Version.Status)
-			aSource = remote.Version.Source
-		}
-		bLabel = pos[0] + " (local)"
-		bSource = local.Source
+		pair, err = c.ruleLoadLocalDiffPair(ctx, pos[0], against)
+	}
+	if err != nil {
+		return err
 	}
 
-	summary := summarizeRuleDiff(aSource, bSource)
-	diffText := unifiedDiff(aLabel, bLabel, aSource, bSource)
+	summary := summarizeRuleDiff(pair.aSource, pair.bSource)
+	diffText := unifiedDiff(pair.aLabel, pair.bLabel, pair.aSource, pair.bSource)
 	if jsonOut {
 		return encodeJSON(out, map[string]any{
-			"from":    aLabel,
-			"to":      bLabel,
+			"from":    pair.aLabel,
+			"to":      pair.bLabel,
 			"changed": diffText != "",
 			"summary": summary,
 			"diff":    diffText,
 		})
 	}
 	if diffText == "" {
-		fmt.Fprintf(out, "No changes between %s and %s.\n", aLabel, bLabel)
+		fmt.Fprintf(out, "No changes between %s and %s.\n", pair.aLabel, pair.bLabel)
 		return nil
 	}
-	if len(summary.RulesAdded) > 0 {
-		fmt.Fprintf(out, "Rules added:     %s\n", strings.Join(summary.RulesAdded, ", "))
-	}
-	if len(summary.RulesRemoved) > 0 {
-		fmt.Fprintf(out, "Rules removed:   %s\n", strings.Join(summary.RulesRemoved, ", "))
-	}
-	if len(summary.ImportsAdded) > 0 {
-		fmt.Fprintf(out, "Imports added:   %s\n", strings.Join(summary.ImportsAdded, ", "))
-	}
-	if len(summary.ImportsRemoved) > 0 {
-		fmt.Fprintf(out, "Imports removed: %s\n", strings.Join(summary.ImportsRemoved, ", "))
-	}
-	if len(summary.ImportsChanged) > 0 {
-		fmt.Fprintf(out, "Imports changed: %s\n", strings.Join(summary.ImportsChanged, ", "))
-	}
+	rulePrintDiffSummary(out, summary)
 	fmt.Fprint(out, diffText)
 	return nil
 }
@@ -579,6 +731,137 @@ type ruleTestOpts struct {
 	JSONOut  bool
 }
 
+type ruleRefFilter struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+func ruleParseTestRefs(refs []string) ([]ruleRefFilter, error) {
+	var parsed []ruleRefFilter
+	for _, r := range refs {
+		k, v, ok := strings.Cut(r, "=")
+		if !ok || strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("invalid --ref %q (expected key=value)", r)
+		}
+		parsed = append(parsed, ruleRefFilter{Key: strings.TrimSpace(k), Value: strings.TrimSpace(v)})
+	}
+	return parsed, nil
+}
+
+func ruleClampTestLimit(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	if limit > 500 {
+		return 500
+	}
+	return limit
+}
+
+func ruleBuildTestSelectors(opts ruleTestOpts) (map[string]any, error) {
+	parsedRefs, err := ruleParseTestRefs(opts.Refs)
+	if err != nil {
+		return nil, err
+	}
+	selectors := map[string]any{
+		"rulebook": opts.Rulebook,
+		"refs":     parsedRefs,
+		"step":     opts.Step,
+		"tag":      opts.Tag,
+		"status":   opts.Status,
+		"limit":    ruleClampTestLimit(opts.Limit),
+	}
+	if opts.Since != "" {
+		t, err := parseSinceFlag(opts.Since, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		selectors["since"] = t.Format(time.RFC3339)
+	}
+	if opts.Until != "" {
+		t, err := time.Parse(time.RFC3339, opts.Until)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --until %q (expected RFC3339 timestamp)", opts.Until)
+		}
+		selectors["until"] = t.Format(time.RFC3339)
+	}
+	return selectors, nil
+}
+
+func ruleFormatOverridesList(overrides map[string]map[string]string) []map[string]any {
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	list := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		list = append(list, map[string]any{"name": name, "compiled": overrides[name]["compiled"]})
+	}
+	return list
+}
+
+func rulePrintBacktestSummary(out io.Writer, resp backtestRespDTO) {
+	if resp.ThreadsEvaluated == 0 {
+		fmt.Fprintf(out, "%s: no threads matched, nothing to backtest\n", resp.Rulebook)
+	} else {
+		fmt.Fprintf(out, "%s: %d of %s would pass, %d would fail\n",
+			resp.Rulebook, resp.WouldPass, countOf(resp.ThreadsEvaluated, "thread"), resp.WouldFail)
+	}
+	if resp.BaselineVersion != nil {
+		if resp.NewViolations == 0 && resp.ResolvedViolations == 0 {
+			fmt.Fprintf(out, "  Same as v%d: no new or resolved violations (%d unchanged)\n",
+				*resp.BaselineVersion, resp.UnchangedViolations)
+		} else {
+			fmt.Fprintf(out, "  Against v%d: %d new, %d resolved, %d unchanged violations\n",
+				*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
+		}
+	} else {
+		fmt.Fprintf(out, "  No live version to compare with: %s in total\n", countOf(resp.CandidateViolations, "violation"))
+	}
+	if len(resp.OverridesUsed) > 0 {
+		fmt.Fprintf(out, "  Using local imports: %s\n", strings.Join(resp.OverridesUsed, ", "))
+	}
+	for _, w := range resp.Warnings {
+		fmt.Fprintf(out, "Warning: %s\n", w)
+	}
+}
+
+func rulePrintBacktestExamples(out io.Writer, examples []backtestExampleDTO) {
+	changed := 0
+	for _, ex := range examples {
+		if len(ex.Added) == 0 && len(ex.Resolved) == 0 {
+			continue
+		}
+		if changed == 0 {
+			fmt.Fprintln(out, "\nThreads that change")
+		}
+		changed++
+		fmt.Fprintf(out, "  %s  %s  +%d new  -%d resolved\n", shortID(ex.ThreadID), ex.Status, len(ex.Added), len(ex.Resolved))
+		for _, v := range ex.Added {
+			sev := ""
+			if v.Severity != "" {
+				sev = "[" + v.Severity + "] "
+			}
+			fmt.Fprintf(out, "    + %s%s on %s: %s\n", sev, v.Rule, v.Step, v.Message)
+		}
+	}
+}
+
+func ruleCheckTestFailOn(failOn string, resp backtestRespDTO) error {
+	if failOn == "" {
+		return nil
+	}
+	tripped, msg, err := evaluateFailOn(failOn, resp)
+	if err != nil {
+		return err
+	}
+	if tripped {
+		return errors.New(msg)
+	}
+	return nil
+}
+
 func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts, out io.Writer) error {
 	compiled, err := compileRulebookFile(filePath)
 	if err != nil {
@@ -592,56 +875,9 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		return err
 	}
 
-	type refFilter struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	}
-	var parsedRefs []refFilter
-	for _, r := range opts.Refs {
-		k, v, ok := strings.Cut(r, "=")
-		if !ok || strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
-			return fmt.Errorf("invalid --ref %q (expected key=value)", r)
-		}
-		parsedRefs = append(parsedRefs, refFilter{Key: strings.TrimSpace(k), Value: strings.TrimSpace(v)})
-	}
-
-	var sinceTime, untilTime *time.Time
-	if opts.Since != "" {
-		t, err := parseSinceFlag(opts.Since, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		sinceTime = &t
-	}
-	if opts.Until != "" {
-		t, err := time.Parse(time.RFC3339, opts.Until)
-		if err != nil {
-			return fmt.Errorf("invalid --until %q (expected RFC3339 timestamp)", opts.Until)
-		}
-		untilTime = &t
-	}
-
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 500 {
-		limit = 500
-	}
-
-	selectors := map[string]any{
-		"rulebook": opts.Rulebook,
-		"refs":     parsedRefs,
-		"step":     opts.Step,
-		"tag":      opts.Tag,
-		"status":   opts.Status,
-		"limit":    limit,
-	}
-	if sinceTime != nil {
-		selectors["since"] = sinceTime.Format(time.RFC3339)
-	}
-	if untilTime != nil {
-		selectors["until"] = untilTime.Format(time.RFC3339)
+	selectors, err := ruleBuildTestSelectors(opts)
+	if err != nil {
+		return err
 	}
 	input := map[string]any{
 		"compiled":  compiled.Compiled,
@@ -652,16 +888,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		input["againstVersion"] = opts.Against
 	}
 	if len(overrides) > 0 {
-		names := make([]string, 0, len(overrides))
-		for name := range overrides {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		list := make([]map[string]any, 0, len(names))
-		for _, name := range names {
-			list = append(list, map[string]any{"name": name, "compiled": overrides[name]["compiled"]})
-		}
-		input["overrides"] = list
+		input["overrides"] = ruleFormatOverridesList(overrides)
 	}
 
 	resp, err := c.rulebookTest(ctx, input)
@@ -674,118 +901,69 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 			return err
 		}
 	} else {
-		if resp.ThreadsEvaluated == 0 {
-			fmt.Fprintf(out, "%s: no threads matched, nothing to backtest\n", resp.Rulebook)
-		} else {
-			fmt.Fprintf(out, "%s: %d of %s would pass, %d would fail\n",
-				resp.Rulebook, resp.WouldPass, countOf(resp.ThreadsEvaluated, "thread"), resp.WouldFail)
-		}
-		if resp.BaselineVersion != nil {
-			if resp.NewViolations == 0 && resp.ResolvedViolations == 0 {
-				fmt.Fprintf(out, "  Same as v%d: no new or resolved violations (%d unchanged)\n",
-					*resp.BaselineVersion, resp.UnchangedViolations)
-			} else {
-				fmt.Fprintf(out, "  Against v%d: %d new, %d resolved, %d unchanged violations\n",
-					*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
-			}
-		} else {
-			fmt.Fprintf(out, "  No live version to compare with: %s in total\n", countOf(resp.CandidateViolations, "violation"))
-		}
-		if len(resp.OverridesUsed) > 0 {
-			fmt.Fprintf(out, "  Using local imports: %s\n", strings.Join(resp.OverridesUsed, ", "))
-		}
-		for _, w := range resp.Warnings {
-			fmt.Fprintf(out, "Warning: %s\n", w)
-		}
-		changed := 0
-		for _, ex := range resp.Examples {
-			if len(ex.Added) == 0 && len(ex.Resolved) == 0 {
-				continue
-			}
-			if changed == 0 {
-				fmt.Fprintln(out, "\nThreads that change")
-			}
-			changed++
-			fmt.Fprintf(out, "  %s  %s  +%d new  -%d resolved\n", shortID(ex.ThreadID), ex.Status, len(ex.Added), len(ex.Resolved))
-			for _, v := range ex.Added {
-				sev := ""
-				if v.Severity != "" {
-					sev = "[" + v.Severity + "] "
-				}
-				fmt.Fprintf(out, "    + %s%s on %s: %s\n", sev, v.Rule, v.Step, v.Message)
-			}
+		rulePrintBacktestSummary(out, resp)
+		rulePrintBacktestExamples(out, resp.Examples)
+	}
+	return ruleCheckTestFailOn(opts.FailOn, resp)
+}
+
+func rulePrintReachWarning(out io.Writer, name string, reach rulebookReachDTO) {
+	if reach.HiddenImporters > 0 {
+		fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned, %d hidden in other team(s).\n",
+			name, len(reach.FollowingLatest), len(reach.Pinned), reach.HiddenImporters)
+	} else {
+		fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned.\n",
+			name, len(reach.FollowingLatest), len(reach.Pinned))
+	}
+	for _, imp := range reach.FollowingLatest {
+		fmt.Fprintf(out, "  - %s (v%d, follows latest)\n", imp.Name, imp.Version)
+	}
+	for _, imp := range reach.Pinned {
+		if imp.PinnedVersion != nil {
+			fmt.Fprintf(out, "  - %s (v%d, pinned to v%d)\n", imp.Name, imp.Version, *imp.PinnedVersion)
 		}
 	}
+	if reach.HiddenImporters > 0 {
+		fmt.Fprintf(out, "  - %d importer(s) in other team(s) (hidden)\n", reach.HiddenImporters)
+	}
+}
 
-	if opts.FailOn != "" {
-		tripped, msg, err := evaluateFailOn(opts.FailOn, resp)
-		if err != nil {
-			return err
-		}
-		if tripped {
-			return errors.New(msg)
-		}
+func ruleReachHasImporters(reach rulebookReachDTO) bool {
+	return len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0 || reach.HiddenImporters > 0
+}
+
+func (c client) ruleConfirmPublishReach(ctx context.Context, name string, publish, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	if !publish || yes {
+		return nil
+	}
+	// A rulebook that isn't on the Engine yet has no importers.
+	reach, err := c.rulebookReach(ctx, name)
+	if err != nil || !ruleReachHasImporters(reach) {
+		return nil
+	}
+	if jsonOut {
+		return fmt.Errorf("publishing %q affects shared importers; pass --yes to confirm when using --json", name)
+	}
+	rulePrintReachWarning(out, name, reach)
+	fmt.Fprint(out, "Publish to live? [y/N]: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return fmt.Errorf("publish cancelled")
 	}
 	return nil
 }
 
-func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
-	compiled, err := compileRulebookFile(filePath)
-	if err != nil {
-		return err
-	}
-	if compiled.Name == "" {
-		return fmt.Errorf("could not determine rulebook name from %s", filePath)
-	}
-
-	// When publishing, inspect reach first and prompt if other rulebooks import this one.
-	if publish && !yes {
-		// A rulebook that isn't on the Engine yet has no importers.
-		if reach, err := c.rulebookReach(ctx, compiled.Name); err == nil {
-			if len(reach.FollowingLatest) > 0 || len(reach.Pinned) > 0 || reach.HiddenImporters > 0 {
-				if reach.HiddenImporters > 0 {
-					fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned, %d hidden in other team(s).\n",
-						compiled.Name, len(reach.FollowingLatest), len(reach.Pinned), reach.HiddenImporters)
-				} else {
-					fmt.Fprintf(out, "Publishing %q affects shared importers: %d follow latest, %d pinned.\n",
-						compiled.Name, len(reach.FollowingLatest), len(reach.Pinned))
-				}
-				for _, imp := range reach.FollowingLatest {
-					fmt.Fprintf(out, "  - %s (v%d, follows latest)\n", imp.Name, imp.Version)
-				}
-				for _, imp := range reach.Pinned {
-					if imp.PinnedVersion != nil {
-						fmt.Fprintf(out, "  - %s (v%d, pinned to v%d)\n", imp.Name, imp.Version, *imp.PinnedVersion)
-					}
-				}
-				if reach.HiddenImporters > 0 {
-					fmt.Fprintf(out, "  - %d importer(s) in other team(s) (hidden)\n", reach.HiddenImporters)
-				}
-				fmt.Fprint(out, "Publish to live? [y/N]: ")
-				line, _ := bufio.NewReader(in).ReadString('\n')
-				ans := strings.ToLower(strings.TrimSpace(line))
-				if ans != "y" && ans != "yes" {
-					return fmt.Errorf("publish cancelled")
-				}
-			}
-		}
-	}
-
-	lock, err := readRulebookLock(rulebookLockPath)
-	if err != nil {
-		return err
-	}
+func ruleBuildSyncPayload(compiled compiledRulebook, filePath string, lock rulebookLockFile, publish, force bool, team string) ([]byte, error) {
 	var baseVersion *int
 	if entry, ok := lock.Rulebooks[compiled.Name]; ok && entry.BaseVersion > 0 {
 		v := entry.BaseVersion
 		baseVersion = &v
 	}
-
 	var gitCommit *string
 	if commit := detectGitCommit(filepath.Dir(filePath)); commit != "" {
 		gitCommit = &commit
 	}
-
 	payload := map[string]any{
 		"source":      compiled.Source,
 		"compiled":    compiled.Compiled,
@@ -798,40 +976,129 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 	if trimmedTeam := strings.TrimSpace(team); trimmedTeam != "" {
 		payload["team"] = trimmedTeam
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
+	return json.Marshal(payload)
+}
 
-	status, _, data, err := c.requestRaw(ctx, "POST", "/v1/rulebooks/sync", "application/json", body)
-	if err != nil {
-		return err
-	}
-	if status == 409 {
-		var conflict rulebookConflictDTO
-		if json.Unmarshal(data, &conflict) == nil && conflict.RemoteLatestVersion > 0 {
-			diffText := unifiedDiff(
-				fmt.Sprintf("%s@v%d (remote)", compiled.Name, conflict.RemoteLatestVersion),
-				filePath+" (local)",
-				conflict.RemoteSource,
-				compiled.Source,
-			)
-			if diffText != "" {
-				fmt.Fprint(out, diffText)
-			}
-			return errors.New(conflict.Message)
+func (c client) ruleHandleSyncConflict(data []byte, compiled compiledRulebook, filePath string, out io.Writer) error {
+	var conflict rulebookConflictDTO
+	if json.Unmarshal(data, &conflict) == nil && conflict.RemoteLatestVersion > 0 {
+		diffText := unifiedDiff(
+			fmt.Sprintf("%s@v%d (remote)", compiled.Name, conflict.RemoteLatestVersion),
+			filePath+" (local)",
+			conflict.RemoteSource,
+			compiled.Source,
+		)
+		if diffText != "" {
+			fmt.Fprint(out, diffText)
 		}
-		return fmt.Errorf("Engine HTTP 409: %s", redact(string(data), c.key))
+		return errors.New(conflict.Message)
+	}
+	return fmt.Errorf("Engine HTTP 409: %s", redact(string(data), c.key))
+}
+
+func (c client) ruleDecodeSyncResponse(status int, data []byte, compiled compiledRulebook, filePath string, out io.Writer) (rulebookSyncRespDTO, error) {
+	if status == 409 {
+		return rulebookSyncRespDTO{}, c.ruleHandleSyncConflict(data, compiled, filePath, out)
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+		return rulebookSyncRespDTO{}, fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
 	}
-
 	var resp rulebookSyncRespDTO
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return fmt.Errorf("decode sync response: %w", err)
+		return rulebookSyncRespDTO{}, fmt.Errorf("decode sync response: %w", err)
 	}
+	return resp, nil
+}
 
+func (c client) ruleSendSyncRequest(ctx context.Context, compiled compiledRulebook, filePath string, lock rulebookLockFile, publish, force bool, team string, out io.Writer) (rulebookSyncRespDTO, error) {
+	body, err := ruleBuildSyncPayload(compiled, filePath, lock, publish, force, team)
+	if err != nil {
+		return rulebookSyncRespDTO{}, err
+	}
+	status, _, data, err := c.requestRaw(ctx, "POST", "/v1/rulebooks/sync", "application/json", body)
+	if err != nil {
+		return rulebookSyncRespDTO{}, err
+	}
+	return c.ruleDecodeSyncResponse(status, data, compiled, filePath, out)
+}
+
+func rulePrintSyncStatusLine(out io.Writer, onTarget string, resp rulebookSyncRespDTO) {
+	switch {
+	case resp.Unchanged:
+		fmt.Fprintf(out, "%s is up to date%s (v%d, %s)\n", resp.Rulebook.Name, onTarget, resp.Version.Version, resp.Version.Status)
+	case resp.Version.Status == "live":
+		fmt.Fprintf(out, "Published %s v%d (live)%s\n", resp.Rulebook.Name, resp.Version.Version, onTarget)
+	default:
+		fmt.Fprintf(out, "Uploaded %s v%d as a %s%s\n", resp.Rulebook.Name, resp.Version.Version, resp.Version.Status, strings.Replace(onTarget, " on ", " to ", 1))
+	}
+}
+
+func (c client) rulePrintSyncText(out io.Writer, filePath string, resp rulebookSyncRespDTO) {
+	target := displayEngineURL(c.base)
+	// Folder sync names the Engine once in its preview, so per-file lines don't repeat it.
+	onTarget := ""
+	if target != "" && !inFolderSync {
+		onTarget = " on " + target
+	}
+	rulePrintSyncStatusLine(out, onTarget, resp)
+	if viewURL := rulebookDashboardURL(c.base, resp.Rulebook.Name, resp.Version.Version); viewURL != "" {
+		fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
+	}
+	if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
+		nextStep(out, "make it live", "threadify rule sync "+shellArg(relPath(filePath))+" --publish")
+	}
+	for _, w := range resp.Warnings {
+		fmt.Fprintf(out, "Warning: %s\n", w)
+	}
+}
+
+func (c client) rulePrintSyncResult(out io.Writer, filePath string, resp rulebookSyncRespDTO, jsonOut bool) error {
+	if jsonOut {
+		// Omit raw TypeScript source and compiled JS bundle from CLI JSON output
+		// so sync responses remain concise for scripts and coding agents.
+		summary := resp
+		summary.Version.Source = ""
+		summary.Version.Content = ""
+		return encodeJSON(out, summary)
+	}
+	c.rulePrintSyncText(out, filePath, resp)
+	return nil
+}
+
+func ruleCheckSyncFailOn(failOn string, resp rulebookSyncRespDTO) error {
+	if failOn == "" {
+		return nil
+	}
+	tripped, msg, err := evaluateSyncFailOn(failOn, resp)
+	if err != nil {
+		return err
+	}
+	if tripped {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
+	compiled, err := compileRulebookFile(filePath)
+	if err != nil {
+		return err
+	}
+	if compiled.Name == "" {
+		return fmt.Errorf("could not determine rulebook name from %s", filePath)
+	}
+	// When publishing, inspect reach first and prompt if other rulebooks import this one.
+	if err := c.ruleConfirmPublishReach(ctx, compiled.Name, publish, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	lock, err := readRulebookLock(rulebookLockPath)
+	if err != nil {
+		return err
+	}
+	resp, err := c.ruleSendSyncRequest(ctx, compiled, filePath, lock, publish, force, team, out)
+	if err != nil {
+		return err
+	}
 	lock.Rulebooks[resp.Rulebook.Name] = rulebookLockEntry{
 		Name:        resp.Rulebook.Name,
 		File:        filePath,
@@ -842,51 +1109,10 @@ func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, for
 	if err := writeRulebookLock(rulebookLockPath, lock); err != nil {
 		return err
 	}
-
-	if jsonOut {
-		// Omit raw TypeScript source and compiled JS bundle from CLI JSON output
-		// so sync responses remain concise for scripts and coding agents.
-		summary := resp
-		summary.Version.Source = ""
-		summary.Version.Content = ""
-		if err := encodeJSON(out, summary); err != nil {
-			return err
-		}
-	} else {
-		target := displayEngineURL(c.base)
-		// Folder sync names the Engine once in its preview, so per-file lines don't repeat it.
-		onTarget := ""
-		if target != "" && !inFolderSync {
-			onTarget = " on " + target
-		}
-		switch {
-		case resp.Unchanged:
-			fmt.Fprintf(out, "%s is up to date%s (v%d, %s)\n", resp.Rulebook.Name, onTarget, resp.Version.Version, resp.Version.Status)
-		case resp.Version.Status == "live":
-			fmt.Fprintf(out, "Published %s v%d (live)%s\n", resp.Rulebook.Name, resp.Version.Version, onTarget)
-		default:
-			fmt.Fprintf(out, "Uploaded %s v%d as a %s%s\n", resp.Rulebook.Name, resp.Version.Version, resp.Version.Status, strings.Replace(onTarget, " on ", " to ", 1))
-		}
-		if viewURL := rulebookDashboardURL(c.base, resp.Rulebook.Name, resp.Version.Version); viewURL != "" {
-			fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
-		}
-		if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
-			nextStep(out, "make it live", "threadify rule sync "+shellArg(relPath(filePath))+" --publish")
-		}
-		for _, w := range resp.Warnings {
-			fmt.Fprintf(out, "Warning: %s\n", w)
-		}
+	if err := c.rulePrintSyncResult(out, filePath, resp, jsonOut); err != nil {
+		return err
 	}
-	if failOn != "" {
-		tripped, msg, err := evaluateSyncFailOn(failOn, resp)
-		if err != nil {
-			return err
-		}
-		if tripped {
-			return errors.New(msg)
-		}
-	}
-	return nil
+	return ruleCheckSyncFailOn(failOn, resp)
 }
 
 func displayEngineURL(base string) string {
@@ -908,19 +1134,25 @@ func rulebookDashboardURL(base, name string, version int) string {
 	return u
 }
 
-func formatImporterLine(imp rulebookImporterDTO) string {
-	teamLabel := ""
-	if imp.Team != nil && imp.Team.Name != "" {
-		teamLabel = imp.Team.Name
-	} else if imp.Team != nil && imp.Team.Slug != "" {
-		teamLabel = imp.Team.Slug
-	} else if imp.TeamName != "" {
-		teamLabel = imp.TeamName
-	} else if imp.TeamSlug != "" {
-		teamLabel = imp.TeamSlug
-	} else if imp.TeamID != "" {
-		teamLabel = imp.TeamID
+func ruleImporterTeamLabel(imp rulebookImporterDTO) string {
+	if imp.Team != nil {
+		if imp.Team.Name != "" {
+			return imp.Team.Name
+		}
+		if imp.Team.Slug != "" {
+			return imp.Team.Slug
+		}
 	}
+	for _, candidate := range []string{imp.TeamName, imp.TeamSlug, imp.TeamID} {
+		if candidate != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func formatImporterLine(imp rulebookImporterDTO) string {
+	teamLabel := ruleImporterTeamLabel(imp)
 	pin := "follows live"
 	if imp.PinnedVersion != nil {
 		pin = fmt.Sprintf("pinned to v%d", *imp.PinnedVersion)
@@ -959,7 +1191,16 @@ func formatRulebookHasImportersError(data []byte) (string, bool) {
 	return strings.TrimRight(b.String(), "\n"), true
 }
 
-func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMode bool, teamsCSV string, engineMode, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+func ruleWriteRawJSON(out io.Writer, data []byte) error {
+	var raw any
+	if json.Unmarshal(data, &raw) == nil {
+		return encodeJSON(out, raw)
+	}
+	_, err := out.Write(data)
+	return err
+}
+
+func ruleParseShareMode(privateMode, teamsMode bool, teamsCSV string, engineMode bool) (string, []string, error) {
 	modes := 0
 	var sharing string
 	var teamList []string
@@ -981,55 +1222,67 @@ func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMo
 		sharing = "engine"
 	}
 	if modes != 1 {
-		return fmt.Errorf("specify exactly one of --private, --teams a,b, or --engine")
+		return "", nil, fmt.Errorf("specify exactly one of --private, --teams a,b, or --engine")
 	}
+	return sharing, teamList, nil
+}
 
-	// Check which active importers would lose access before mutating sharing.
-	impact, err := c.rulebookSharingImpact(ctx, name, sharing, teamList)
-	if err != nil {
-		return err
+func ruleConfirmShareImpact(name string, impact []rulebookImporterDTO, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	if len(impact) == 0 || yes {
+		return nil
 	}
-	if len(impact) > 0 && !yes {
-		if jsonOut {
-			return fmt.Errorf("%d active importer(s) would lose access; pass --yes to confirm when using --json", len(impact))
-		}
-		fmt.Fprintf(out, "Changing sharing for %q will block %d active importer(s):\n", name, len(impact))
-		fmt.Fprintln(out, "Threads already running will finish. New threads under these rulebooks will be refused, and their teams can't publish until they remove the import.")
-		for _, imp := range impact {
-			fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
-		}
-		fmt.Fprint(out, "Continue and block new threads? [y/N]: ")
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "y" && ans != "yes" {
-			return errors.New("sharing change cancelled")
-		}
+	if jsonOut {
+		return fmt.Errorf("%d active importer(s) would lose access; pass --yes to confirm when using --json", len(impact))
 	}
+	fmt.Fprintf(out, "Changing sharing for %q will block %d active importer(s):\n", name, len(impact))
+	fmt.Fprintln(out, "Threads already running will finish. New threads under these rulebooks will be refused, and their teams can't publish until they remove the import.")
+	for _, imp := range impact {
+		fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
+	}
+	fmt.Fprint(out, "Continue and block new threads? [y/N]: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return errors.New("sharing change cancelled")
+	}
+	return nil
+}
 
+func (c client) rulePutSharing(ctx context.Context, name, sharing string, teamList []string) ([]byte, error) {
 	payload := map[string]any{"sharing": sharing}
 	if sharing == "teams" {
 		payload["teams"] = teamList
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	status, _, data, err := c.requestRaw(ctx, "PUT", "/v1/rulebooks/"+url.PathEscape(name)+"/sharing", "application/json", body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+		return nil, fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
 	}
-	if jsonOut {
-		var raw any
-		if json.Unmarshal(data, &raw) == nil {
-			return encodeJSON(out, raw)
-		}
-		_, err = out.Write(data)
-		return err
-	}
+	return data, nil
+}
 
+func rulePrintSharedTeams(out io.Writer, name string, sharedTeams []string) {
+	if len(sharedTeams) == 0 {
+		fmt.Fprintf(out, "%s is not shared with any other team (your own team always has it)\n", name)
+		return
+	}
+	teams := make([]string, 0, len(sharedTeams))
+	for _, t := range sharedTeams {
+		if len(t) == 36 {
+			t = shortID(t)
+		}
+		teams = append(teams, t)
+	}
+	fmt.Fprintf(out, "Shared %s with %s: %s\n", name, countOf(len(teams), "team"), strings.Join(teams, ", "))
+}
+
+func rulePrintShareResult(out io.Writer, name string, data []byte) {
 	var resp struct {
 		Sharing           string                `json:"sharing"`
 		SharedTeams       []string              `json:"sharedTeams"`
@@ -1040,18 +1293,7 @@ func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMo
 	case "engine":
 		fmt.Fprintf(out, "Shared %q with every team in the engine.\n", name)
 	case "teams":
-		if len(resp.SharedTeams) == 0 {
-			fmt.Fprintf(out, "%s is not shared with any other team (your own team always has it)\n", name)
-		} else {
-			teams := make([]string, 0, len(resp.SharedTeams))
-			for _, t := range resp.SharedTeams {
-				if len(t) == 36 {
-					t = shortID(t)
-				}
-				teams = append(teams, t)
-			}
-			fmt.Fprintf(out, "Shared %s with %s: %s\n", name, countOf(len(teams), "team"), strings.Join(teams, ", "))
-		}
+		rulePrintSharedTeams(out, name, resp.SharedTeams)
 	default:
 		fmt.Fprintf(out, "%s is now private to your team\n", name)
 	}
@@ -1061,40 +1303,58 @@ func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMo
 			fmt.Fprintf(out, "  - %s\n", formatImporterLine(imp))
 		}
 	}
+}
+
+func (c client) ruleShare(ctx context.Context, name string, privateMode, teamsMode bool, teamsCSV string, engineMode, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	sharing, teamList, err := ruleParseShareMode(privateMode, teamsMode, teamsCSV, engineMode)
+	if err != nil {
+		return err
+	}
+	// Check which active importers would lose access before mutating sharing.
+	impact, err := c.rulebookSharingImpact(ctx, name, sharing, teamList)
+	if err != nil {
+		return err
+	}
+	if err := ruleConfirmShareImpact(name, impact, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	data, err := c.rulePutSharing(ctx, name, sharing, teamList)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return ruleWriteRawJSON(out, data)
+	}
+	rulePrintShareResult(out, name, data)
 	return nil
 }
 
-func (c client) ruleDeprecate(ctx context.Context, name, message, date string, remove, jsonOut bool, out io.Writer) error {
-	endpoint := "/v1/rulebooks/" + url.PathEscape(name) + "/deprecation"
-	if remove {
-		if strings.TrimSpace(message) != "" || strings.TrimSpace(date) != "" {
-			return fmt.Errorf("--remove cannot be combined with --message or --date")
-		}
-		status, _, data, err := c.requestRaw(ctx, "DELETE", endpoint, "application/json", nil)
-		if err != nil {
-			return err
-		}
-		if status < 200 || status >= 300 {
-			return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
-		}
-		if jsonOut {
-			var raw any
-			if json.Unmarshal(data, &raw) == nil {
-				return encodeJSON(out, raw)
-			}
-			_, err = out.Write(data)
-			return err
-		}
-		fmt.Fprintf(out, "Removed deprecation notice from %q.\n", name)
-		return nil
+func (c client) ruleRemoveDeprecation(ctx context.Context, endpoint, name, message, date string, jsonOut bool, out io.Writer) error {
+	if strings.TrimSpace(message) != "" || strings.TrimSpace(date) != "" {
+		return fmt.Errorf("--remove cannot be combined with --message or --date")
 	}
+	status, _, data, err := c.requestRaw(ctx, "DELETE", endpoint, "application/json", nil)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	if jsonOut {
+		return ruleWriteRawJSON(out, data)
+	}
+	fmt.Fprintf(out, "Removed deprecation notice from %q.\n", name)
+	return nil
+}
 
+func (c client) ruleSetDeprecation(ctx context.Context, endpoint, name, message, date string, jsonOut bool, out io.Writer) error {
 	msg := strings.TrimSpace(message)
 	if msg == "" {
 		return fmt.Errorf("--message is required (or pass --remove to clear deprecation)")
 	}
 	payload := map[string]any{"message": msg}
-	if d := strings.TrimSpace(date); d != "" {
+	d := strings.TrimSpace(date)
+	if d != "" {
 		payload["date"] = d
 	}
 	body, err := json.Marshal(payload)
@@ -1109,17 +1369,64 @@ func (c client) ruleDeprecate(ctx context.Context, name, message, date string, r
 		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
 	}
 	if jsonOut {
-		var raw any
-		if json.Unmarshal(data, &raw) == nil {
-			return encodeJSON(out, raw)
-		}
-		_, err = out.Write(data)
-		return err
+		return ruleWriteRawJSON(out, data)
 	}
-	if d := strings.TrimSpace(date); d != "" {
+	if d != "" {
 		fmt.Fprintf(out, "Deprecated %q (%s): %s\n", name, d, msg)
 	} else {
 		fmt.Fprintf(out, "Deprecated %q: %s\n", name, msg)
+	}
+	return nil
+}
+
+func (c client) ruleDeprecate(ctx context.Context, name, message, date string, remove, jsonOut bool, out io.Writer) error {
+	endpoint := "/v1/rulebooks/" + url.PathEscape(name) + "/deprecation"
+	if remove {
+		return c.ruleRemoveDeprecation(ctx, endpoint, name, message, date, jsonOut, out)
+	}
+	return c.ruleSetDeprecation(ctx, endpoint, name, message, date, jsonOut, out)
+}
+
+func ruleConfirmDelete(name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	if yes {
+		return nil
+	}
+	if jsonOut {
+		return errors.New("add --yes to confirm deletion when using --json")
+	}
+	targetDesc := fmt.Sprintf("rulebook %q", name)
+	if version > 0 {
+		targetDesc = fmt.Sprintf("rulebook %q v%d", name, version)
+	}
+	fmt.Fprintf(out, "Delete %s? [y/N]: ", targetDesc)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return errors.New("delete cancelled")
+	}
+	return nil
+}
+
+func (c client) ruleCheckDeleteStatus(status int, data []byte) error {
+	if status == 409 {
+		if msg, ok := formatRulebookHasImportersError(data); ok {
+			return errors.New(msg)
+		}
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	return nil
+}
+
+func rulePrintDeleteResult(out io.Writer, name string, version int, jsonOut bool, data []byte) error {
+	if jsonOut {
+		return ruleWriteRawJSON(out, data)
+	}
+	if version > 0 {
+		fmt.Fprintf(out, "Deleted %q v%d.\n", name, version)
+	} else {
+		fmt.Fprintf(out, "Deleted %q.\n", name)
 	}
 	return nil
 }
@@ -1132,22 +1439,9 @@ func (c client) ruleDelete(ctx context.Context, name string, version int, yes, j
 	if rulebookID == "" {
 		return fmt.Errorf("rulebook %q not found", name)
 	}
-	if !yes {
-		if jsonOut {
-			return errors.New("add --yes to confirm deletion when using --json")
-		}
-		targetDesc := fmt.Sprintf("rulebook %q", name)
-		if version > 0 {
-			targetDesc = fmt.Sprintf("rulebook %q v%d", name, version)
-		}
-		fmt.Fprintf(out, "Delete %s? [y/N]: ", targetDesc)
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "y" && ans != "yes" {
-			return errors.New("delete cancelled")
-		}
+	if err := ruleConfirmDelete(name, version, yes, jsonOut, in, out); err != nil {
+		return err
 	}
-
 	path := "/v1/rulebooks/" + url.PathEscape(rulebookID)
 	if version > 0 {
 		path += fmt.Sprintf("/versions/%d", version)
@@ -1156,28 +1450,10 @@ func (c client) ruleDelete(ctx context.Context, name string, version int, yes, j
 	if err != nil {
 		return err
 	}
-	if status == 409 {
-		if msg, ok := formatRulebookHasImportersError(data); ok {
-			return errors.New(msg)
-		}
-	}
-	if status < 200 || status >= 300 {
-		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
-	}
-	if jsonOut {
-		var raw any
-		if json.Unmarshal(data, &raw) == nil {
-			return encodeJSON(out, raw)
-		}
-		_, err = out.Write(data)
+	if err := c.ruleCheckDeleteStatus(status, data); err != nil {
 		return err
 	}
-	if version > 0 {
-		fmt.Fprintf(out, "Deleted %q v%d.\n", name, version)
-	} else {
-		fmt.Fprintf(out, "Deleted %q.\n", name)
-	}
-	return nil
+	return rulePrintDeleteResult(out, name, version, jsonOut, data)
 }
 
 func discoverLocalOverrides(rootFile string, directImports []rulebookImportSpec) (map[string]map[string]string, error) {
@@ -1341,10 +1617,4 @@ func detectGitCommit(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func encodeJSON(out io.Writer, data any) error {
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(data)
 }

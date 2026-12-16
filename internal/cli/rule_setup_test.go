@@ -321,3 +321,24 @@ func TestRuleSetupGeneratesJobTypesFromRemoteAndLocal(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(tsconfig), `../../.threadify/types/rulebook-jobs.d.ts`)
 }
+
+func TestInstallRuleDirConfigWithRelativeProjectDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	projectDir := "relproj"
+	ruleDir := filepath.Join(projectDir, defaultRulebooksDir)
+	typesFile := filepath.Join(projectDir, ".threadify", "rules.d.ts")
+	jobTypesFile := filepath.Join(projectDir, ".threadify", "types", "rulebook-jobs.d.ts")
+	profileTypesFile := filepath.Join(projectDir, ".threadify", "types", "rulebook-profiles.d.ts")
+	require.NoError(t, os.MkdirAll(filepath.Dir(typesFile), 0o755))
+	require.NoError(t, os.WriteFile(typesFile, []byte(testRuleTypes), 0o644))
+
+	target, created, err := installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile, profileTypesFile)
+	require.NoError(t, err)
+	require.True(t, created)
+	cfg, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(cfg), `"../../.threadify/rules.d.ts"`)
+	require.Contains(t, string(cfg), `"../../.threadify/types/rulebook-jobs.d.ts"`)
+	require.Contains(t, string(cfg), `"../../.threadify/types/rulebook-profiles.d.ts"`)
+	require.True(t, json.Valid(cfg))
+}

@@ -15,35 +15,52 @@ type ruleInfo struct {
 
 func ruleMetadata(source, compiled string) ruleInfo {
 	d := parseDefinition(source, compiled, "rulebook")
-	result := ruleInfo{name: d.name}
-	rules := map[string]bool{}
+	return ruleInfo{
+		name:    d.name,
+		rules:   defCollectRuleNames(d),
+		imports: defCollectRulebookImports(d),
+	}
+}
+
+func defCollectRuleNames(d *definitionAST) []string {
+	var names []string
+	seen := map[string]bool{}
 	for _, call := range d.calls {
 		if d.path(call.X) != "buildRule" {
 			continue
 		}
 		name := d.text(arg(call, 0))
-		if name != "" && !rules[name] {
-			rules[name] = true
-			result.rules = append(result.rules, name)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
 		}
 	}
+	return names
+}
+
+func defParseRulebookImport(d *definitionAST, expr js.IExpr) (string, string) {
+	name, version, _ := strings.Cut(d.text(expr), "@")
+	if obj, ok := d.resolve(expr).(*js.ObjectExpr); ok {
+		name = d.text(d.field(obj, "name"))
+		if v, ok := d.field(obj, "version").(*js.LiteralExpr); ok {
+			version = string(v.Data)
+		}
+	}
+	return strings.TrimSpace(name), version
+}
+
+func defCollectRulebookImports(d *definitionAST) []rulebookImportSpec {
 	imports, ok := d.field(d.options, "imports").(*js.ArrayExpr)
 	if !ok {
-		return result
+		return nil
 	}
+	var result []rulebookImportSpec
 	seen := map[string]bool{}
 	for _, item := range imports.List {
 		if item.Spread {
 			continue
 		}
-		name, version, _ := strings.Cut(d.text(item.Value), "@")
-		if obj, ok := d.resolve(item.Value).(*js.ObjectExpr); ok {
-			name = d.text(d.field(obj, "name"))
-			if v, ok := d.field(obj, "version").(*js.LiteralExpr); ok {
-				version = string(v.Data)
-			}
-		}
-		name = strings.TrimSpace(name)
+		name, version := defParseRulebookImport(d, item.Value)
 		if name == "" || seen[name] {
 			continue
 		}
@@ -52,7 +69,7 @@ func ruleMetadata(source, compiled string) ruleInfo {
 		if v, err := strconv.Atoi(strings.TrimSpace(version)); err == nil && v > 0 {
 			spec.Version = &v
 		}
-		result.imports = append(result.imports, spec)
+		result = append(result, spec)
 	}
 	return result
 }
@@ -66,21 +83,38 @@ type profileInfo struct {
 
 func profileMetadata(source, compiled string) profileInfo {
 	d := parseDefinition(source, compiled, "profile")
-	result := profileInfo{slug: d.name, name: d.text(d.field(d.options, "name")), metrics: map[string]string{}}
-	if refs, ok := d.field(d.options, "refs").(*js.ArrayExpr); ok {
-		seen := map[string]bool{}
-		for _, item := range refs.List {
-			ref := d.text(item.Value)
-			if !item.Spread && ref != "" && !seen[ref] {
-				seen[ref] = true
-				result.refs = append(result.refs, ref)
-			}
+	result := profileInfo{
+		slug:     d.name,
+		name:     d.text(d.field(d.options, "name")),
+		refs:     defCollectProfileRefs(d),
+		overview: expressionText(d.field(d.options, "overview")),
+		metrics:  map[string]string{},
+	}
+	defCollectProfileMetrics(d, &result)
+	return result
+}
+
+func defCollectProfileRefs(d *definitionAST) []string {
+	refs, ok := d.field(d.options, "refs").(*js.ArrayExpr)
+	if !ok {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range refs.List {
+		ref := d.text(item.Value)
+		if !item.Spread && ref != "" && !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
 		}
 	}
-	result.overview = expressionText(d.field(d.options, "overview"))
+	return out
+}
+
+func defCollectProfileMetrics(d *definitionAST, result *profileInfo) {
 	metrics, ok := d.field(d.options, "metrics").(*js.ObjectExpr)
 	if !ok {
-		return result
+		return
 	}
 	for _, prop := range metrics.List {
 		key := propertyName(prop.Name)
@@ -100,7 +134,6 @@ func profileMetadata(source, compiled string) profileInfo {
 			})
 		}
 	}
-	return result
 }
 
 func expressionText(value js.IExpr) string {
@@ -129,34 +162,40 @@ func (d *definitionAST) decisionQuery(query js.IExpr) bool {
 		if !ok {
 			return false
 		}
-		switch method.Y.String() {
-		case "select":
-			if selection {
-				return false
-			}
-			obj, ok := d.resolve(arg(call, 0)).(*js.ObjectExpr)
-			if !ok || len(obj.List) != 1 || obj.List[0].Spread {
-				return false
-			}
-			agg, ok := d.resolve(obj.List[0].Value).(*js.CallExpr)
-			if !ok {
-				return false
-			}
-			fn := d.path(agg.X)
-			if fn != "agg.count" && fn != "agg.countDistinct" || !d.decisionFields(agg) {
-				return false
-			}
-			selection = true
-		case "where":
-			if !d.decisionFields(arg(call, 0)) {
-				return false
-			}
-		default:
+		if !d.defApplyDecisionClause(method.Y.String(), call, &selection) {
 			return false
 		}
 		query = method.X
 	}
 	return steps && selection
+}
+
+func (d *definitionAST) defApplyDecisionClause(methodName string, call *js.CallExpr, selection *bool) bool {
+	switch methodName {
+	case "select":
+		if *selection || !d.defIsDecisionSelect(call) {
+			return false
+		}
+		*selection = true
+		return true
+	case "where":
+		return d.decisionFields(arg(call, 0))
+	default:
+		return false
+	}
+}
+
+func (d *definitionAST) defIsDecisionSelect(call *js.CallExpr) bool {
+	obj, ok := d.resolve(arg(call, 0)).(*js.ObjectExpr)
+	if !ok || len(obj.List) != 1 || obj.List[0].Spread {
+		return false
+	}
+	agg, ok := d.resolve(obj.List[0].Value).(*js.CallExpr)
+	if !ok {
+		return false
+	}
+	fn := d.path(agg.X)
+	return (fn == "agg.count" || fn == "agg.countDistinct") && d.decisionFields(agg)
 }
 
 func (d *definitionAST) decisionFields(expr js.IExpr) bool {

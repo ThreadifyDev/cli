@@ -169,3 +169,30 @@ func TestWebhookInitTestSyncAndPullCLI(t *testing.T) {
 		t.Fatal("expected importing @threadify/jobs inside a webhook to fail")
 	}
 }
+
+func TestWebhookFindFilesDotRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, rel := range []string{
+		"root.webhook.ts",
+		filepath.Join("nested", "sub.webhook.ts"),
+		filepath.Join("nested", "ignore.ts"),
+		filepath.Join(".hidden", "secret.webhook.ts"),
+		filepath.Join("node_modules", "pkg", "dep.webhook.ts"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rel, []byte("export {};"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, err := webhookFindFiles(".")
+	if err != nil {
+		t.Fatalf("webhookFindFiles(\".\") failed: %v", err)
+	}
+	want := []string{filepath.Join("nested", "sub.webhook.ts"), "root.webhook.ts"}
+	if len(files) != len(want) || files[0] != want[0] || files[1] != want[1] {
+		t.Fatalf("webhookFindFiles(\".\") = %v, want %v", files, want)
+	}
+}

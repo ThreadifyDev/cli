@@ -55,6 +55,19 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.2
+          install-only: true
+          skip-cache: true
+      - name: Lint CLI and OTel modules
+        run: |
+          set -euo pipefail
+          golangci-lint config verify
+          golangci-lint run ./...
+          cd otel
+          golangci-lint config verify
+          golangci-lint run ./...
       - name: Standalone CLI tests
         run: go test -race ./... -count=1
       - name: Standalone OTel bridge tests

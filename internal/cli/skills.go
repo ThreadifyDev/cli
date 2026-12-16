@@ -126,31 +126,53 @@ func installSkillDirectory(target string, force bool) (string, error) {
 	if exists && !force {
 		return "", fmt.Errorf("an existing skill differs; inspect it or rerun with --force")
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return "", err
-	}
-	temporary, err := os.MkdirTemp(filepath.Dir(target), ".threadify-cli-skill-*")
+	temporary, err := skillStageBundled(filepath.Dir(target))
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(temporary)
-	if err = copyBundledSkill(temporary); err != nil {
+	return skillSwapDirectory(temporary, target, exists)
+}
+
+func skillStageBundled(parentDir string) (string, error) {
+	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		return "", err
 	}
+	temporary, err := os.MkdirTemp(parentDir, ".threadify-cli-skill-*")
+	if err != nil {
+		return "", err
+	}
+	if err = copyBundledSkill(temporary); err != nil {
+		_ = os.RemoveAll(temporary)
+		return "", err
+	}
+	return temporary, nil
+}
+
+func skillBackupExisting(target string) (string, error) {
+	backup, err := os.MkdirTemp(filepath.Dir(target), ".threadify-cli-skill-backup-*")
+	if err != nil {
+		return "", err
+	}
+	if err = os.Remove(backup); err != nil {
+		return "", err
+	}
+	if err = os.Rename(target, backup); err != nil {
+		return "", err
+	}
+	return backup, nil
+}
+
+func skillSwapDirectory(temporary, target string, exists bool) (string, error) {
 	backup := ""
 	if exists {
-		backup, err = os.MkdirTemp(filepath.Dir(target), ".threadify-cli-skill-backup-*")
+		var err error
+		backup, err = skillBackupExisting(target)
 		if err != nil {
 			return "", err
 		}
-		if err = os.Remove(backup); err != nil {
-			return "", err
-		}
-		if err = os.Rename(target, backup); err != nil {
-			return "", err
-		}
 	}
-	if err = os.Rename(temporary, target); err != nil {
+	if err := os.Rename(temporary, target); err != nil {
 		if backup != "" {
 			_ = os.Rename(backup, target)
 		}
@@ -197,8 +219,25 @@ func installedSkillMatches(target string) (match, exists bool, err error) {
 	if !info.IsDir() {
 		return false, true, nil
 	}
+	paths, err := skillBundledFilePaths()
+	if err != nil {
+		return false, true, err
+	}
+	for _, path := range paths {
+		ok, err := skillFileMatches(target, path)
+		if err != nil {
+			return false, true, err
+		}
+		if !ok {
+			return false, true, nil
+		}
+	}
+	return true, true, nil
+}
+
+func skillBundledFilePaths() ([]string, error) {
 	var paths []string
-	err = fs.WalkDir(skillbundle.Files, bundledSkillRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(skillbundle.Files, bundledSkillRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -208,22 +247,24 @@ func installedSkillMatches(target string) (match, exists bool, err error) {
 		return nil
 	})
 	if err != nil {
-		return false, true, err
+		return nil, err
 	}
 	sort.Strings(paths)
-	for _, path := range paths {
-		relative, err := filepath.Rel(bundledSkillRoot, path)
-		if err != nil {
-			return false, true, err
-		}
-		want, err := skillbundle.Files.ReadFile(path)
-		if err != nil {
-			return false, true, err
-		}
-		got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(relative)))
-		if err != nil || string(got) != string(want) {
-			return false, true, nil
-		}
+	return paths, nil
+}
+
+func skillFileMatches(target, path string) (bool, error) {
+	relative, err := filepath.Rel(bundledSkillRoot, path)
+	if err != nil {
+		return false, err
 	}
-	return true, true, nil
+	want, err := skillbundle.Files.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(relative)))
+	if err != nil || string(got) != string(want) {
+		return false, nil
+	}
+	return true, nil
 }

@@ -31,32 +31,29 @@ var openBrowser = func(ctx context.Context, target string) error {
 }
 var loginPollInterval = 1500 * time.Millisecond
 
+type loginStartResponse struct {
+	ID      string    `json:"transaction_id"`
+	Poll    string    `json:"poll_token"`
+	URL     string    `json:"verification_url"`
+	Expires time.Time `json:"expires_at"`
+}
+
+type loginPollResponse struct {
+	Status  string    `json:"status"`
+	ID      string    `json:"credential_id"`
+	Expires time.Time `json:"expires_at"`
+}
+
 func login(ctx context.Context, c client, noBrowser bool, out io.Writer) error {
 	// A login never sends an ambient or previously saved API key.
 	c.key = ""
-	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return err
-	}
-	key := "tfcli_" + base64.RawURLEncoding.EncodeToString(random[:])
-	sum := sha256.Sum256([]byte(key))
-	body, _ := json.Marshal(map[string]string{"credential_hash": hex.EncodeToString(sum[:])})
-	response, err := c.request(ctx, "POST", "/auth/cli/start", "application/json", body)
+	key, err := loginGenerateKey()
 	if err != nil {
 		return err
 	}
-	var start struct {
-		ID      string    `json:"transaction_id"`
-		Poll    string    `json:"poll_token"`
-		URL     string    `json:"verification_url"`
-		Expires time.Time `json:"expires_at"`
-	}
-	if err = json.Unmarshal(response, &start); err != nil {
+	start, err := loginStartTransaction(ctx, c, key)
+	if err != nil {
 		return err
-	}
-	target, e := url.Parse(start.URL)
-	if e != nil || target.Hostname() == "" || target.User != nil || (target.Scheme != "https" && !(target.Scheme == "http" && (target.Hostname() == "localhost" || net.ParseIP(target.Hostname()).IsLoopback()))) || start.ID == "" || start.Poll == "" || start.Expires.Before(time.Now()) || start.Expires.After(time.Now().Add(10*time.Minute)) {
-		return fmt.Errorf("Engine returned an invalid login transaction")
 	}
 	fmt.Fprintln(out, "Open this URL to sign in and approve this CLI:")
 	fmt.Fprintln(out, start.URL)
@@ -67,43 +64,108 @@ func login(ctx context.Context, c client, noBrowser bool, out io.Writer) error {
 	}
 	deadline, cancel := context.WithDeadline(ctx, start.Expires)
 	defer cancel()
-	body, _ = json.Marshal(map[string]string{"transaction_id": start.ID, "poll_token": start.Poll})
+	return loginPollLoop(ctx, deadline, c, start, key, out)
+}
+
+func loginGenerateKey() (string, error) {
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	return "tfcli_" + base64.RawURLEncoding.EncodeToString(random[:]), nil
+}
+
+func loginStartTransaction(ctx context.Context, c client, key string) (loginStartResponse, error) {
+	sum := sha256.Sum256([]byte(key))
+	body, _ := json.Marshal(map[string]string{"credential_hash": hex.EncodeToString(sum[:])})
+	response, err := c.request(ctx, "POST", "/auth/cli/start", "application/json", body)
+	if err != nil {
+		return loginStartResponse{}, err
+	}
+	var start loginStartResponse
+	if err = json.Unmarshal(response, &start); err != nil {
+		return loginStartResponse{}, err
+	}
+	if !loginAllowedVerificationURL(start.URL) || start.ID == "" || start.Poll == "" || !loginValidExpiry(start.Expires) {
+		return loginStartResponse{}, fmt.Errorf("Engine returned an invalid login transaction")
+	}
+	return start, nil
+}
+
+func loginAllowedVerificationURL(raw string) bool {
+	target, err := url.Parse(raw)
+	if err != nil || target.Hostname() == "" || target.User != nil {
+		return false
+	}
+	if target.Scheme == "https" {
+		return true
+	}
+	if target.Scheme != "http" {
+		return false
+	}
+	host := target.Hostname()
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
+}
+
+func loginValidExpiry(expires time.Time) bool {
+	now := time.Now()
+	return !expires.Before(now) && !expires.After(now.Add(10*time.Minute))
+}
+
+func loginPollLoop(ctx, deadline context.Context, c client, start loginStartResponse, key string, out io.Writer) error {
+	body, _ := json.Marshal(map[string]string{"transaction_id": start.ID, "poll_token": start.Poll})
 	for {
-		response, err = c.request(deadline, "POST", "/auth/cli/poll", "application/json", body)
+		poll, err := loginPollOnce(deadline, c, body)
 		if err != nil {
-			return fmt.Errorf("login not completed: %w", err)
-		}
-		var poll struct {
-			Status  string    `json:"status"`
-			ID      string    `json:"credential_id"`
-			Expires time.Time `json:"expires_at"`
-		}
-		if err = json.Unmarshal(response, &poll); err != nil {
 			return err
 		}
-		if poll.Status == "authenticated" {
-			if poll.ID == "" || !poll.Expires.After(time.Now()) {
-				return fmt.Errorf("invalid CLI credential result")
-			}
-			cfg := configuration{EngineURL: c.base, APIKey: key, CredentialID: poll.ID, ExpiresAt: poll.Expires}
-			if err = saveConfig(cfg); err != nil {
-				c.key = key
-				_, _ = c.request(ctx, "POST", "/auth/cli/revoke", "application/json", []byte(`{}`))
-				return fmt.Errorf("could not save login: %w", err)
-			}
-			fmt.Fprintln(out, "Signed in. CLI credential saved; run threadify whoami to inspect your identity.")
-			return nil
-		}
-		if poll.Status != "pending" {
+		switch poll.Status {
+		case "authenticated":
+			return loginSaveAuthenticated(ctx, c, key, poll, out)
+		case "pending":
+		default:
 			return fmt.Errorf("Engine returned an invalid login status")
 		}
-		timer := time.NewTimer(loginPollInterval)
-		select {
-		case <-deadline.Done():
-			timer.Stop()
-			return fmt.Errorf("login cancelled or expired; run threadify login again")
-		case <-timer.C:
+		if err := loginWaitPollInterval(deadline); err != nil {
+			return err
 		}
+	}
+}
+
+func loginPollOnce(deadline context.Context, c client, body []byte) (loginPollResponse, error) {
+	response, err := c.request(deadline, "POST", "/auth/cli/poll", "application/json", body)
+	if err != nil {
+		return loginPollResponse{}, fmt.Errorf("login not completed: %w", err)
+	}
+	var poll loginPollResponse
+	if err = json.Unmarshal(response, &poll); err != nil {
+		return loginPollResponse{}, err
+	}
+	return poll, nil
+}
+
+func loginSaveAuthenticated(ctx context.Context, c client, key string, poll loginPollResponse, out io.Writer) error {
+	if poll.ID == "" || !poll.Expires.After(time.Now()) {
+		return fmt.Errorf("invalid CLI credential result")
+	}
+	cfg := configuration{EngineURL: c.base, APIKey: key, CredentialID: poll.ID, ExpiresAt: poll.Expires}
+	if err := saveConfig(cfg); err != nil {
+		c.key = key
+		_, _ = c.request(ctx, "POST", "/auth/cli/revoke", "application/json", []byte(`{}`))
+		return fmt.Errorf("could not save login: %w", err)
+	}
+	fmt.Fprintln(out, "Signed in. CLI credential saved; run threadify whoami to inspect your identity.")
+	return nil
+}
+
+func loginWaitPollInterval(deadline context.Context) error {
+	timer := time.NewTimer(loginPollInterval)
+	select {
+	case <-deadline.Done():
+		timer.Stop()
+		return fmt.Errorf("login cancelled or expired; run threadify login again")
+	case <-timer.C:
+		return nil
 	}
 }
 

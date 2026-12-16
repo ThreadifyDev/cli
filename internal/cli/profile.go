@@ -34,18 +34,43 @@ Profile commands automatically install missing editor types when connected.
 Use profile setup to refresh them explicitly.
 `
 
-// runProfileCommand executes `threadify profile <action> ...`.
-func runProfileCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
-	if action == "" || action == "help" || action == "--help" || action == "-h" || action == "-help" {
-		err := writeWrappedHelp(out, profileHelp)
-		return err
-	}
+type profileCommandFlags struct {
+	cf        clientFlags
+	jsonOut   bool
+	dir       string
+	version   int
+	against   int
+	publish   bool
+	yes       bool
+	force     bool
+	team      string
+	refValue  string
+	rangeFlag string
+	limit     int
+	showSQL   bool
+	pos       []string
+}
+
+func profileValidAction(action string) bool {
 	switch action {
 	case "init", "setup", "pull", "diff", "test", "sync", "publish":
+		return true
 	default:
-		return fmt.Errorf("unknown profile subcommand %q; run `threadify profile help`", action)
+		return false
 	}
+}
 
+func profileFlagVisited(f *flag.FlagSet, name string) bool {
+	visited := false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == name {
+			visited = true
+		}
+	})
+	return visited
+}
+
+func profileParseFlags(action string, args []string, stderr io.Writer) (profileCommandFlags, bool, error) {
 	f := flag.NewFlagSet("threadify profile "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	cf := clientFlags{timeout: 60 * time.Second}
@@ -67,206 +92,249 @@ func runProfileCommand(ctx context.Context, action string, args []string, in io.
 
 	reordered, err := reorderRuleFlags(f, args)
 	if err != nil {
-		return err
+		return profileCommandFlags{}, false, err
 	}
 	if err := f.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return profileCommandFlags{}, true, nil
 		}
-		return err
+		return profileCommandFlags{}, false, err
 	}
 	if cf.timeout <= 0 {
-		return fmt.Errorf("timeout must be positive")
+		return profileCommandFlags{}, false, fmt.Errorf("timeout must be positive")
 	}
-	teamSet := false
-	f.Visit(func(fl *flag.Flag) {
-		if fl.Name == "team" {
-			teamSet = true
-		}
-	})
-	if teamSet && action != "sync" {
-		return fmt.Errorf("--team is only supported by `threadify profile sync`")
+	if profileFlagVisited(f, "team") && action != "sync" {
+		return profileCommandFlags{}, false, fmt.Errorf("--team is only supported by `threadify profile sync`")
 	}
-	pos := f.Args()
+	return profileCommandFlags{
+		cf:        cf,
+		jsonOut:   *jsonOut,
+		dir:       *dir,
+		version:   *version,
+		against:   *against,
+		publish:   *publish,
+		yes:       *yes || *yesShort,
+		force:     *force,
+		team:      *team,
+		refValue:  *refValue,
+		rangeFlag: *rangeFlag,
+		limit:     *limit,
+		showSQL:   *showSQL,
+		pos:       f.Args(),
+	}, false, nil
+}
 
-	if action == "init" {
-		if len(pos) != 1 {
-			return fmt.Errorf("profile init requires a slug, for example: threadify profile init customers")
-		}
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultProfilesDir
-		}
-		if err := profileInit(pos[0], targetDir, *jsonOut, out); err != nil {
-			return err
-		}
-		// Scaffolding remains usable before login or with an unavailable Engine;
-		// autoProfileSetup installs missing editor types automatically when connected.
-		var connected *client
-		if c, err := resolveClient(cf); err == nil {
-			connected = &c
-		}
-		autoProfileSetup(ctx, connected, targetDir, stderr)
-		return nil
+func profileRunInit(ctx context.Context, opts profileCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("profile init requires a slug, for example: threadify profile init customers")
 	}
-
-	c, err := resolveClient(cf)
-	if err != nil {
+	targetDir := defaultDir(opts.dir, defaultProfilesDir)
+	if err := profileInit(opts.pos[0], targetDir, opts.jsonOut, out); err != nil {
 		return err
 	}
+	// Scaffolding remains usable before login or with an unavailable Engine;
+	// autoProfileSetup installs missing editor types automatically when connected.
+	var connected *client
+	if c, err := resolveClient(opts.cf); err == nil {
+		connected = &c
+	}
+	autoProfileSetup(ctx, connected, targetDir, stderr)
+	return nil
+}
 
+func (c client) profileDispatchAction(ctx context.Context, action string, opts profileCommandFlags, in io.Reader, out, stderr io.Writer) error {
 	switch action {
 	case "setup":
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = "."
-		}
-		return c.profileSetup(ctx, targetDir, *jsonOut, out)
+		return c.profileSetup(ctx, defaultDir(opts.dir, "."), opts.jsonOut, out)
 	case "pull":
-		targetDir := *dir
-		if targetDir == "" {
-			targetDir = defaultProfilesDir
-		}
-		slug := ""
-		if len(pos) > 0 {
-			slug = pos[0]
-		}
-		if len(pos) > 1 {
-			return fmt.Errorf("profile pull accepts at most one profile slug")
-		}
-		autoProfileSetup(ctx, &c, targetDir, stderr)
-		return c.profilePull(ctx, slug, *version, targetDir, *force, *jsonOut, out)
+		return c.profileRunPull(ctx, opts, out, stderr)
 	case "diff":
-		if len(pos) == 1 {
-			autoProfileSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		} else if len(pos) == 2 {
-			autoProfileSetup(ctx, &c, ".", stderr)
-		}
-		return c.profileDiff(ctx, pos, *against, *jsonOut, out)
+		return c.profileRunDiff(ctx, opts, out, stderr)
 	case "test":
-		if len(pos) != 1 {
-			return fmt.Errorf("profile test requires a .profile.ts file path")
-		}
-		rng, err := normalizeProfileRange(*rangeFlag)
-		if err != nil {
-			return err
-		}
-		autoProfileSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-		return c.runProfileTest(ctx, pos[0], profileTestOpts{
-			RefValue: *refValue,
-			Range:    rng,
-			Limit:    *limit,
-			ShowSQL:  *showSQL,
-			JSONOut:  *jsonOut,
-		}, out)
+		return c.profileRunTestAction(ctx, opts, out, stderr)
 	case "sync":
-		if len(pos) > 1 {
-			return fmt.Errorf("profile sync takes one .profile.ts file or a folder of profiles")
-		}
-		target := defaultProfilesDir
-		if len(pos) == 1 {
-			target = pos[0]
-		}
-		confirmed := *yes || *yesShort
-		if isDir(target) {
-			autoProfileSetup(ctx, &c, target, stderr)
-			if err := c.profileSyncFolder(ctx, target, *publish, confirmed, *force, *jsonOut, *team, in, out); err != nil {
-				return err
-			}
-			refreshRulebookProfileTypes(ctx, &c, target)
-			return nil
-		}
-		autoProfileSetup(ctx, &c, filepath.Dir(target), stderr)
-		if err := c.profileSync(ctx, target, *publish, *force, *jsonOut, *team, out); err != nil {
-			return err
-		}
-		refreshRulebookProfileTypes(ctx, &c, filepath.Dir(target))
-		return nil
+		return c.profileRunSyncAction(ctx, opts, in, out, stderr)
 	case "publish":
-		if len(pos) != 1 {
-			return fmt.Errorf("profile publish requires a profile slug, for example: threadify profile publish customers --version 2")
-		}
-		if *version <= 0 {
-			return fmt.Errorf("profile publish requires --version N (positive integer)")
-		}
-		if err := c.profilePublish(ctx, pos[0], *version, *jsonOut, out); err != nil {
-			return err
-		}
-		refreshRulebookProfileTypes(ctx, &c, ".")
-		return nil
+		return c.profileRunPublishAction(ctx, opts, out)
 	default:
 		return fmt.Errorf("unknown profile subcommand %q; run `threadify profile help`", action)
 	}
 }
 
-func (c client) profilePull(ctx context.Context, slug string, version int, dir string, force, jsonOut bool, out io.Writer) error {
-	lock, err := readProfileLock(profileLockPath)
+func (c client) profileRunPull(ctx context.Context, opts profileCommandFlags, out, stderr io.Writer) error {
+	targetDir := defaultDir(opts.dir, defaultProfilesDir)
+	slug := ""
+	if len(opts.pos) > 0 {
+		slug = opts.pos[0]
+	}
+	if len(opts.pos) > 1 {
+		return fmt.Errorf("profile pull accepts at most one profile slug")
+	}
+	autoProfileSetup(ctx, &c, targetDir, stderr)
+	return c.profilePull(ctx, slug, opts.version, targetDir, opts.force, opts.jsonOut, out)
+}
+
+func (c client) profileRunDiff(ctx context.Context, opts profileCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) == 1 {
+		autoProfileSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
+	} else if len(opts.pos) == 2 {
+		autoProfileSetup(ctx, &c, ".", stderr)
+	}
+	return c.profileDiff(ctx, opts.pos, opts.against, opts.jsonOut, out)
+}
+
+func (c client) profileRunTestAction(ctx context.Context, opts profileCommandFlags, out, stderr io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("profile test requires a .profile.ts file path")
+	}
+	rng, err := normalizeProfileRange(opts.rangeFlag)
 	if err != nil {
 		return err
 	}
-	var slugs []string
+	autoProfileSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
+	return c.runProfileTest(ctx, opts.pos[0], profileTestOpts{
+		RefValue: opts.refValue,
+		Range:    rng,
+		Limit:    opts.limit,
+		ShowSQL:  opts.showSQL,
+		JSONOut:  opts.jsonOut,
+	}, out)
+}
+
+func (c client) profileRunSyncAction(ctx context.Context, opts profileCommandFlags, in io.Reader, out, stderr io.Writer) error {
+	if len(opts.pos) > 1 {
+		return fmt.Errorf("profile sync takes one .profile.ts file or a folder of profiles")
+	}
+	target := defaultProfilesDir
+	if len(opts.pos) == 1 {
+		target = opts.pos[0]
+	}
+	if isDir(target) {
+		autoProfileSetup(ctx, &c, target, stderr)
+		if err := c.profileSyncFolder(ctx, target, opts.publish, opts.yes, opts.force, opts.jsonOut, opts.team, in, out); err != nil {
+			return err
+		}
+		refreshRulebookProfileTypes(ctx, &c, target)
+		return nil
+	}
+	autoProfileSetup(ctx, &c, filepath.Dir(target), stderr)
+	if err := c.profileSync(ctx, target, opts.publish, opts.force, opts.jsonOut, opts.team, out); err != nil {
+		return err
+	}
+	refreshRulebookProfileTypes(ctx, &c, filepath.Dir(target))
+	return nil
+}
+
+func (c client) profileRunPublishAction(ctx context.Context, opts profileCommandFlags, out io.Writer) error {
+	if len(opts.pos) != 1 {
+		return fmt.Errorf("profile publish requires a profile slug, for example: threadify profile publish customers --version 2")
+	}
+	if opts.version <= 0 {
+		return fmt.Errorf("profile publish requires --version N (positive integer)")
+	}
+	if err := c.profilePublish(ctx, opts.pos[0], opts.version, opts.jsonOut, out); err != nil {
+		return err
+	}
+	refreshRulebookProfileTypes(ctx, &c, ".")
+	return nil
+}
+
+// runProfileCommand executes `threadify profile <action> ...`.
+func runProfileCommand(ctx context.Context, action string, args []string, in io.Reader, out, stderr io.Writer) error {
+	if isHelpAction(action) {
+		return writeWrappedHelp(out, profileHelp)
+	}
+	if !profileValidAction(action) {
+		return fmt.Errorf("unknown profile subcommand %q; run `threadify profile help`", action)
+	}
+	opts, shownHelp, err := profileParseFlags(action, args, stderr)
+	if err != nil {
+		return err
+	}
+	if shownHelp {
+		return nil
+	}
+	if action == "init" {
+		return profileRunInit(ctx, opts, out, stderr)
+	}
+	c, err := resolveClient(opts.cf)
+	if err != nil {
+		return err
+	}
+	return c.profileDispatchAction(ctx, action, opts, in, out, stderr)
+}
+
+type profilePulledItem struct {
+	Slug    string `json:"slug"`
+	Version int    `json:"version"`
+	Status  string `json:"status"`
+	File    string `json:"file"`
+}
+
+func (c client) profileResolveSlugs(ctx context.Context, slug string) ([]string, error) {
 	if slug != "" {
-		slugs = []string{slug}
-	} else {
-		slugs, err = c.profileSlugs(ctx)
-		if err != nil {
-			return err
-		}
+		return []string{slug}, nil
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
+	return c.profileSlugs(ctx)
+}
+
+func profileCheckLocalPullConflict(target, source string, force bool, lock profileLockFile, slug string) error {
+	if force {
+		return nil
 	}
-	type pulledItem struct {
-		Slug    string `json:"slug"`
-		Version int    `json:"version"`
-		Status  string `json:"status"`
-		File    string `json:"file"`
+	existingBytes, err := os.ReadFile(target)
+	if err != nil {
+		return nil
 	}
-	var pulled []pulledItem
-	for _, s := range slugs {
-		detail, err := c.profileDefinition(ctx, s, version, "")
-		if err != nil {
-			return err
-		}
-		resolvedSlug := detail.Profile.Slug
-		if resolvedSlug == "" {
-			resolvedSlug = s
-		}
-		source := detail.Version.Source
-		if detail.Version.Version <= 0 || strings.TrimSpace(source) == "" {
-			return fmt.Errorf("profile %q has no synced code version yet; create one with `threadify profile init %s` and sync it", resolvedSlug, resolvedSlug)
-		}
-		if !strings.HasSuffix(source, "\n") {
-			source += "\n"
-		}
-		target := filepath.Join(dir, resolvedSlug+".profile.ts")
-		if existingBytes, err := os.ReadFile(target); err == nil && !force {
-			if prev, ok := lock.Profiles[resolvedSlug]; ok {
-				if hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != source {
-					return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
-				}
-			}
-		}
-		if err := os.WriteFile(target, []byte(source), 0644); err != nil {
-			return err
-		}
-		lock.Profiles[resolvedSlug] = profileLockEntry{
-			Slug:        resolvedSlug,
-			File:        target,
-			BaseVersion: detail.Version.Version,
-			ContentHash: hashText(source),
-			SyncedAt:    time.Now().UTC(),
-		}
-		pulled = append(pulled, pulledItem{
-			Slug:    resolvedSlug,
-			Version: detail.Version.Version,
-			Status:  detail.Version.Status,
-			File:    target,
-		})
+	prev, ok := lock.Profiles[slug]
+	if ok && hashText(string(existingBytes)) != prev.ContentHash && string(existingBytes) != source {
+		return fmt.Errorf("%s has local uncommitted edits; commit/stash or pass --force to overwrite", target)
 	}
-	if err := writeProfileLock(profileLockPath, lock); err != nil {
-		return err
+	return nil
+}
+
+func (c client) profilePullOne(ctx context.Context, s string, version int, dir string, force bool, lock *profileLockFile) (profilePulledItem, error) {
+	detail, err := c.profileDefinition(ctx, s, version, "")
+	if err != nil {
+		return profilePulledItem{}, err
 	}
+	resolvedSlug := detail.Profile.Slug
+	if resolvedSlug == "" {
+		resolvedSlug = s
+	}
+	target, err := safePullTarget(dir, resolvedSlug, ".profile.ts")
+	if err != nil {
+		return profilePulledItem{}, err
+	}
+	source := detail.Version.Source
+	if detail.Version.Version <= 0 || strings.TrimSpace(source) == "" {
+		return profilePulledItem{}, fmt.Errorf("profile %q has no synced code version yet; create one with `threadify profile init %s` and sync it", resolvedSlug, resolvedSlug)
+	}
+	if !strings.HasSuffix(source, "\n") {
+		source += "\n"
+	}
+	if err := profileCheckLocalPullConflict(target, source, force, *lock, resolvedSlug); err != nil {
+		return profilePulledItem{}, err
+	}
+	if err := os.WriteFile(target, []byte(source), 0644); err != nil {
+		return profilePulledItem{}, err
+	}
+	lock.Profiles[resolvedSlug] = profileLockEntry{
+		Slug:        resolvedSlug,
+		File:        target,
+		BaseVersion: detail.Version.Version,
+		ContentHash: hashText(source),
+		SyncedAt:    time.Now().UTC(),
+	}
+	return profilePulledItem{
+		Slug:    resolvedSlug,
+		Version: detail.Version.Version,
+		Status:  detail.Version.Status,
+		File:    target,
+	}, nil
+}
+
+func profilePrintPulled(out io.Writer, pulled []profilePulledItem, jsonOut bool) error {
 	if jsonOut {
 		return encodeJSON(out, map[string]any{"pulled": pulled})
 	}
@@ -280,89 +348,137 @@ func (c client) profilePull(ctx context.Context, slug string, version int, dir s
 	return nil
 }
 
+func (c client) profilePull(ctx context.Context, slug string, version int, dir string, force, jsonOut bool, out io.Writer) error {
+	lock, err := readProfileLock(profileLockPath)
+	if err != nil {
+		return err
+	}
+	slugs, err := c.profileResolveSlugs(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	var pulled []profilePulledItem
+	for _, s := range slugs {
+		item, err := c.profilePullOne(ctx, s, version, dir, force, &lock)
+		if err != nil {
+			if len(pulled) > 0 {
+				_ = writeProfileLock(profileLockPath, lock)
+			}
+			return err
+		}
+		pulled = append(pulled, item)
+	}
+	if err := writeProfileLock(profileLockPath, lock); err != nil {
+		return err
+	}
+	return profilePrintPulled(out, pulled, jsonOut)
+}
+
+func (c client) profileLoadVersionDiffPair(ctx context.Context, refA, refB string) (diffPair, error) {
+	slugA, verA, err := parseVersionRef(refA)
+	if err != nil {
+		return diffPair{}, err
+	}
+	slugB, verB, err := parseVersionRef(refB)
+	if err != nil {
+		return diffPair{}, err
+	}
+	detA, err := c.profileDefinition(ctx, slugA, verA, "")
+	if err != nil {
+		return diffPair{}, err
+	}
+	detB, err := c.profileDefinition(ctx, slugB, verB, "")
+	if err != nil {
+		return diffPair{}, err
+	}
+	return diffPair{
+		aLabel:  fmt.Sprintf("%s@v%d (%s)", detA.Profile.Slug, detA.Version.Version, detA.Version.Status),
+		bLabel:  fmt.Sprintf("%s@v%d (%s)", detB.Profile.Slug, detB.Version.Version, detB.Version.Status),
+		aSource: detA.Version.Source,
+		bSource: detB.Version.Source,
+	}, nil
+}
+
+func (c client) profileLoadLocalDiffPair(ctx context.Context, filePath string, against int) (diffPair, error) {
+	local, err := compileProfileFile(filePath)
+	if err != nil {
+		return diffPair{}, err
+	}
+	if local.Slug == "" {
+		return diffPair{}, fmt.Errorf("could not determine profile slug from %s", filePath)
+	}
+	remote, err := diffBase(ctx, local.Slug, against, c.profileDefinition)
+	if err != nil {
+		return diffPair{}, err
+	}
+	pair := diffPair{
+		aLabel:  fmt.Sprintf("%s (not on Engine)", local.Slug),
+		bLabel:  filePath + " (local)",
+		bSource: local.Source,
+	}
+	if remote != nil {
+		pair.aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Profile.Slug, remote.Version.Version, remote.Version.Status)
+		pair.aSource = remote.Version.Source
+	}
+	return pair, nil
+}
+
+func profilePrintDiffSummary(out io.Writer, summary profileDiffSummary) {
+	rows := []struct {
+		prefix string
+		items  []string
+	}{
+		{"Refs added:       ", summary.RefsAdded},
+		{"Refs removed:     ", summary.RefsRemoved},
+		{"Metrics added:    ", summary.MetricsAdded},
+		{"Metrics removed:  ", summary.MetricsRemoved},
+		{"Metrics changed:  ", summary.MetricsChanged},
+	}
+	for _, row := range rows {
+		if len(row.items) > 0 {
+			fmt.Fprintf(out, "%s%s\n", row.prefix, strings.Join(row.items, ", "))
+		}
+	}
+	if summary.OverviewChange != "" {
+		fmt.Fprintf(out, "Overview:         %s\n", summary.OverviewChange)
+	}
+}
+
 func (c client) profileDiff(ctx context.Context, pos []string, against int, jsonOut bool, out io.Writer) error {
 	if len(pos) == 0 || len(pos) > 2 {
 		return fmt.Errorf("usage: threadify profile diff <file> [--against N]  OR  threadify profile diff <slug@v1> <slug@v2>")
 	}
 
-	var aLabel, bLabel, aSource, bSource string
+	var pair diffPair
+	var err error
 	if len(pos) == 2 {
-		slugA, verA, err := parseVersionRef(pos[0])
-		if err != nil {
-			return err
-		}
-		slugB, verB, err := parseVersionRef(pos[1])
-		if err != nil {
-			return err
-		}
-		detA, err := c.profileDefinition(ctx, slugA, verA, "")
-		if err != nil {
-			return err
-		}
-		detB, err := c.profileDefinition(ctx, slugB, verB, "")
-		if err != nil {
-			return err
-		}
-		aLabel = fmt.Sprintf("%s@v%d (%s)", detA.Profile.Slug, detA.Version.Version, detA.Version.Status)
-		bLabel = fmt.Sprintf("%s@v%d (%s)", detB.Profile.Slug, detB.Version.Version, detB.Version.Status)
-		aSource = detA.Version.Source
-		bSource = detB.Version.Source
+		pair, err = c.profileLoadVersionDiffPair(ctx, pos[0], pos[1])
 	} else {
-		local, err := compileProfileFile(pos[0])
-		if err != nil {
-			return err
-		}
-		if local.Slug == "" {
-			return fmt.Errorf("could not determine profile slug from %s", pos[0])
-		}
-		remote, err := diffBase(ctx, local.Slug, against, c.profileDefinition)
-		if err != nil {
-			return err
-		}
-		if remote == nil {
-			aLabel = fmt.Sprintf("%s (not on Engine)", local.Slug)
-			aSource = ""
-		} else {
-			aLabel = fmt.Sprintf("%s@v%d (%s)", remote.Profile.Slug, remote.Version.Version, remote.Version.Status)
-			aSource = remote.Version.Source
-		}
-		bLabel = pos[0] + " (local)"
-		bSource = local.Source
+		pair, err = c.profileLoadLocalDiffPair(ctx, pos[0], against)
+	}
+	if err != nil {
+		return err
 	}
 
-	summary := summarizeProfileDiff(aSource, bSource)
-	diffText := unifiedDiff(aLabel, bLabel, aSource, bSource)
+	summary := summarizeProfileDiff(pair.aSource, pair.bSource)
+	diffText := unifiedDiff(pair.aLabel, pair.bLabel, pair.aSource, pair.bSource)
 	if jsonOut {
 		return encodeJSON(out, map[string]any{
-			"from":    aLabel,
-			"to":      bLabel,
+			"from":    pair.aLabel,
+			"to":      pair.bLabel,
 			"changed": diffText != "",
 			"summary": summary,
 			"diff":    diffText,
 		})
 	}
 	if diffText == "" {
-		fmt.Fprintf(out, "No changes between %s and %s.\n", aLabel, bLabel)
+		fmt.Fprintf(out, "No changes between %s and %s.\n", pair.aLabel, pair.bLabel)
 		return nil
 	}
-	if len(summary.RefsAdded) > 0 {
-		fmt.Fprintf(out, "Refs added:       %s\n", strings.Join(summary.RefsAdded, ", "))
-	}
-	if len(summary.RefsRemoved) > 0 {
-		fmt.Fprintf(out, "Refs removed:     %s\n", strings.Join(summary.RefsRemoved, ", "))
-	}
-	if len(summary.MetricsAdded) > 0 {
-		fmt.Fprintf(out, "Metrics added:    %s\n", strings.Join(summary.MetricsAdded, ", "))
-	}
-	if len(summary.MetricsRemoved) > 0 {
-		fmt.Fprintf(out, "Metrics removed:  %s\n", strings.Join(summary.MetricsRemoved, ", "))
-	}
-	if len(summary.MetricsChanged) > 0 {
-		fmt.Fprintf(out, "Metrics changed:  %s\n", strings.Join(summary.MetricsChanged, ", "))
-	}
-	if summary.OverviewChange != "" {
-		fmt.Fprintf(out, "Overview:         %s\n", summary.OverviewChange)
-	}
+	profilePrintDiffSummary(out, summary)
 	fmt.Fprint(out, diffText)
 	return nil
 }
@@ -427,7 +543,7 @@ func (c client) runProfileTest(ctx context.Context, filePath string, opts profil
 	return nil
 }
 
-func printProfileBacktest(out io.Writer, resp profileBacktestDTO, showSQL bool) {
+func profilePrintBacktestHeader(out io.Writer, resp profileBacktestDTO) {
 	title := resp.Slug
 	if resp.Name != "" && resp.Name != resp.Slug {
 		title = fmt.Sprintf("%s (%s)", resp.Slug, resp.Name)
@@ -453,71 +569,96 @@ func printProfileBacktest(out io.Writer, resp profileBacktestDTO, showSQL bool) 
 	}
 	details = append(details, []string{"  Overview", overview})
 	writeTable(out, nil, details)
-	if len(resp.Warnings) > 0 {
-		fmt.Fprintln(out, "Warnings:")
-		for _, w := range resp.Warnings {
-			fmt.Fprintf(out, "  - %s\n", w)
-		}
+}
+
+func profilePrintBacktestWarnings(out io.Writer, warnings []string) {
+	if len(warnings) == 0 {
+		return
 	}
-	if len(resp.Metrics) > 0 {
-		fmt.Fprintln(out, "Metrics:")
-		for _, m := range resp.Metrics {
-			status := "EXPLAIN ok"
-			if !m.ExplainOk {
-				if m.ExplainError != "" {
-					status = "EXPLAIN failed: " + m.ExplainError
-				} else {
-					status = "EXPLAIN failed"
-				}
-			}
-			unit := ""
-			if m.Unit != "" {
-				unit = " [" + m.Unit + "]"
-			}
-			label := m.Label
-			if label == "" {
-				label = m.Key
-			}
-			fmt.Fprintf(out, "  - %s (%s%s): %s\n", m.Key, label, unit, status)
-			if showSQL && strings.TrimSpace(m.SQL) != "" {
-				for _, line := range strings.Split(strings.TrimSpace(m.SQL), "\n") {
-					fmt.Fprintf(out, "      %s\n", line)
-				}
-			}
-		}
+	fmt.Fprintln(out, "Warnings:")
+	for _, w := range warnings {
+		fmt.Fprintf(out, "  - %s\n", w)
 	}
-	if len(resp.Entities) > 0 {
-		fmt.Fprintln(out, "Entities:")
-		for _, e := range resp.Entities {
-			state := "would create"
-			if e.ExistsInLive {
-				state = "existing"
-			}
-			header := fmt.Sprintf("  %s (%s)", e.RefValue, state)
-			if e.Name != "" {
-				header = fmt.Sprintf("  %s — %s (%s)", e.RefValue, e.Name, state)
-			}
-			fmt.Fprintln(out, header)
-			for _, m := range e.Metrics {
-				if m.Error != "" {
-					fmt.Fprintf(out, "    %s: error: %s\n", m.Key, m.Error)
-					continue
-				}
-				val := formatBacktestValue(m.Value)
-				liveVal := formatBacktestValue(m.LiveValue)
-				switch {
-				case m.Changed && liveVal != "":
-					fmt.Fprintf(out, "    %s: %s (live: %s, changed)\n", m.Key, val, liveVal)
-				case m.Changed:
-					fmt.Fprintf(out, "    %s: %s (changed)\n", m.Key, val)
-				case liveVal != "":
-					fmt.Fprintf(out, "    %s: %s (unchanged)\n", m.Key, val)
-				default:
-					fmt.Fprintf(out, "    %s: %s\n", m.Key, val)
-				}
+}
+
+func profileExplainStatus(m profileBacktestMetricDTO) string {
+	if m.ExplainOk {
+		return "EXPLAIN ok"
+	}
+	if m.ExplainError != "" {
+		return "EXPLAIN failed: " + m.ExplainError
+	}
+	return "EXPLAIN failed"
+}
+
+func profilePrintBacktestMetrics(out io.Writer, metrics []profileBacktestMetricDTO, showSQL bool) {
+	if len(metrics) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "Metrics:")
+	for _, m := range metrics {
+		unit := ""
+		if m.Unit != "" {
+			unit = " [" + m.Unit + "]"
+		}
+		label := m.Label
+		if label == "" {
+			label = m.Key
+		}
+		fmt.Fprintf(out, "  - %s (%s%s): %s\n", m.Key, label, unit, profileExplainStatus(m))
+		if showSQL && strings.TrimSpace(m.SQL) != "" {
+			for _, line := range strings.Split(strings.TrimSpace(m.SQL), "\n") {
+				fmt.Fprintf(out, "      %s\n", line)
 			}
 		}
 	}
+}
+
+func profilePrintBacktestEntityMetric(out io.Writer, m profileBacktestEntityMetricDTO) {
+	if m.Error != "" {
+		fmt.Fprintf(out, "    %s: error: %s\n", m.Key, m.Error)
+		return
+	}
+	val := formatBacktestValue(m.Value)
+	liveVal := formatBacktestValue(m.LiveValue)
+	switch {
+	case m.Changed && liveVal != "":
+		fmt.Fprintf(out, "    %s: %s (live: %s, changed)\n", m.Key, val, liveVal)
+	case m.Changed:
+		fmt.Fprintf(out, "    %s: %s (changed)\n", m.Key, val)
+	case liveVal != "":
+		fmt.Fprintf(out, "    %s: %s (unchanged)\n", m.Key, val)
+	default:
+		fmt.Fprintf(out, "    %s: %s\n", m.Key, val)
+	}
+}
+
+func profilePrintBacktestEntities(out io.Writer, entities []profileBacktestEntityDTO) {
+	if len(entities) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "Entities:")
+	for _, e := range entities {
+		state := "would create"
+		if e.ExistsInLive {
+			state = "existing"
+		}
+		header := fmt.Sprintf("  %s (%s)", e.RefValue, state)
+		if e.Name != "" {
+			header = fmt.Sprintf("  %s — %s (%s)", e.RefValue, e.Name, state)
+		}
+		fmt.Fprintln(out, header)
+		for _, m := range e.Metrics {
+			profilePrintBacktestEntityMetric(out, m)
+		}
+	}
+}
+
+func printProfileBacktest(out io.Writer, resp profileBacktestDTO, showSQL bool) {
+	profilePrintBacktestHeader(out, resp)
+	profilePrintBacktestWarnings(out, resp.Warnings)
+	profilePrintBacktestMetrics(out, resp.Metrics, showSQL)
+	profilePrintBacktestEntities(out, resp.Entities)
 }
 
 func formatBacktestValue(raw json.RawMessage) string {
@@ -536,31 +677,17 @@ func formatBacktestValue(raw json.RawMessage) string {
 	return string(trimmed)
 }
 
-func (c client) profileSync(ctx context.Context, filePath string, publish, force, jsonOut bool, team string, out io.Writer) error {
-	compiled, err := compileProfileFile(filePath)
-	if err != nil {
-		return err
-	}
-	if compiled.Slug == "" {
-		return fmt.Errorf("could not determine profile slug from %s", filePath)
-	}
-
-	lock, err := readProfileLock(profileLockPath)
-	if err != nil {
-		return err
-	}
+func profileBuildSyncRequest(compiled compiledProfile, filePath string, lock profileLockFile, publish, force bool, team string) profileSyncRequest {
 	var baseVersion *int
 	if entry, ok := lock.Profiles[compiled.Slug]; ok && entry.BaseVersion > 0 {
 		v := entry.BaseVersion
 		baseVersion = &v
 	}
-
 	var gitCommit *string
 	if commit := detectGitCommit(filepath.Dir(filePath)); commit != "" {
 		gitCommit = &commit
 	}
-
-	req := profileSyncRequest{
+	return profileSyncRequest{
 		Source:      compiled.Source,
 		Compiled:    compiled.Compiled,
 		BaseVersion: baseVersion,
@@ -570,42 +697,25 @@ func (c client) profileSync(ctx context.Context, filePath string, publish, force
 		Origin:      "cli",
 		GitCommit:   gitCommit,
 	}
+}
 
-	resp, conflict, err := c.syncProfile(ctx, req)
-	if err != nil {
-		return err
+func profileSyncConflictError(out io.Writer, slug, filePath, localSource string, conflict *profileConflictDTO) error {
+	diffText := unifiedDiff(
+		fmt.Sprintf("%s@v%d (remote)", slug, conflict.RemoteLatestVersion),
+		filePath+" (local)",
+		conflict.RemoteSource,
+		localSource,
+	)
+	if diffText != "" {
+		fmt.Fprint(out, diffText)
 	}
-	if conflict != nil {
-		diffText := unifiedDiff(
-			fmt.Sprintf("%s@v%d (remote)", compiled.Slug, conflict.RemoteLatestVersion),
-			filePath+" (local)",
-			conflict.RemoteSource,
-			compiled.Source,
-		)
-		if diffText != "" {
-			fmt.Fprint(out, diffText)
-		}
-		if conflict.Message != "" {
-			return errors.New(conflict.Message)
-		}
-		return fmt.Errorf("profile %q has a remote conflict at v%d", compiled.Slug, conflict.RemoteLatestVersion)
+	if conflict.Message != "" {
+		return errors.New(conflict.Message)
 	}
+	return fmt.Errorf("profile %q has a remote conflict at v%d", slug, conflict.RemoteLatestVersion)
+}
 
-	slug := resp.Profile.Slug
-	if slug == "" {
-		slug = compiled.Slug
-	}
-	lock.Profiles[slug] = profileLockEntry{
-		Slug:        slug,
-		File:        filePath,
-		BaseVersion: resp.Version.Version,
-		ContentHash: hashText(compiled.Source),
-		SyncedAt:    time.Now().UTC(),
-	}
-	if err := writeProfileLock(profileLockPath, lock); err != nil {
-		return err
-	}
-
+func profilePrintSyncResult(out io.Writer, slug string, resp profileSyncRespDTO, jsonOut bool) error {
 	if jsonOut {
 		summary := resp
 		summary.Version.Source = ""
@@ -624,6 +734,43 @@ func (c client) profileSync(ctx context.Context, filePath string, publish, force
 		}
 	}
 	return nil
+}
+
+func (c client) profileSync(ctx context.Context, filePath string, publish, force, jsonOut bool, team string, out io.Writer) error {
+	compiled, err := compileProfileFile(filePath)
+	if err != nil {
+		return err
+	}
+	if compiled.Slug == "" {
+		return fmt.Errorf("could not determine profile slug from %s", filePath)
+	}
+	lock, err := readProfileLock(profileLockPath)
+	if err != nil {
+		return err
+	}
+	req := profileBuildSyncRequest(compiled, filePath, lock, publish, force, team)
+	resp, conflict, err := c.syncProfile(ctx, req)
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return profileSyncConflictError(out, compiled.Slug, filePath, compiled.Source, conflict)
+	}
+	slug := resp.Profile.Slug
+	if slug == "" {
+		slug = compiled.Slug
+	}
+	lock.Profiles[slug] = profileLockEntry{
+		Slug:        slug,
+		File:        filePath,
+		BaseVersion: resp.Version.Version,
+		ContentHash: hashText(compiled.Source),
+		SyncedAt:    time.Now().UTC(),
+	}
+	if err := writeProfileLock(profileLockPath, lock); err != nil {
+		return err
+	}
+	return profilePrintSyncResult(out, slug, resp, jsonOut)
 }
 
 func (c client) profilePublish(ctx context.Context, slug string, version int, jsonOut bool, out io.Writer) error {

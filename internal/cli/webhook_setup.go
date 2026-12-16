@@ -210,6 +210,24 @@ type webhookSetupResult struct {
 	typesInstalled         bool
 }
 
+func webhookSetupEditorFiles(result webhookSetupResult) []editorFile {
+	files := []editorFile{{path: result.TypesFile}}
+	if result.EventTypesFile != "" {
+		note := "no providers connected (stub)"
+		if result.ProvidersConnected {
+			note = countOf(result.EventCount, "event type")
+		}
+		files = append(files, editorFile{result.EventTypesFile, note})
+	}
+	if result.TSConfigCreated {
+		files = append(files, editorFile{result.TSConfigFile, "created"})
+	}
+	if result.WebhookTSConfigCreated {
+		files = append(files, editorFile{result.WebhookTSConfigFile, "created"})
+	}
+	return files
+}
+
 func (c client) webhookSetup(ctx context.Context, projectDir, team string, jsonOut bool, out io.Writer) error {
 	whDir := ""
 	if info, err := os.Stat(filepath.Join(projectDir, defaultWebhooksDir)); err == nil && info.IsDir() {
@@ -226,21 +244,7 @@ func (c client) webhookSetup(ctx context.Context, projectDir, team string, jsonO
 	if jsonOut {
 		return encodeJSON(out, result)
 	}
-	files := []editorFile{{path: result.TypesFile}}
-	if result.EventTypesFile != "" {
-		note := "no providers connected (stub)"
-		if result.ProvidersConnected {
-			note = countOf(result.EventCount, "event type")
-		}
-		files = append(files, editorFile{result.EventTypesFile, note})
-	}
-	if result.TSConfigCreated {
-		files = append(files, editorFile{result.TSConfigFile, "created"})
-	}
-	if result.WebhookTSConfigCreated {
-		files = append(files, editorFile{result.WebhookTSConfigFile, "created"})
-	}
-	printEditorSetup(out, "@threadify/webhooks", files)
+	printEditorSetup(out, "@threadify/webhooks", webhookSetupEditorFiles(result))
 	return nil
 }
 
@@ -271,69 +275,14 @@ func installWebhookEditorFilesWithTeam(ctx context.Context, c *client, projectDi
 		EventTypesFile: filepath.Join(typesDir, "webhook-events.d.ts"),
 		TSConfigFile:   filepath.Join(sdkDir, "webhooks.tsconfig.json"),
 	}
-	_, err := os.Stat(result.TypesFile)
-	if err != nil && !os.IsNotExist(err) {
+	if err := webhookInstallCoreTypes(ctx, c, sdkDir, refresh, &result); err != nil {
 		return result, err
 	}
-	if refresh || os.IsNotExist(err) {
-		types, etag := "", ""
-		source := "embedded"
-		if c != nil && c.base != "" {
-			if downloaded, dlEtag, dlErr := c.webhooksSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
-				types = downloaded
-				etag = dlEtag
-				source = "engine"
-			}
-		}
-		if strings.TrimSpace(types) == "" {
-			types = embeddedWebhooksDTS
-			sum := sha256.Sum256([]byte(types))
-			etag = `"` + hex.EncodeToString(sum[:8]) + `"`
-			source = "embedded"
-		}
-		if err := os.MkdirAll(sdkDir, 0755); err != nil {
-			return result, err
-		}
-		existingTypes, readErr := os.ReadFile(result.TypesFile)
-		if readErr != nil || string(existingTypes) != types {
-			result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), true)
-			if err != nil {
-				return result, err
-			}
-		}
-		if result.typesInstalled && etag != "" {
-			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "webhooks-sdk.etag"), []byte(etag+"\n"), true); err != nil {
-				return result, err
-			}
-		}
-		result.ETag = etag
-		result.Source = source
-	} else {
-		result.Source = "existing"
-		if etag, err := os.ReadFile(filepath.Join(sdkDir, "webhooks-sdk.etag")); err == nil {
-			result.ETag = strings.TrimSpace(string(etag))
-		}
-	}
-
-	if err := os.MkdirAll(typesDir, 0755); err != nil {
+	if err := webhookInstallEventTypes(ctx, c, typesDir, team, refresh, &result); err != nil {
 		return result, err
 	}
-	_, eventStatErr := os.Stat(result.EventTypesFile)
-	if refresh || os.IsNotExist(eventStatErr) {
-		eventDTS := fallbackWebhookEventsDTS
-		if c != nil && c.base != "" && c.key != "" {
-			if info, fErr := c.fetchWebhookEventTypes(ctx, team); fErr == nil && strings.TrimSpace(info.Types) != "" {
-				eventDTS = info.Types
-				result.ProvidersConnected = info.Connected
-				result.Sources = info.Sources
-				result.EventCount = len(info.Events)
-			}
-		}
-		if _, err := writeRuleEditorFile(result.EventTypesFile, []byte(eventDTS), refresh); err != nil {
-			return result, err
-		}
-	}
 
+	var err error
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(webhookEditorConfig), refresh)
 	if err != nil {
 		return result, err
@@ -343,45 +292,90 @@ func installWebhookEditorFilesWithTeam(ctx context.Context, c *client, projectDi
 	return result, err
 }
 
-func installWebhookDirConfig(projectDir, whDir, typesFile string) (string, bool, error) {
-	if whDir == "" {
-		return "", false, nil
-	}
-	project, err := filepath.Abs(projectDir)
-	if err != nil {
-		return "", false, err
-	}
-	dir, err := filepath.Abs(whDir)
-	if err != nil {
-		return "", false, err
-	}
-	rel, err := filepath.Rel(project, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false, nil
-	}
-	entries, err := os.ReadDir(dir)
+func webhookInstallCoreTypes(ctx context.Context, c *client, sdkDir string, refresh bool, result *webhookSetupResult) error {
+	_, err := os.Stat(result.TypesFile)
 	if err != nil && !os.IsNotExist(err) {
-		return "", false, err
+		return err
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".webhook.ts") {
-			continue
+	if refresh || os.IsNotExist(err) {
+		types, etag, source := webhookResolveCoreTypes(ctx, c)
+		return webhookWriteCoreTypes(sdkDir, types, etag, source, result)
+	}
+	result.Source = "existing"
+	if etag, rErr := os.ReadFile(filepath.Join(sdkDir, "webhooks-sdk.etag")); rErr == nil {
+		result.ETag = strings.TrimSpace(string(etag))
+	}
+	return nil
+}
+
+func webhookResolveCoreTypes(ctx context.Context, c *client) (types, etag, source string) {
+	if c != nil && c.base != "" {
+		if downloaded, dlEtag, dlErr := c.webhooksSdk(ctx); dlErr == nil && strings.TrimSpace(downloaded) != "" {
+			return downloaded, dlEtag, "engine"
 		}
-		switch filepath.Ext(name) {
-		case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
-			return "", false, nil
+	}
+	types = embeddedWebhooksDTS
+	sum := sha256.Sum256([]byte(types))
+	return types, `"` + hex.EncodeToString(sum[:8]) + `"`, "embedded"
+}
+
+func webhookWriteCoreTypes(sdkDir, types, etag, source string, result *webhookSetupResult) error {
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		return err
+	}
+	existingTypes, readErr := os.ReadFile(result.TypesFile)
+	if readErr != nil || string(existingTypes) != types {
+		var err error
+		result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), true)
+		if err != nil {
+			return err
 		}
 	}
-	absTypesFile, err := filepath.Abs(typesFile)
-	if err != nil {
+	if result.typesInstalled && etag != "" {
+		if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "webhooks-sdk.etag"), []byte(etag+"\n"), true); err != nil {
+			return err
+		}
+	}
+	result.ETag = etag
+	result.Source = source
+	return nil
+}
+
+func webhookInstallEventTypes(ctx context.Context, c *client, typesDir, team string, refresh bool, result *webhookSetupResult) error {
+	if err := os.MkdirAll(typesDir, 0755); err != nil {
+		return err
+	}
+	_, eventStatErr := os.Stat(result.EventTypesFile)
+	if !refresh && !os.IsNotExist(eventStatErr) {
+		return nil
+	}
+	eventDTS := webhookResolveEventTypes(ctx, c, team, result)
+	_, err := writeRuleEditorFile(result.EventTypesFile, []byte(eventDTS), refresh)
+	return err
+}
+
+func webhookResolveEventTypes(ctx context.Context, c *client, team string, result *webhookSetupResult) string {
+	if c != nil && c.base != "" && c.key != "" {
+		if info, fErr := c.fetchWebhookEventTypes(ctx, team); fErr == nil && strings.TrimSpace(info.Types) != "" {
+			result.ProvidersConnected = info.Connected
+			result.Sources = info.Sources
+			result.EventCount = len(info.Events)
+			return info.Types
+		}
+	}
+	return fallbackWebhookEventsDTS
+}
+
+func installWebhookDirConfig(projectDir, whDir, typesFile string) (string, bool, error) {
+	dir, inside, err := resolveEditorSubdir(projectDir, whDir)
+	if err != nil || !inside {
 		return "", false, err
 	}
-	typesRel, err := filepath.Rel(dir, absTypesFile)
-	if err != nil {
+	hasOther, err := dirHasOtherScriptFiles(dir, ".webhook.ts")
+	if err != nil || hasOther {
 		return "", false, err
 	}
-	typesDirRel, err := filepath.Rel(dir, filepath.Join(filepath.Dir(absTypesFile), "types"))
+	typesRel, typesDirRel, err := editorDirConfigPaths(dir, typesFile)
 	if err != nil {
 		return "", false, err
 	}
@@ -398,28 +392,5 @@ func installWebhookDirConfig(projectDir, whDir, typesFile string) (string, bool,
 }
 
 func webhookEditorProjectDir(whDir string) (string, error) {
-	start, err := filepath.Abs(whDir)
-	if err != nil {
-		return "", err
-	}
-	for current := start; ; current = filepath.Dir(current) {
-		for _, marker := range []string{".threadify", ".git"} {
-			if _, err := os.Stat(filepath.Join(current, marker)); err == nil {
-				return current, nil
-			}
-		}
-		parent := filepath.Dir(current)
-		if filepath.Base(current) == "webhooks" && filepath.Base(parent) == "threadify" {
-			return filepath.Dir(parent), nil
-		}
-		if parent == current {
-			break
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		if rel, err := filepath.Rel(cwd, start); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return cwd, nil
-		}
-	}
-	return start, nil
+	return editorProjectDir(whDir, "webhooks")
 }

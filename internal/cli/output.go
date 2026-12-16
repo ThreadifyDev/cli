@@ -90,8 +90,8 @@ func writeTable(w io.Writer, headers []string, rows [][]string) {
 	}
 }
 
-// printJSONTo writes v as indented JSON.
-func printJSONTo(w io.Writer, v any) error {
+// encodeJSON writes v as indented JSON.
+func encodeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
@@ -202,15 +202,32 @@ func DescribeError(err error) string {
 		return ""
 	}
 	msg := err.Error()
-	hint := ""
+	status := outputErrorStatus(err, msg)
+	msg = outputCleanEngineError(msg, status)
+	hint := outputErrorHint(err, msg, status)
+	msg = outputFormatErrorHeadline(msg)
 
-	var httpErr *httpError
-	status := 0
-	if errors.As(err, &httpErr) {
-		status = httpErr.Status
-	} else if i := strings.Index(msg, "Engine HTTP "); i >= 0 {
-		fmt.Sscanf(msg[i:], "Engine HTTP %d:", &status)
+	out := "Error: " + msg
+	if hint != "" {
+		out += "\n  " + hint
 	}
+	return out
+}
+
+func outputErrorStatus(err error, msg string) int {
+	var httpErr *httpError
+	if errors.As(err, &httpErr) {
+		return httpErr.Status
+	}
+	if i := strings.Index(msg, "Engine HTTP "); i >= 0 {
+		var status int
+		fmt.Sscanf(msg[i:], "Engine HTTP %d:", &status)
+		return status
+	}
+	return 0
+}
+
+func outputCleanEngineError(msg string, status int) string {
 	if i := strings.Index(msg, "Engine HTTP "); i >= 0 {
 		prefix := msg[:i]
 		body := msg[i:]
@@ -219,19 +236,20 @@ func DescribeError(err error) string {
 		}
 		msg = prefix + engineMessage(body, status)
 	}
-	if strings.HasPrefix(msg, "GraphQL: ") {
-		msg = strings.TrimPrefix(msg, "GraphQL: ")
+	msg = strings.TrimPrefix(msg, "GraphQL: ")
+	if status == 404 && !strings.Contains(strings.ToLower(msg), "not found") {
+		msg += " (not found)"
 	}
+	return msg
+}
 
+func outputErrorHint(err error, msg string, status int) string {
+	hint := ""
 	switch status {
 	case 401:
 		hint = "Sign in with `threadify login`, or check THREADIFY_API_KEY."
 	case 403:
 		hint = "Your key is signed in but lacks permission for this. Ask an admin, or use a key with the right role."
-	case 404:
-		if !strings.Contains(strings.ToLower(msg), "not found") {
-			msg += " (not found)"
-		}
 	case 429:
 		hint = "The Engine is rate limiting this key. Wait a moment and try again."
 	}
@@ -240,7 +258,10 @@ func DescribeError(err error) string {
 	if errors.As(err, &opErr) || (errors.As(err, &urlErr) && strings.Contains(msg, "connection refused")) {
 		hint = "Can't reach the Engine. Check the URL with `threadify config show`, or pass --api-url."
 	}
+	return hint
+}
 
+func outputFormatErrorHeadline(msg string) string {
 	msg = strings.TrimSpace(msg)
 	// Engine error codes such as "authentication_required" read as words.
 	if !strings.ContainsAny(msg, " \n") && strings.Contains(msg, "_") && strings.ToLower(msg) == msg {
@@ -249,11 +270,7 @@ func DescribeError(err error) string {
 	if msg != "" {
 		msg = strings.ToUpper(msg[:1]) + msg[1:]
 	}
-	out := "Error: " + msg
-	if hint != "" {
-		out += "\n  " + hint
-	}
-	return out
+	return msg
 }
 
 // engineMessage pulls a readable message out of an Engine error body such as
@@ -275,8 +292,22 @@ func engineMessage(body string, status int) string {
 	if main == "" {
 		main = env.Error
 	}
+	details := outputEngineErrorDetails(env.Errors)
+	switch {
+	case main != "" && len(details) > 0:
+		return main + "\n  " + strings.Join(details, "\n  ")
+	case main != "":
+		return main
+	case len(details) > 0:
+		return strings.Join(details, "\n  ")
+	default:
+		return fmt.Sprintf("Engine returned HTTP %d", status)
+	}
+}
+
+func outputEngineErrorDetails(rawErrors []json.RawMessage) []string {
 	var details []string
-	for _, raw := range env.Errors {
+	for _, raw := range rawErrors {
 		var s string
 		if json.Unmarshal(raw, &s) == nil {
 			details = append(details, cleanEngineDetail(s))
@@ -289,16 +320,7 @@ func engineMessage(body string, status int) string {
 			details = append(details, cleanEngineDetail(o.Message))
 		}
 	}
-	switch {
-	case main != "" && len(details) > 0:
-		return main + "\n  " + strings.Join(details, "\n  ")
-	case main != "":
-		return main
-	case len(details) > 0:
-		return strings.Join(details, "\n  ")
-	default:
-		return fmt.Sprintf("Engine returned HTTP %d", status)
-	}
+	return details
 }
 
 // cleanEngineDetail drops JavaScript exception prefixes like "TypeError: ".
@@ -375,26 +397,30 @@ func printSyncPreview(out io.Writer, noun, dir, engine string, rows []syncPrevie
 	fmt.Fprintln(out, header)
 	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
-		var change string
-		switch r.action {
-		case syncNew:
-			change = fmt.Sprintf("new: v%d as %s", r.to, r.status)
-		case syncUpdate:
-			change = fmt.Sprintf("v%d → v%d (%s)", r.from, r.to, r.status)
-		case syncPublish:
-			change = fmt.Sprintf("publish v%d", r.to)
-		case syncUnchanged:
-			change = fmt.Sprintf("up to date (v%d %s)", r.to, r.status)
-		case syncConflict:
-			change = fmt.Sprintf("conflict: changed on the Engine (v%d → v%d)", r.from, r.to)
-			if r.note != "" {
-				change = "conflict: " + r.note
-			}
-		}
-		if r.note != "" && r.action != syncConflict {
-			change += " (" + r.note + ")"
-		}
-		table = append(table, []string{"  " + r.name, change})
+		table = append(table, []string{"  " + r.name, outputSyncPreviewChange(r)})
 	}
 	writeTable(out, nil, table)
+}
+
+func outputSyncPreviewChange(r syncPreviewRow) string {
+	var change string
+	switch r.action {
+	case syncNew:
+		change = fmt.Sprintf("new: v%d as %s", r.to, r.status)
+	case syncUpdate:
+		change = fmt.Sprintf("v%d → v%d (%s)", r.from, r.to, r.status)
+	case syncPublish:
+		change = fmt.Sprintf("publish v%d", r.to)
+	case syncUnchanged:
+		change = fmt.Sprintf("up to date (v%d %s)", r.to, r.status)
+	case syncConflict:
+		if r.note != "" {
+			return "conflict: " + r.note
+		}
+		return fmt.Sprintf("conflict: changed on the Engine (v%d → v%d)", r.from, r.to)
+	}
+	if r.note != "" {
+		change += " (" + r.note + ")"
+	}
+	return change
 }

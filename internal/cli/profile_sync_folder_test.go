@@ -195,3 +195,17 @@ func TestProfileSingleFileSyncWorks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"orders"}, engine.syncs)
 }
+
+func TestProfileFolderSyncSuppressesPerFileHintsAndShowsFolderHint(t *testing.T) {
+	profileFolderSyncFixture(t)
+
+	out, err := invoke(t, "", "profile", "sync", "--y")
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(out, "Next:"), "expected a single folder-level Next hint, got:\n%s", out)
+	require.NotContains(t, out, "threadify profile publish")
+	require.Contains(t, out, "Next: make them live\n  threadify profile sync threadify/profiles --publish")
+
+	out, err = invoke(t, "", "profile", "sync", "--publish", "--y")
+	require.NoError(t, err)
+	require.NotContains(t, out, "Next:")
+}

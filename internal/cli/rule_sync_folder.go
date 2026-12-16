@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -67,6 +65,65 @@ func findRulebookFiles(dir string) ([]string, error) {
 	return files, err
 }
 
+func ruleHasLockConflict(lock rulebookLockFile, name string, latestVersion int, force bool) (int, bool) {
+	entry, ok := lock.Rulebooks[name]
+	if ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latestVersion {
+		return entry.BaseVersion, true
+	}
+	return 0, false
+}
+
+func ruleClassifyFolderSyncItem(file, status string, compiled compiledRulebook, imports []string, latest rulebookDetailDTO, publish, force bool, lock rulebookLockFile) folderSyncItem {
+	item := folderSyncItem{
+		File:        file,
+		Name:        compiled.Name,
+		Status:      status,
+		FromVersion: latest.Rulebook.LatestVersion,
+		imports:     imports,
+	}
+	hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
+	switch {
+	case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
+		item.Action, item.ToVersion = syncPublish, latest.Rulebook.LatestVersion
+	case latest.Version.ContentHash == hash:
+		item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Rulebook.LatestVersion, latest.Version.Status
+	default:
+		item.Action, item.ToVersion = syncUpdate, latest.Rulebook.LatestVersion+1
+		// The Engine has a version this checkout hasn't seen: syncing would be rejected.
+		if baseVer, conflict := ruleHasLockConflict(lock, compiled.Name, latest.Rulebook.LatestVersion, force); conflict {
+			item.Action = syncConflict
+			item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Rulebook.LatestVersion, baseVer)
+		}
+	}
+	return item
+}
+
+func (c client) rulePlanOneFolderFile(ctx context.Context, file, status string, publish, force bool, onEngine map[string]bool, lock rulebookLockFile, seen map[string]string) (folderSyncItem, error) {
+	compiled, err := compileRulebookFile(file)
+	if err != nil {
+		return folderSyncItem{}, fmt.Errorf("%s: %w", file, err)
+	}
+	if compiled.Name == "" {
+		return folderSyncItem{}, fmt.Errorf("could not determine rulebook name from %s", file)
+	}
+	if other, dup := seen[compiled.Name]; dup {
+		return folderSyncItem{}, fmt.Errorf("rulebook %q is defined in both %s and %s", compiled.Name, other, file)
+	}
+	seen[compiled.Name] = file
+	var imports []string
+	for _, imp := range compiled.Imports {
+		imports = append(imports, imp.Name)
+	}
+	if !onEngine[compiled.Name] {
+		return folderSyncItem{File: file, Name: compiled.Name, Status: status, Action: syncNew, ToVersion: 1, imports: imports}, nil
+	}
+	latest, err := c.fetchRulebookVersion(ctx, compiled.Name, 0, "")
+	if err != nil {
+		return folderSyncItem{}, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
+	}
+	return ruleClassifyFolderSyncItem(file, status, compiled, imports, latest, publish, force, lock), nil
+}
+
 // planFolderSync compiles every rulebook and compares it with the Engine,
 // using the same content hash the Engine uses, so the preview is exact.
 func (c client) planFolderSync(ctx context.Context, files []string, publish, force bool) ([]folderSyncItem, error) {
@@ -89,44 +146,9 @@ func (c client) planFolderSync(ctx context.Context, files []string, publish, for
 	seen := map[string]string{}
 	items := make([]folderSyncItem, 0, len(files))
 	for _, file := range files {
-		compiled, err := compileRulebookFile(file)
+		item, err := c.rulePlanOneFolderFile(ctx, file, status, publish, force, onEngine, lock, seen)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-		if compiled.Name == "" {
-			return nil, fmt.Errorf("could not determine rulebook name from %s", file)
-		}
-		if other, dup := seen[compiled.Name]; dup {
-			return nil, fmt.Errorf("rulebook %q is defined in both %s and %s", compiled.Name, other, file)
-		}
-		seen[compiled.Name] = file
-		item := folderSyncItem{File: file, Name: compiled.Name, Status: status}
-		for _, imp := range compiled.Imports {
-			item.imports = append(item.imports, imp.Name)
-		}
-		if !onEngine[compiled.Name] {
-			item.Action, item.ToVersion = syncNew, 1
-			items = append(items, item)
-			continue
-		}
-		latest, err := c.fetchRulebookVersion(ctx, compiled.Name, 0, "")
-		if err != nil {
-			return nil, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
-		}
-		item.FromVersion = latest.Rulebook.LatestVersion
-		hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
-		switch {
-		case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
-			item.Action, item.ToVersion = syncPublish, latest.Rulebook.LatestVersion
-		case latest.Version.ContentHash == hash:
-			item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Rulebook.LatestVersion, latest.Version.Status
-		default:
-			item.Action, item.ToVersion = syncUpdate, latest.Rulebook.LatestVersion+1
-			// The Engine has a version this checkout hasn't seen: syncing would be rejected.
-			if entry, ok := lock.Rulebooks[compiled.Name]; ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latest.Rulebook.LatestVersion {
-				item.Action = syncConflict
-				item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Rulebook.LatestVersion, entry.BaseVersion)
-			}
+			return nil, err
 		}
 		items = append(items, item)
 	}
@@ -178,22 +200,7 @@ func plural(n int) string {
 	return "s"
 }
 
-// ruleSyncFolder syncs every changed rulebook in dir after one confirmation.
-func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
-	inFolderSync = true
-	defer func() { inFolderSync = false }()
-	files, err := findRulebookFiles(dir)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 {
-		return fmt.Errorf("no .rulebook.ts files in %s", dir)
-	}
-	items, err := c.planFolderSync(ctx, files, publish, force)
-	if err != nil {
-		return err
-	}
-	var pending, conflicts int
+func ruleCountFolderSyncItems(items []folderSyncItem) (pending, conflicts int) {
 	for _, item := range items {
 		if item.pending() {
 			pending++
@@ -202,40 +209,27 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 			conflicts++
 		}
 	}
-	if !jsonOut {
-		printFolderSyncPreview(out, dir, c.base, items)
-	}
+	return pending, conflicts
+}
+
+func ruleCheckFolderSyncPreconditions(items []folderSyncItem, pending, conflicts int, jsonOut bool, out io.Writer) (bool, error) {
 	if conflicts > 0 {
 		if jsonOut {
 			_ = encodeJSON(out, map[string]any{"rulebooks": items, "synced": 0})
 		}
-		return fmt.Errorf("%d rulebook%s changed on the Engine since your last sync: run `threadify rule pull <name>` and merge, or pass --force", conflicts, plural(conflicts))
+		return true, fmt.Errorf("%d rulebook%s changed on the Engine since your last sync: run `threadify rule pull <name>` and merge, or pass --force", conflicts, plural(conflicts))
 	}
 	if pending == 0 {
 		if jsonOut {
-			return encodeJSON(out, map[string]any{"rulebooks": items, "synced": 0})
+			return true, encodeJSON(out, map[string]any{"rulebooks": items, "synced": 0})
 		}
 		fmt.Fprintln(out, "Everything is up to date.")
-		return nil
+		return true, nil
 	}
-	if !yes {
-		if jsonOut {
-			return errors.New("add --y to confirm the sync when using --json")
-		}
-		verb := "Sync"
-		if publish {
-			verb = "Sync and publish"
-		}
-		fmt.Fprintf(out, "%s %d rulebook%s? [y/N]: ", verb, pending, plural(pending))
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		if !strings.HasSuffix(line, "\n") {
-			fmt.Fprintln(out)
-		}
-		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-			return errors.New("sync cancelled; nothing was uploaded")
-		}
-	}
-	failed, synced := 0, 0
+	return false, nil
+}
+
+func (c client) ruleExecuteFolderSync(ctx context.Context, items []folderSyncItem, publish, force, jsonOut bool, team, failOn string, out io.Writer) (synced, failed int) {
 	for i := range items {
 		item := &items[i]
 		if !item.pending() {
@@ -263,6 +257,10 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 			item.Result = json.RawMessage(bytes.TrimSpace(buf.Bytes()))
 		}
 	}
+	return synced, failed
+}
+
+func ruleWriteFolderSyncResult(out io.Writer, dir string, items []folderSyncItem, synced, failed, pending int, publish, jsonOut bool) error {
 	if jsonOut {
 		if err := encodeJSON(out, map[string]any{"rulebooks": items, "synced": synced}); err != nil {
 			return err
@@ -275,6 +273,35 @@ func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, fo
 		return fmt.Errorf("%d of %d rulebook%s failed to sync", failed, pending, plural(pending))
 	}
 	return nil
+}
+
+// ruleSyncFolder syncs every changed rulebook in dir after one confirmation.
+func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
+	inFolderSync = true
+	defer func() { inFolderSync = false }()
+	files, err := findRulebookFiles(dir)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no .rulebook.ts files in %s", dir)
+	}
+	items, err := c.planFolderSync(ctx, files, publish, force)
+	if err != nil {
+		return err
+	}
+	pending, conflicts := ruleCountFolderSyncItems(items)
+	if !jsonOut {
+		printFolderSyncPreview(out, dir, c.base, items)
+	}
+	if done, err := ruleCheckFolderSyncPreconditions(items, pending, conflicts, jsonOut, out); err != nil || done {
+		return err
+	}
+	if err := confirmFolderSync("rulebook", pending, publish, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	synced, failed := c.ruleExecuteFolderSync(ctx, items, publish, force, jsonOut, team, failOn, out)
+	return ruleWriteFolderSyncResult(out, dir, items, synced, failed, pending, publish, jsonOut)
 }
 
 func isDir(path string) bool {

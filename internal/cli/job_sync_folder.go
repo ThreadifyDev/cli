@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -55,13 +53,9 @@ func findJobFiles(dir string) ([]string, error) {
 }
 
 func (c client) planJobFolderSync(ctx context.Context, files []string, publish, force bool) ([]jobFolderSyncItem, error) {
-	remote, err := c.jobNames(ctx)
+	onEngine, err := c.jobRemoteNameSet(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list jobs on the Engine: %w", err)
-	}
-	onEngine := map[string]bool{}
-	for _, name := range remote {
-		onEngine[name] = true
+		return nil, err
 	}
 	lock, err := readJobLock(jobLockPath)
 	if err != nil {
@@ -74,44 +68,78 @@ func (c client) planJobFolderSync(ctx context.Context, files []string, publish, 
 	seen := map[string]string{}
 	items := make([]jobFolderSyncItem, 0, len(files))
 	for _, file := range files {
-		compiled, err := compileJobFile(file)
+		item, err := c.jobPlanSingleFile(ctx, file, status, onEngine, lock, seen, publish, force)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-		if compiled.Name == "" {
-			return nil, fmt.Errorf("could not determine job name from %s", file)
-		}
-		if other, dup := seen[compiled.Name]; dup {
-			return nil, fmt.Errorf("job %q is defined in both %s and %s", compiled.Name, other, file)
-		}
-		seen[compiled.Name] = file
-		item := jobFolderSyncItem{File: file, Name: compiled.Name, Status: status}
-		if !onEngine[compiled.Name] {
-			item.Action, item.ToVersion = syncNew, 1
-			items = append(items, item)
-			continue
-		}
-		latest, err := c.fetchJobVersion(ctx, compiled.Name, 0, "")
-		if err != nil {
-			return nil, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
-		}
-		item.FromVersion = latest.Job.LatestVersion
-		hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
-		switch {
-		case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
-			item.Action, item.ToVersion = syncPublish, latest.Job.LatestVersion
-		case latest.Version.ContentHash == hash:
-			item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Job.LatestVersion, latest.Version.Status
-		default:
-			item.Action, item.ToVersion = syncUpdate, latest.Job.LatestVersion+1
-			if entry, ok := lock.Jobs[compiled.Name]; ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latest.Job.LatestVersion {
-				item.Action = syncConflict
-				item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Job.LatestVersion, entry.BaseVersion)
-			}
+			return nil, err
 		}
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+func (c client) jobRemoteNameSet(ctx context.Context) (map[string]bool, error) {
+	remote, err := c.jobNames(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list jobs on the Engine: %w", err)
+	}
+	onEngine := map[string]bool{}
+	for _, name := range remote {
+		onEngine[name] = true
+	}
+	return onEngine, nil
+}
+
+func (c client) jobPlanSingleFile(ctx context.Context, file, status string, onEngine map[string]bool, lock jobLockFile, seen map[string]string, publish, force bool) (jobFolderSyncItem, error) {
+	compiled, err := compileJobFile(file)
+	if err != nil {
+		return jobFolderSyncItem{}, fmt.Errorf("%s: %w", file, err)
+	}
+	if compiled.Name == "" {
+		return jobFolderSyncItem{}, fmt.Errorf("could not determine job name from %s", file)
+	}
+	if other, dup := seen[compiled.Name]; dup {
+		return jobFolderSyncItem{}, fmt.Errorf("job %q is defined in both %s and %s", compiled.Name, other, file)
+	}
+	seen[compiled.Name] = file
+	item := jobFolderSyncItem{File: file, Name: compiled.Name, Status: status}
+	if !onEngine[compiled.Name] {
+		item.Action, item.ToVersion = syncNew, 1
+		return item, nil
+	}
+	latest, err := c.fetchJobVersion(ctx, compiled.Name, 0, "")
+	if err != nil {
+		return jobFolderSyncItem{}, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
+	}
+	jobClassifyRemoteSync(compiled, latest, lock, publish, force, &item)
+	return item, nil
+}
+
+func jobClassifyRemoteSync(compiled compiledJob, latest jobDetailDTO, lock jobLockFile, publish, force bool, item *jobFolderSyncItem) {
+	item.FromVersion = latest.Job.LatestVersion
+	hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
+	switch {
+	case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
+		item.Action, item.ToVersion = syncPublish, latest.Job.LatestVersion
+	case latest.Version.ContentHash == hash:
+		item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Job.LatestVersion, latest.Version.Status
+	default:
+		item.Action, item.ToVersion = syncUpdate, latest.Job.LatestVersion+1
+		if baseVer, conflict := jobHasSyncConflict(lock, compiled.Name, latest.Job.LatestVersion, force); conflict {
+			item.Action = syncConflict
+			item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Job.LatestVersion, baseVer)
+		}
+	}
+}
+
+func jobHasSyncConflict(lock jobLockFile, name string, latestVersion int, force bool) (int, bool) {
+	if force {
+		return 0, false
+	}
+	entry, ok := lock.Jobs[name]
+	if !ok || entry.BaseVersion <= 0 || entry.BaseVersion >= latestVersion {
+		return 0, false
+	}
+	return entry.BaseVersion, true
 }
 
 func printJobFolderSyncPreview(out io.Writer, dir string, items []jobFolderSyncItem) {
@@ -136,7 +164,21 @@ func (c client) jobSyncFolder(ctx context.Context, dir string, publish, yes, for
 	if err != nil {
 		return err
 	}
-	var pending, conflicts int
+	pending, conflicts := jobCountSyncItems(items)
+	if !jsonOut {
+		printJobFolderSyncPreview(out, dir, items)
+	}
+	if done, err := jobCheckFolderSyncPreconditions(items, pending, conflicts, jsonOut, out); done || err != nil {
+		return err
+	}
+	if err := confirmFolderSync("job", pending, publish, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	synced, failed := c.jobExecuteFolderSync(ctx, items, publish, force, jsonOut, team, out)
+	return jobFinishFolderSync(dir, items, synced, failed, pending, publish, jsonOut, out)
+}
+
+func jobCountSyncItems(items []jobFolderSyncItem) (pending, conflicts int) {
 	for _, item := range items {
 		if item.pending() {
 			pending++
@@ -145,63 +187,61 @@ func (c client) jobSyncFolder(ctx context.Context, dir string, publish, yes, for
 			conflicts++
 		}
 	}
-	if !jsonOut {
-		printJobFolderSyncPreview(out, dir, items)
-	}
+	return pending, conflicts
+}
+
+func jobCheckFolderSyncPreconditions(items []jobFolderSyncItem, pending, conflicts int, jsonOut bool, out io.Writer) (bool, error) {
 	if conflicts > 0 {
 		if jsonOut {
 			_ = encodeJSON(out, map[string]any{"jobs": items, "synced": 0})
 		}
-		return fmt.Errorf("%d job%s changed on the Engine since your last sync: run `threadify job pull <name>` and merge, or pass --force", conflicts, plural(conflicts))
+		return true, fmt.Errorf("%d job%s changed on the Engine since your last sync: run `threadify job pull <name>` and merge, or pass --force", conflicts, plural(conflicts))
 	}
 	if pending == 0 {
 		if jsonOut {
-			return encodeJSON(out, map[string]any{"jobs": items, "synced": 0})
+			return true, encodeJSON(out, map[string]any{"jobs": items, "synced": 0})
 		}
 		fmt.Fprintln(out, "Everything is up to date.")
-		return nil
+		return true, nil
 	}
-	if !yes {
-		if jsonOut {
-			return errors.New("add --y to confirm the sync when using --json")
-		}
-		verb := "Sync"
-		if publish {
-			verb = "Sync and publish"
-		}
-		fmt.Fprintf(out, "%s %d job%s? [y/N]: ", verb, pending, plural(pending))
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		if !strings.HasSuffix(line, "\n") {
-			fmt.Fprintln(out)
-		}
-		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-			return errors.New("sync cancelled; nothing was uploaded")
-		}
-	}
-	failed, synced := 0, 0
+	return false, nil
+}
+
+func (c client) jobExecuteFolderSync(ctx context.Context, items []jobFolderSyncItem, publish, force, jsonOut bool, team string, out io.Writer) (synced, failed int) {
 	for i := range items {
 		item := &items[i]
 		if !item.pending() {
 			continue
 		}
-		var buf bytes.Buffer
-		w := io.Writer(out)
-		if jsonOut {
-			w = &buf
-		}
-		if err := c.jobSync(ctx, item.File, publish, force, jsonOut, team, w); err != nil {
+		if c.jobSyncFolderItem(ctx, item, publish, force, jsonOut, team, out) {
+			synced++
+		} else {
 			failed++
-			item.Error = err.Error()
-			if !jsonOut {
-				fmt.Fprintf(out, "Failed %s: %s\n", item.Name, errorText(err))
-			}
-			continue
-		}
-		synced++
-		if jsonOut {
-			item.Result = json.RawMessage(bytes.TrimSpace(buf.Bytes()))
 		}
 	}
+	return synced, failed
+}
+
+func (c client) jobSyncFolderItem(ctx context.Context, item *jobFolderSyncItem, publish, force, jsonOut bool, team string, out io.Writer) bool {
+	var buf bytes.Buffer
+	w := out
+	if jsonOut {
+		w = &buf
+	}
+	if err := c.jobSync(ctx, item.File, publish, force, jsonOut, team, w); err != nil {
+		item.Error = err.Error()
+		if !jsonOut {
+			fmt.Fprintf(out, "Failed %s: %s\n", item.Name, errorText(err))
+		}
+		return false
+	}
+	if jsonOut {
+		item.Result = json.RawMessage(bytes.TrimSpace(buf.Bytes()))
+	}
+	return true
+}
+
+func jobFinishFolderSync(dir string, items []jobFolderSyncItem, synced, failed, pending int, publish, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		if err := encodeJSON(out, map[string]any{"jobs": items, "synced": synced}); err != nil {
 			return err

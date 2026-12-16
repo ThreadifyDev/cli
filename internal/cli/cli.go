@@ -101,13 +101,87 @@ Profiles can be created explicitly; repeated type/ref pairs update the name and 
 Profiles also appear automatically from matching refs on threads.
 `
 
+type cliRunFlags struct {
+	cf           clientFlags
+	noInput      bool
+	noBrowser    bool
+	file         string
+	id           string
+	name         string
+	typeID       string
+	typ          string
+	search       string
+	limit        int
+	offset       int
+	version      int
+	refKey       string
+	refValue     string
+	status       string
+	reason       string
+	label        string
+	threadKey    string
+	rulebook     string
+	role         string
+	refs         string
+	tags         string
+	variables    string
+	yes          bool
+	loginAPIKey  string
+	keyStdin     bool
+	skillAgent   string
+	projectSkill bool
+	userSkill    bool
+	force        bool
+	jsonOut      bool
+}
+
+var cliAllowedFlags = map[string]string{
+	"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
+	"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
+	"skills install": "agent project user force",
+	"rulebooks list": "search limit offset", "rulebooks create": "file", "rulebooks update": "id file", "rulebooks get": "id version", "rulebooks versions": "id", "rulebooks delete": "id yes",
+	"profiles create": "type-id ref-value name", "threads close": "id status reason",
+	"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
+	"threads resolve": "thread-key label rulebook role refs tags", "threads start": "label rulebook role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
+}
+
 // Run executes client commands. Neither configuration loading nor --help starts
 // the Engine or connects to PostgreSQL, NATS or Registry directly.
 func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
-	var normalizeErr error
-	args, normalizeErr = clientArguments(args)
-	if normalizeErr != nil {
-		return normalizeErr
+	args, done, err := cliPrepareArgs(args, out)
+	if err != nil || done {
+		return err
+	}
+	group, rest := args[0], args[1:]
+	if handled, err := cliDispatchDelegated(ctx, group, rest, in, out, stderr); handled {
+		return err
+	}
+	action, rest, showedHelp, err := cliExtractAction(group, rest, out)
+	if err != nil || showedHelp {
+		return err
+	}
+	return cliRunStandardCommand(ctx, group, action, rest, in, out, stderr)
+}
+
+func cliRunStandardCommand(ctx context.Context, group, action string, rest []string, in io.Reader, out, stderr io.Writer) error {
+	if group == "threads" && action == "delete" {
+		return runThreadsDelete(ctx, rest, in, out, stderr)
+	}
+	configField := ""
+	if group == "config" {
+		action, configField, rest, in = cliNormalizeConfigArgs(action, rest, in)
+	}
+	fl, helpShown, err := cliParseRunFlags(group, action, rest, stderr)
+	if err != nil || helpShown {
+		return err
+	}
+	return cliExecuteParsed(ctx, group, action, configField, fl, in, out)
+}
+
+func cliPrepareArgs(args []string, out io.Writer) ([]string, bool, error) {
+	args, err := clientArguments(args)
+	if err != nil {
+		return nil, false, err
 	}
 	args = stripGlobalFlags(args)
 	if len(args) == 0 || args[0] == "help" {
@@ -117,132 +191,136 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		handled, rewritten, err := runHelp(topic, out)
 		if handled {
-			return err
+			return nil, true, err
 		}
 		args = rewritten
 	}
-	group := args[0]
-	action := ""
-	rest := args[1:]
+	return args, false, nil
+}
+
+func cliSubcommandAction(rest []string) (string, []string) {
+	if len(rest) == 0 {
+		return "help", nil
+	}
+	return rest[0], rest[1:]
+}
+
+var cliDelegatedRunners = map[string]func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error{
+	"rule":    runRuleCommand,
+	"profile": runProfileCommand,
+	"job":     runJobCommand,
+	"webhook": runWebhookCommand,
+	"ai":      runAICommand,
+	"otel":    runOtelCommand,
+}
+
+func cliDispatchDelegated(ctx context.Context, group string, rest []string, in io.Reader, out, stderr io.Writer) (bool, error) {
 	if group == "agent" {
-		return runAgentCommand(ctx, rest, in, out, stderr)
-	}
-	if group == "rule" {
-		if len(rest) == 0 {
-			return runRuleCommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runRuleCommand(ctx, rest[0], rest[1:], in, out, stderr)
-	}
-	if group == "profile" {
-		if len(rest) == 0 {
-			return runProfileCommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runProfileCommand(ctx, rest[0], rest[1:], in, out, stderr)
-	}
-	if group == "job" {
-		if len(rest) == 0 {
-			return runJobCommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runJobCommand(ctx, rest[0], rest[1:], in, out, stderr)
-	}
-	if group == "webhook" {
-		if len(rest) == 0 {
-			return runWebhookCommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runWebhookCommand(ctx, rest[0], rest[1:], in, out, stderr)
-	}
-	if group == "ai" {
-		if len(rest) == 0 {
-			return runAICommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runAICommand(ctx, rest[0], rest[1:], in, out, stderr)
-	}
-	if group == "otel" {
-		if len(rest) == 0 {
-			return runOtelCommand(ctx, "help", nil, in, out, stderr)
-		}
-		return runOtelCommand(ctx, rest[0], rest[1:], in, out, stderr)
+		return true, runAgentCommand(ctx, rest, in, out, stderr)
 	}
 	if group == "teams" {
-		if len(rest) == 0 {
-			return runTeamsCommand(ctx, "help", nil, out, stderr)
+		return true, cliDispatchTeams(ctx, rest, out, stderr)
+	}
+	if fn, ok := cliDelegatedRunners[group]; ok {
+		action, subRest := cliSubcommandAction(rest)
+		return true, fn(ctx, action, subRest, in, out, stderr)
+	}
+	return false, nil
+}
+
+func cliDispatchTeams(ctx context.Context, rest []string, out, stderr io.Writer) error {
+	if len(rest) == 0 {
+		return runTeamsCommand(ctx, "help", nil, out, stderr)
+	}
+	if strings.HasPrefix(rest[0], "-") && rest[0] != "--help" && rest[0] != "-h" && rest[0] != "-help" {
+		return runTeamsCommand(ctx, "list", rest, out, stderr)
+	}
+	return runTeamsCommand(ctx, rest[0], rest[1:], out, stderr)
+}
+
+func cliIsSingleActionGroup(group string) bool {
+	switch group {
+	case "graphql", "login", "logout", "whoami":
+		return true
+	default:
+		return false
+	}
+}
+
+func cliIsHelpArg(arg string) bool {
+	return arg == "--help" || arg == "-h" || arg == "help"
+}
+
+func cliExtractAction(group string, rest []string, out io.Writer) (string, []string, bool, error) {
+	if cliIsSingleActionGroup(group) {
+		return "", rest, false, nil
+	}
+	if len(rest) == 0 || cliIsHelpArg(rest[0]) {
+		_, err := io.WriteString(out, groupHelp(group))
+		return "", nil, true, err
+	}
+	return rest[0], rest[1:], false, nil
+}
+
+func cliNormalizeConfigArgs(action string, rest []string, in io.Reader) (string, string, []string, io.Reader) {
+	if action == "list" {
+		return "show", "", rest, in
+	}
+	if action == "get" && len(rest) > 0 {
+		return action, rest[0], rest[1:], in
+	}
+	if action == "set" && len(rest) >= 2 {
+		switch rest[0] {
+		case "api-key":
+			return action, "", append([]string{"--api-key-stdin"}, rest[2:]...), strings.NewReader(rest[1])
+		case "api-url", "engine-url":
+			return action, "", append([]string{"--api-url", rest[1]}, rest[2:]...), in
 		}
-		if strings.HasPrefix(rest[0], "-") && rest[0] != "--help" && rest[0] != "-h" && rest[0] != "-help" {
-			return runTeamsCommand(ctx, "list", rest, out, stderr)
-		}
-		return runTeamsCommand(ctx, rest[0], rest[1:], out, stderr)
 	}
-	if group != "graphql" && group != "login" && group != "logout" && group != "whoami" {
-		if len(rest) == 0 || rest[0] == "--help" || rest[0] == "-h" || rest[0] == "help" {
-			_, err := io.WriteString(out, groupHelp(group))
-			return err
-		}
-		action = rest[0]
-		rest = rest[1:]
-	}
-	if group == "threads" && action == "delete" {
-		return runThreadsDelete(ctx, rest, in, out, stderr)
-	}
-	if group == "config" && action == "list" {
-		action = "show"
-	}
-	configField := ""
-	if group == "config" && action == "get" && len(rest) > 0 {
-		configField = rest[0]
-		rest = rest[1:]
-	}
-	if group == "config" && action == "set" && len(rest) >= 2 && rest[0] == "api-key" {
-		in = strings.NewReader(rest[1])
-		rest = append([]string{"--api-key-stdin"}, rest[2:]...)
-	}
-	if group == "config" && action == "set" && len(rest) >= 2 && (rest[0] == "api-url" || rest[0] == "engine-url") {
-		rest = append([]string{"--api-url", rest[1]}, rest[2:]...)
-	}
+	return action, "", rest, in
+}
+
+func cliBindRunFlags(f *flag.FlagSet, fl *cliRunFlags) {
+	addClientFlags(f, &fl.cf)
+	f.BoolVar(&fl.noInput, "no-input", false, "require an explicit or configured URL instead of prompting")
+	f.BoolVar(&fl.noBrowser, "no-browser", false, "print the login URL without opening a browser")
+	f.StringVar(&fl.file, "file", "", "input file or - for stdin")
+	f.StringVar(&fl.id, "id", "", "resource ID")
+	f.StringVar(&fl.name, "name", "", "entity display name")
+	f.StringVar(&fl.typeID, "type-id", "", "entity profile type ID")
+	f.StringVar(&fl.typ, "type", "", "profile type name")
+	f.StringVar(&fl.search, "search", "", "search text")
+	f.IntVar(&fl.limit, "limit", 50, "page size (1–100)")
+	f.IntVar(&fl.offset, "offset", 0, "page offset")
+	f.IntVar(&fl.version, "version", 0, "rulebook version")
+	f.StringVar(&fl.refKey, "ref-key", "", "reference key")
+	f.StringVar(&fl.refValue, "ref-value", "", "reference value")
+	f.StringVar(&fl.status, "status", "", "thread status")
+	f.StringVar(&fl.reason, "reason", "", "reason for closing the thread")
+	f.StringVar(&fl.label, "label", "", "thread label")
+	f.StringVar(&fl.threadKey, "thread-key", "", "application key used to create or resume a thread")
+	f.StringVar(&fl.rulebook, "rulebook", "", "rulebook name")
+	f.StringVar(&fl.role, "role", "", "rulebook role")
+	f.StringVar(&fl.refs, "refs", "{}", "reference object JSON")
+	f.StringVar(&fl.tags, "tags", "[]", "tag array JSON")
+	f.StringVar(&fl.variables, "variables", "{}", "GraphQL variables JSON")
+	f.BoolVar(&fl.yes, "yes", false, "confirm deletion")
+	f.StringVar(&fl.loginAPIKey, "api-key", "", "API key for non-interactive login (prefer --api-key-stdin or THREADIFY_API_KEY)")
+	f.BoolVar(&fl.keyStdin, "api-key-stdin", false, "read API key from stdin")
+	f.StringVar(&fl.skillAgent, "agent", "", "coding agent: claude, codex, copilot, cursor, or all")
+	f.BoolVar(&fl.projectSkill, "project", false, "install into the current project instead of the user profile")
+	f.BoolVar(&fl.userSkill, "user", false, "install into the user profile (the default)")
+	f.BoolVar(&fl.force, "force", false, "replace an existing different skill")
+	f.BoolVar(&fl.jsonOut, "json", false, "print the full result as JSON")
+}
+
+func cliParseRunFlags(group, action string, rest []string, stderr io.Writer) (cliRunFlags, bool, error) {
 	f := flag.NewFlagSet("threadify "+group+" "+action, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	var cf clientFlags
-	addClientFlags(f, &cf)
-	noInput := f.Bool("no-input", false, "require an explicit or configured URL instead of prompting")
-	noBrowser := f.Bool("no-browser", false, "print the login URL without opening a browser")
-	file := f.String("file", "", "input file or - for stdin")
-	id := f.String("id", "", "resource ID")
-	name := f.String("name", "", "entity display name")
-	typeID := f.String("type-id", "", "entity profile type ID")
-	typ := f.String("type", "", "profile type name")
-	search := f.String("search", "", "search text")
-	limit := f.Int("limit", 50, "page size (1–100)")
-	offset := f.Int("offset", 0, "page offset")
-	version := f.Int("version", 0, "rulebook version")
-	refKey := f.String("ref-key", "", "reference key")
-	refValue := f.String("ref-value", "", "reference value")
-	status := f.String("status", "", "thread status")
-	reason := f.String("reason", "", "reason for closing the thread")
-	label := f.String("label", "", "thread label")
-	threadKey := f.String("thread-key", "", "application key used to create or resume a thread")
-	rulebook := f.String("rulebook", "", "rulebook name")
-	role := f.String("role", "", "rulebook role")
-	refs := f.String("refs", "{}", "reference object JSON")
-	tags := f.String("tags", "[]", "tag array JSON")
-	variables := f.String("variables", "{}", "GraphQL variables JSON")
-	yes := f.Bool("yes", false, "confirm deletion")
-	loginAPIKey := f.String("api-key", "", "API key for non-interactive login (prefer --api-key-stdin or THREADIFY_API_KEY)")
-	keyStdin := f.Bool("api-key-stdin", false, "read API key from stdin")
-	skillAgent := f.String("agent", "", "coding agent: claude, codex, copilot, cursor, or all")
-	projectSkill := f.Bool("project", false, "install into the current project instead of the user profile")
-	userSkill := f.Bool("user", false, "install into the user profile (the default)")
-	force := f.Bool("force", false, "replace an existing different skill")
-	jsonOut := f.Bool("json", false, "print the full result as JSON")
-	allowed := map[string]string{
-		"login ": "no-browser no-input api-key api-key-stdin", "logout ": "", "whoami ": "",
-		"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
-		"skills install": "agent project user force",
-		"rulebooks list": "search limit offset", "rulebooks create": "file", "rulebooks update": "id file", "rulebooks get": "id version", "rulebooks versions": "id", "rulebooks delete": "id yes",
-		"profiles create": "type-id ref-value name", "threads close": "id status reason",
-		"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
-		"threads resolve": "thread-key label rulebook role refs tags", "threads start": "label rulebook role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
-	}
+	var fl cliRunFlags
+	cliBindRunFlags(f, &fl)
 	command := group + " " + action
-	flags, known := allowed[command]
+	flags, known := cliAllowedFlags[command]
 	f.Usage = func() {
 		if known {
 			writeCommandUsage(stderr, group, action, f, flags)
@@ -252,402 +330,277 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	if err := f.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return fl, true, nil
 		}
-		return err
+		return fl, false, err
 	}
 	if f.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
+		return fl, false, fmt.Errorf("unexpected argument %q; use named flags", f.Arg(0))
 	}
 	if !known {
-		return fmt.Errorf("unknown command %q; run threadify help", command)
+		return fl, false, fmt.Errorf("unknown command %q; run threadify help", command)
 	}
+	if err := cliValidateAllowedFlags(f, command, flags); err != nil {
+		return fl, false, err
+	}
+	if err := cliValidateFlagBounds(fl); err != nil {
+		return fl, false, err
+	}
+	return fl, false, nil
+}
+
+func cliValidateAllowedFlags(f *flag.FlagSet, command, allowed string) error {
 	var flagErr error
 	f.Visit(func(v *flag.Flag) {
-		if !strings.Contains(" "+flags+" engine-url api-url url key timeout json ", " "+v.Name+" ") {
+		if !strings.Contains(" "+allowed+" engine-url api-url url key timeout json ", " "+v.Name+" ") {
 			flagErr = fmt.Errorf("--%s is not supported by %s", v.Name, command)
 		}
 	})
-	if flagErr != nil {
-		return flagErr
-	}
-	if cf.timeout <= 0 || *limit < 1 || *limit > 100 || *offset < 0 || *version < 0 {
+	return flagErr
+}
+
+func cliValidateFlagBounds(fl cliRunFlags) error {
+	if fl.cf.timeout <= 0 || fl.limit < 1 || fl.limit > 100 || fl.offset < 0 || fl.version < 0 {
 		return fmt.Errorf("timeout must be positive; limit 1–100, offset and version nonnegative")
 	}
-	printJSON := func(data any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(data) }
+	return nil
+}
+
+func cliExecuteParsed(ctx context.Context, group, action, configField string, fl cliRunFlags, in io.Reader, out io.Writer) error {
 	if group == "skills" {
-		if *projectSkill && *userSkill {
-			return fmt.Errorf("choose only one of --project or --user")
-		}
-		if *skillAgent == "" {
-			return fmt.Errorf("--agent is required")
-		}
-		result, err := installBundledSkill(*skillAgent, *projectSkill, *force)
-		if err != nil {
-			return err
-		}
-		if *jsonOut {
-			return printJSON(result)
-		}
-		renderSkillInstall(out, result)
-		return nil
+		return cliRunSkills(fl, out)
 	}
 	cfg, err := readConfig()
 	if err != nil {
 		return err
 	}
-	if group == "config" {
-		if action == "get" {
-			switch configField {
-			case "api-url", "engine-url":
-				_, err := fmt.Fprintln(out, cfg.EngineURL)
-				return err
-			case "api-key":
-				if cfg.APIKey != "" {
-					fmt.Fprintln(out, "[redacted]")
-				}
-				return nil
-			default:
-				return fmt.Errorf("config get expects api-url or api-key")
-			}
-		}
-		if action == "set" {
-			if cf.endpoint == "" && !*keyStdin {
-				return fmt.Errorf("specify --engine-url or --api-key-stdin")
-			}
-			if cf.endpoint != "" {
-				normalized, e := engineURL(cf.endpoint)
-				if e != nil {
-					return e
-				}
-				if normalized != cfg.EngineURL {
-					cfg.APIKey = ""
-					cfg.CredentialID = ""
-					cfg.ExpiresAt = time.Time{}
-				}
-				cfg.EngineURL = normalized
-			}
-			if *keyStdin {
-				data, e := io.ReadAll(io.LimitReader(in, 8193))
-				if e != nil {
-					return e
-				}
-				key := strings.TrimSpace(string(data))
-				if len(data) > 8192 || key == "" || strings.ContainsAny(key, "\r\n") {
-					return fmt.Errorf("expected one API key on stdin")
-				}
-				cfg.APIKey = key
-				cfg.CredentialID = ""
-				cfg.ExpiresAt = time.Time{}
-			}
-			if err := saveConfig(cfg); err != nil {
-				return err
-			}
-		}
-		if cfg.APIKey != "" {
-			cfg.APIKey = "[redacted]"
-		}
-		if *jsonOut {
-			return printJSON(cfg)
-		}
-		if action == "set" {
-			fmt.Fprintln(out, "Saved.")
-		}
-		renderConfig(out, cfg)
-		return nil
+	switch group {
+	case "config":
+		return cliRunConfig(action, configField, cfg, fl, in, out)
+	case "logout":
+		return logout(ctx, cfg, fl.cf.timeout, out)
+	case "login":
+		return cliRunLogin(ctx, cfg, fl, in, out)
 	}
-	if group == "logout" {
-		return logout(ctx, cfg, cf.timeout, out)
+	return cliRunEngineCommand(ctx, group, action, cfg, fl, in, out)
+}
+
+func cliRunSkills(fl cliRunFlags, out io.Writer) error {
+	if fl.projectSkill && fl.userSkill {
+		return fmt.Errorf("choose only one of --project or --user")
 	}
-	if group == "login" {
-		base := resolveEndpoint(cfg, cf.endpoint)
-		if base == "" && !*noInput && os.Getenv("CI") == "" {
-			fmt.Fprint(out, "Engine API URL: ")
-			line, e := bufio.NewReader(in).ReadString('\n')
-			if e != nil && e != io.EOF {
-				return e
-			}
-			base = strings.TrimSpace(line)
-		}
-		if base == "" {
-			return fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --url URL")
-		}
-		base, err = engineURL(base)
+	if fl.skillAgent == "" {
+		return fmt.Errorf("--agent is required")
+	}
+	result, err := installBundledSkill(fl.skillAgent, fl.projectSkill, fl.force)
+	if err != nil {
+		return err
+	}
+	if fl.jsonOut {
+		return encodeJSON(out, result)
+	}
+	renderSkillInstall(out, result)
+	return nil
+}
+
+func cliRunConfig(action, configField string, cfg configuration, fl cliRunFlags, in io.Reader, out io.Writer) error {
+	if action == "get" {
+		return cliRunConfigGet(configField, cfg, out)
+	}
+	if action == "set" {
+		var err error
+		cfg, err = cliApplyConfigSet(cfg, fl, in)
 		if err != nil {
 			return err
 		}
-		apiKey := strings.TrimSpace(*loginAPIKey)
-		if apiKey == "" {
-			apiKey = strings.TrimSpace(cf.key)
-		}
-		if *keyStdin {
-			if apiKey != "" {
-				return fmt.Errorf("use either --api-key or --api-key-stdin, not both")
-			}
-			raw, e := io.ReadAll(io.LimitReader(in, 4096))
-			if e != nil {
-				return e
-			}
-			apiKey = strings.TrimSpace(string(raw))
-			if apiKey == "" {
-				return fmt.Errorf("API key on stdin is empty")
-			}
-		}
-		if apiKey != "" {
-			return loginWithAPIKey(ctx, client{base: base, key: apiKey, timeout: cf.timeout}, out)
-		}
-		return login(ctx, client{base: base, timeout: cf.timeout}, *noBrowser, out)
 	}
-	c, keySource, err := resolveClientFromConfig(cfg, cf)
-	if err != nil {
+	if cfg.APIKey != "" {
+		cfg.APIKey = "[redacted]"
+	}
+	if fl.jsonOut {
+		return encodeJSON(out, cfg)
+	}
+	if action == "set" {
+		fmt.Fprintln(out, "Saved.")
+	}
+	renderConfig(out, cfg)
+	return nil
+}
+
+func cliRunConfigGet(configField string, cfg configuration, out io.Writer) error {
+	switch configField {
+	case "api-url", "engine-url":
+		_, err := fmt.Fprintln(out, cfg.EngineURL)
 		return err
-	}
-	base := c.base
-	require := func(value, name string) error {
-		if value == "" {
-			return fmt.Errorf("--%s is required", name)
+	case "api-key":
+		if cfg.APIKey != "" {
+			fmt.Fprintln(out, "[redacted]")
 		}
 		return nil
+	default:
+		return fmt.Errorf("config get expects api-url or api-key")
 	}
-	readFile := func() ([]byte, error) {
-		if err := require(*file, "file"); err != nil {
-			return nil, err
-		}
-		var reader io.Reader = in
-		if *file != "-" {
-			handle, e := os.Open(*file)
-			if e != nil {
-				return nil, e
-			}
-			defer handle.Close()
-			reader = handle
-		}
-		data, e := io.ReadAll(io.LimitReader(reader, 4<<20+1))
-		if e != nil {
-			return nil, e
-		}
-		if len(data) > 4<<20 {
-			return nil, fmt.Errorf("input exceeds 4 MiB")
-		}
-		return data, nil
+}
+
+func cliApplyConfigSet(cfg configuration, fl cliRunFlags, in io.Reader) (configuration, error) {
+	if fl.cf.endpoint == "" && !fl.keyStdin {
+		return cfg, fmt.Errorf("specify --engine-url or --api-key-stdin")
 	}
-	var result json.RawMessage
-	switch group {
-	case "whoami":
-		result, err = c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
-		if err == nil {
-			var identity map[string]any
-			if err = json.Unmarshal(result, &identity); err == nil {
-				identity["local_credential_source"] = keySource
-				identity["api_url"] = base
-				result, err = json.Marshal(identity)
-			}
+	if fl.cf.endpoint != "" {
+		normalized, err := engineURL(fl.cf.endpoint)
+		if err != nil {
+			return cfg, err
 		}
-	case "rulebooks":
-		// Reads are GraphQL, the same queries the dashboard uses; writes stay REST.
-		if action == "list" || action == "get" || action == "versions" {
-			if action != "list" {
-				if err := require(*id, "id"); err != nil {
-					return err
-				}
-			}
-			result, err = c.rulebooksRead(ctx, action, *id, *search, *limit, *offset, *version)
-			break
+		if normalized != cfg.EngineURL {
+			cfg.APIKey = ""
+			cfg.CredentialID = ""
+			cfg.ExpiresAt = time.Time{}
 		}
-		path := "/v1/rulebooks"
-		method := "GET"
-		var body []byte
-		switch action {
-		case "update", "delete":
-			if err := require(*id, "id"); err != nil {
-				return err
-			}
-			path += "/" + url.PathEscape(*id)
-		}
-		switch action {
-		case "create", "update":
-			body, err = readFile()
-			if err != nil {
-				return err
-			}
-			method = "POST"
-			if action == "update" {
-				method = "PUT"
-			}
-			result, err = c.request(ctx, method, path, "application/yaml", body)
-		case "delete":
-			if !*yes {
-				return fmt.Errorf("deletion requires --yes")
-			}
-			status, _, data, reqErr := c.requestRaw(ctx, "DELETE", path, "application/json", nil)
-			if reqErr != nil {
-				return reqErr
-			}
-			if status == 409 {
-				if msg, ok := formatRulebookHasImportersError(data); ok {
-					return errors.New(msg)
-				}
-			}
-			if status < 200 || status >= 300 {
-				return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
-			}
-			result = data
-		}
-	case "profiles":
-		if action == "create" {
-			if e := require(*typeID, "type-id"); e != nil {
-				return e
-			}
-			if e := require(*refValue, "ref-value"); e != nil {
-				return e
-			}
-			if e := require(*name, "name"); e != nil {
-				return e
-			}
-			body, _ := json.Marshal(map[string]string{"type_id": *typeID, "ref_value": *refValue, "name": *name})
-			result, err = c.request(ctx, "PUT", "/v1/entity-profiles", "application/json", body)
-			break
-		}
-		fields := `id refKey name profileTypeId createdAt lastActiveAt`
-		switch action {
-		case "get":
-			vars := map[string]any{}
-			if *id != "" {
-				if *typ != "" || *refValue != "" {
-					return fmt.Errorf("use --id or --type with --ref-value")
-				}
-				vars["id"] = *id
-			} else {
-				if e := require(*typ, "type"); e != nil {
-					return e
-				}
-				if e := require(*refValue, "ref-value"); e != nil {
-					return e
-				}
-				vars["type"] = *typ
-				vars["ref"] = *refValue
-			}
-			result, err = c.graphql(ctx, `query($id:String,$type:String,$ref:String){entityProfile(id:$id,type:$type,refKey:$ref){`+fields+`}}`, vars)
-		case "list":
-			if e := require(*typ, "type"); e != nil {
-				return e
-			}
-			result, err = c.graphql(ctx, `query($type:String!,$search:String,$limit:Int,$offset:Int){entityProfilesByType(type:$type,search:$search,limit:$limit,offset:$offset){totalCount items{`+fields+`}}}`, map[string]any{"type": *typ, "search": *search, "limit": *limit, "offset": *offset})
-		case "history":
-			if e := require(*id, "id"); e != nil {
-				return e
-			}
-			result, err = c.graphql(ctx, `query($id:ID!,$limit:Int,$offset:Int){entityProfileHistory(profileID:$id,limit:$limit,offset:$offset){totalCount threads{id label status}}}`, map[string]any{"id": *id, "limit": *limit, "offset": *offset})
-		}
-	case "threads":
-		switch action {
-		case "close":
-			if e := require(*id, "id"); e != nil {
-				return e
-			}
-			closeStatus := strings.TrimSpace(*status)
-			if closeStatus == "" {
-				closeStatus = "cancelled"
-			}
-			if closeStatus != "completed" && closeStatus != "cancelled" {
-				return fmt.Errorf("--status must be completed or cancelled")
-			}
-			payload := map[string]any{"status": closeStatus}
-			if *reason != "" {
-				payload["reason"] = *reason
-			}
-			body, _ := json.Marshal(payload)
-			result, err = c.request(ctx, "POST", "/v1/threads/"+url.PathEscape(*id)+"/end", "application/json", body)
-			var httpErr *httpError
-			if errors.As(err, &httpErr) && httpErr.Status == http.StatusForbidden {
-				result, err = c.rpc(ctx, "CloseThread", &sdkpb.CloseThreadRequest{
-					ThreadId: *id,
-					Status:   closeStatus,
-					Reason:   *reason,
-				})
-			}
-		case "start", "resolve", "add-refs":
-			var references map[string]string
-			var tagList []string
-			if e := json.Unmarshal([]byte(*refs), &references); e != nil || references == nil {
-				return fmt.Errorf("--refs must be a JSON object of string values")
-			}
-			if action == "add-refs" {
-				if e := require(*id, "id"); e != nil {
-					return e
-				}
-				if len(references) == 0 {
-					return fmt.Errorf("--refs must contain at least one reference")
-				}
-				result, err = c.rpc(ctx, "AddRefs", &sdkpb.AddRefsRequest{
-					ThreadId: *id,
-					Refs:     references,
-				})
-			} else {
-				if e := json.Unmarshal([]byte(*tags), &tagList); e != nil || tagList == nil {
-					return fmt.Errorf("--tags must be a JSON array of strings")
-				}
-				req := &sdkpb.StartThreadRequest{
-					Label:        *label,
-					RulebookName: *rulebook,
-					Role:         *role,
-				}
-				if len(references) > 0 {
-					req.Refs = references
-				}
-				if len(tagList) > 0 {
-					req.Tags = tagList
-				}
-				if action == "resolve" {
-					key := strings.TrimSpace(*threadKey)
-					if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
-						return fmt.Errorf("--thread-key must contain 1 to 1024 UTF-8 bytes")
-					}
-					req.ThreadKey = key
-				}
-				result, err = c.rpc(ctx, "StartThread", req)
-			}
-		case "get", "verify":
-			if e := require(*id, "id"); e != nil {
-				return e
-			}
-			if action == "get" {
-				result, err = c.graphql(ctx, `query($id:ID!){thread(id:$id){id label status refs tags startedAt completedAt}}`, map[string]any{"id": *id})
-			} else {
-				result, err = c.graphql(ctx, `query($id:String!){verifyThreadIntegrity(threadId:$id){verified totalEvents brokenAt error}}`, map[string]any{"id": *id})
-			}
-		case "list":
-			vars := map[string]any{"limit": *limit, "offset": *offset}
-			if *status != "" {
-				vars["status"] = *status
-			}
-			result, err = c.graphql(ctx, `query($status:String,$limit:Int,$offset:Int){threads(status:$status,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
-		case "find":
-			if e := require(*refValue, "ref-value"); e != nil {
-				return e
-			}
-			vars := map[string]any{"value": *refValue, "limit": *limit, "offset": *offset}
-			if *refKey != "" {
-				vars["key"] = *refKey
-			}
-			result, err = c.graphql(ctx, `query($key:String,$value:String!,$limit:Int,$offset:Int){threadsByRef(refKey:$key,refValue:$value,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
-		}
-	case "graphql":
-		data, e := readFile()
-		if e != nil {
-			return e
-		}
-		var vars map[string]any
-		if e = json.Unmarshal([]byte(*variables), &vars); e != nil || vars == nil {
-			return fmt.Errorf("--variables must be a JSON object")
-		}
-		result, err = c.graphql(ctx, string(data), vars)
+		cfg.EngineURL = normalized
 	}
+	if fl.keyStdin {
+		key, err := cliReadConfigKeyStdin(in)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.APIKey = key
+		cfg.CredentialID = ""
+		cfg.ExpiresAt = time.Time{}
+	}
+	if err := saveConfig(cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func cliReadConfigKeyStdin(in io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(in, 8193))
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(data))
+	if len(data) > 8192 || key == "" || strings.ContainsAny(key, "\r\n") {
+		return "", fmt.Errorf("expected one API key on stdin")
+	}
+	return key, nil
+}
+
+func cliRunLogin(ctx context.Context, cfg configuration, fl cliRunFlags, in io.Reader, out io.Writer) error {
+	base, err := cliResolveLoginURL(cfg, fl, in, out)
 	if err != nil {
 		return err
 	}
-	if group == "graphql" || *jsonOut {
-		err = printJSON(result)
+	apiKey, err := cliResolveLoginAPIKey(fl, in)
+	if err != nil {
+		return err
+	}
+	if apiKey != "" {
+		return loginWithAPIKey(ctx, client{base: base, key: apiKey, timeout: fl.cf.timeout}, out)
+	}
+	return login(ctx, client{base: base, timeout: fl.cf.timeout}, fl.noBrowser, out)
+}
+
+func cliResolveLoginURL(cfg configuration, fl cliRunFlags, in io.Reader, out io.Writer) (string, error) {
+	base := resolveEndpoint(cfg, fl.cf.endpoint)
+	if base == "" && !fl.noInput && os.Getenv("CI") == "" {
+		fmt.Fprint(out, "Engine API URL: ")
+		line, err := bufio.NewReader(in).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		base = strings.TrimSpace(line)
+	}
+	if base == "" {
+		return "", fmt.Errorf("set an Engine URL with threadify config set api-url URL or threadify login --url URL")
+	}
+	return engineURL(base)
+}
+
+func cliResolveLoginAPIKey(fl cliRunFlags, in io.Reader) (string, error) {
+	apiKey := strings.TrimSpace(fl.loginAPIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(fl.cf.key)
+	}
+	if !fl.keyStdin {
+		return apiKey, nil
+	}
+	if apiKey != "" {
+		return "", fmt.Errorf("use either --api-key or --api-key-stdin, not both")
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, 4096))
+	if err != nil {
+		return "", err
+	}
+	apiKey = strings.TrimSpace(string(raw))
+	if apiKey == "" {
+		return "", fmt.Errorf("API key on stdin is empty")
+	}
+	return apiKey, nil
+}
+
+func cliRequireFlag(value, name string) error {
+	if value == "" {
+		return fmt.Errorf("--%s is required", name)
+	}
+	return nil
+}
+
+func cliReadInputFile(file string, in io.Reader) ([]byte, error) {
+	if err := cliRequireFlag(file, "file"); err != nil {
+		return nil, err
+	}
+	var reader io.Reader = in
+	if file != "-" {
+		handle, err := os.Open(file)
+		if err != nil {
+			return nil, err
+		}
+		defer handle.Close()
+		reader = handle
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, 4<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 4<<20 {
+		return nil, fmt.Errorf("input exceeds 4 MiB")
+	}
+	return data, nil
+}
+
+func cliRunEngineCommand(ctx context.Context, group, action string, cfg configuration, fl cliRunFlags, in io.Reader, out io.Writer) error {
+	c, keySource, err := resolveClientFromConfig(cfg, fl.cf)
+	if err != nil {
+		return err
+	}
+	result, err := cliDispatchEngineGroup(ctx, c, keySource, group, action, fl, in)
+	if err != nil {
+		return err
+	}
+	return cliRenderEngineResult(out, group, action, fl.jsonOut, result)
+}
+
+func cliDispatchEngineGroup(ctx context.Context, c client, keySource, group, action string, fl cliRunFlags, in io.Reader) (json.RawMessage, error) {
+	switch group {
+	case "whoami":
+		return cliExecWhoami(ctx, c, keySource)
+	case "rulebooks":
+		return cliExecRulebooks(ctx, c, action, fl, in)
+	case "profiles":
+		return cliExecProfiles(ctx, c, action, fl)
+	case "threads":
+		return cliExecThreads(ctx, c, action, fl)
+	case "graphql":
+		return cliExecGraphQL(ctx, c, fl, in)
+	default:
+		return nil, fmt.Errorf("unknown command %q; run threadify help", group+" "+action)
+	}
+}
+
+func cliRenderEngineResult(out io.Writer, group, action string, jsonOut bool, result json.RawMessage) error {
+	var err error
+	if group == "graphql" || jsonOut {
+		err = encodeJSON(out, result)
 	} else {
 		err = renderGeneric(out, group, action, result)
 	}
@@ -655,41 +608,318 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return err
 	}
 	if group == "threads" && action == "verify" {
-		var check struct {
-			Integrity struct {
-				Verified bool `json:"verified"`
-			} `json:"verifyThreadIntegrity"`
-		}
-		if e := json.Unmarshal(result, &check); e != nil {
-			return e
-		}
-		if !check.Integrity.Verified {
-			return fmt.Errorf("thread integrity verification failed")
-		}
+		return cliCheckThreadVerified(result)
 	}
 	return nil
 }
 
-func groupHelp(group string) string {
-	prefix := "  threadify " + group
-	width := helpWidth()
-	var lines []string
-	for _, line := range strings.Split(help, "\n") {
-		if strings.HasPrefix(line, prefix+" ") || line == prefix {
-			lines = append(lines, wrapUsageLine(line, width))
+func cliCheckThreadVerified(result json.RawMessage) error {
+	var check struct {
+		Integrity struct {
+			Verified bool `json:"verified"`
+		} `json:"verifyThreadIntegrity"`
+	}
+	if err := json.Unmarshal(result, &check); err != nil {
+		return err
+	}
+	if !check.Integrity.Verified {
+		return fmt.Errorf("thread integrity verification failed")
+	}
+	return nil
+}
+
+func cliExecWhoami(ctx context.Context, c client, keySource string) (json.RawMessage, error) {
+	result, err := c.request(ctx, "GET", "/auth/cli/whoami", "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	var identity map[string]any
+	if err = json.Unmarshal(result, &identity); err != nil {
+		return nil, err
+	}
+	identity["local_credential_source"] = keySource
+	identity["api_url"] = c.base
+	return json.Marshal(identity)
+}
+
+func cliExecRulebooks(ctx context.Context, c client, action string, fl cliRunFlags, in io.Reader) (json.RawMessage, error) {
+	// Reads are GraphQL, the same queries the dashboard uses; writes stay REST.
+	switch action {
+	case "list":
+		return c.rulebooksRead(ctx, action, fl.id, fl.search, fl.limit, fl.offset, fl.version)
+	case "get", "versions":
+		if err := cliRequireFlag(fl.id, "id"); err != nil {
+			return nil, err
+		}
+		return c.rulebooksRead(ctx, action, fl.id, fl.search, fl.limit, fl.offset, fl.version)
+	case "create", "update":
+		return cliExecRulebooksWrite(ctx, c, action, fl.id, fl.file, in)
+	case "delete":
+		return cliExecRulebooksDelete(ctx, c, fl.id, fl.yes)
+	default:
+		return nil, fmt.Errorf("unknown command %q; run threadify help", "rulebooks "+action)
+	}
+}
+
+func cliExecRulebooksWrite(ctx context.Context, c client, action, id, file string, in io.Reader) (json.RawMessage, error) {
+	path := "/v1/rulebooks"
+	method := "POST"
+	if action == "update" {
+		if err := cliRequireFlag(id, "id"); err != nil {
+			return nil, err
+		}
+		path += "/" + url.PathEscape(id)
+		method = "PUT"
+	}
+	body, err := cliReadInputFile(file, in)
+	if err != nil {
+		return nil, err
+	}
+	return c.request(ctx, method, path, "application/yaml", body)
+}
+
+func cliExecRulebooksDelete(ctx context.Context, c client, id string, yes bool) (json.RawMessage, error) {
+	if err := cliRequireFlag(id, "id"); err != nil {
+		return nil, err
+	}
+	if !yes {
+		return nil, fmt.Errorf("deletion requires --yes")
+	}
+	status, _, data, err := c.requestRaw(ctx, "DELETE", "/v1/rulebooks/"+url.PathEscape(id), "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status == 409 {
+		if msg, ok := formatRulebookHasImportersError(data); ok {
+			return nil, errors.New(msg)
 		}
 	}
-	if len(lines) == 0 {
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	return data, nil
+}
+
+func cliExecProfiles(ctx context.Context, c client, action string, fl cliRunFlags) (json.RawMessage, error) {
+	const fields = `id refKey name profileTypeId createdAt lastActiveAt`
+	switch action {
+	case "create":
+		return cliExecProfileCreate(ctx, c, fl)
+	case "get":
+		return cliExecProfileGet(ctx, c, fl, fields)
+	case "list":
+		if err := cliRequireFlag(fl.typ, "type"); err != nil {
+			return nil, err
+		}
+		return c.graphql(ctx, `query($type:String!,$search:String,$limit:Int,$offset:Int){entityProfilesByType(type:$type,search:$search,limit:$limit,offset:$offset){totalCount items{`+fields+`}}}`, map[string]any{"type": fl.typ, "search": fl.search, "limit": fl.limit, "offset": fl.offset})
+	case "history":
+		if err := cliRequireFlag(fl.id, "id"); err != nil {
+			return nil, err
+		}
+		return c.graphql(ctx, `query($id:ID!,$limit:Int,$offset:Int){entityProfileHistory(profileID:$id,limit:$limit,offset:$offset){totalCount threads{id label status}}}`, map[string]any{"id": fl.id, "limit": fl.limit, "offset": fl.offset})
+	default:
+		return nil, fmt.Errorf("unknown command %q; run threadify help", "profiles "+action)
+	}
+}
+
+func cliExecProfileCreate(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	if err := cliRequireFlag(fl.typeID, "type-id"); err != nil {
+		return nil, err
+	}
+	if err := cliRequireFlag(fl.refValue, "ref-value"); err != nil {
+		return nil, err
+	}
+	if err := cliRequireFlag(fl.name, "name"); err != nil {
+		return nil, err
+	}
+	body, _ := json.Marshal(map[string]string{"type_id": fl.typeID, "ref_value": fl.refValue, "name": fl.name})
+	return c.request(ctx, "PUT", "/v1/entity-profiles", "application/json", body)
+}
+
+func cliExecProfileGet(ctx context.Context, c client, fl cliRunFlags, fields string) (json.RawMessage, error) {
+	vars := map[string]any{}
+	if fl.id != "" {
+		if fl.typ != "" || fl.refValue != "" {
+			return nil, fmt.Errorf("use --id or --type with --ref-value")
+		}
+		vars["id"] = fl.id
+	} else {
+		if err := cliRequireFlag(fl.typ, "type"); err != nil {
+			return nil, err
+		}
+		if err := cliRequireFlag(fl.refValue, "ref-value"); err != nil {
+			return nil, err
+		}
+		vars["type"] = fl.typ
+		vars["ref"] = fl.refValue
+	}
+	return c.graphql(ctx, `query($id:String,$type:String,$ref:String){entityProfile(id:$id,type:$type,refKey:$ref){`+fields+`}}`, vars)
+}
+
+func cliExecThreads(ctx context.Context, c client, action string, fl cliRunFlags) (json.RawMessage, error) {
+	switch action {
+	case "close":
+		return cliExecThreadClose(ctx, c, fl)
+	case "add-refs":
+		return cliExecThreadAddRefs(ctx, c, fl)
+	case "start", "resolve":
+		return cliExecThreadStartOrResolve(ctx, c, action, fl)
+	case "get", "verify":
+		return cliExecThreadGetOrVerify(ctx, c, action, fl)
+	case "list":
+		return cliExecThreadList(ctx, c, fl)
+	case "find":
+		return cliExecThreadFind(ctx, c, fl)
+	default:
+		return nil, fmt.Errorf("unknown command %q; run threadify help", "threads "+action)
+	}
+}
+
+func cliExecThreadClose(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	if err := cliRequireFlag(fl.id, "id"); err != nil {
+		return nil, err
+	}
+	closeStatus := strings.TrimSpace(fl.status)
+	if closeStatus == "" {
+		closeStatus = "cancelled"
+	}
+	if closeStatus != "completed" && closeStatus != "cancelled" {
+		return nil, fmt.Errorf("--status must be completed or cancelled")
+	}
+	payload := map[string]any{"status": closeStatus}
+	if fl.reason != "" {
+		payload["reason"] = fl.reason
+	}
+	body, _ := json.Marshal(payload)
+	result, err := c.request(ctx, "POST", "/v1/threads/"+url.PathEscape(fl.id)+"/end", "application/json", body)
+	var httpErr *httpError
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusForbidden {
+		return c.rpc(ctx, "CloseThread", &sdkpb.CloseThreadRequest{
+			ThreadId: fl.id,
+			Status:   closeStatus,
+			Reason:   fl.reason,
+		})
+	}
+	return result, err
+}
+
+func cliParseRefsJSON(raw string) (map[string]string, error) {
+	var references map[string]string
+	if err := json.Unmarshal([]byte(raw), &references); err != nil || references == nil {
+		return nil, fmt.Errorf("--refs must be a JSON object of string values")
+	}
+	return references, nil
+}
+
+func cliExecThreadAddRefs(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	references, err := cliParseRefsJSON(fl.refs)
+	if err != nil {
+		return nil, err
+	}
+	if err := cliRequireFlag(fl.id, "id"); err != nil {
+		return nil, err
+	}
+	if len(references) == 0 {
+		return nil, fmt.Errorf("--refs must contain at least one reference")
+	}
+	return c.rpc(ctx, "AddRefs", &sdkpb.AddRefsRequest{
+		ThreadId: fl.id,
+		Refs:     references,
+	})
+}
+
+func cliExecThreadStartOrResolve(ctx context.Context, c client, action string, fl cliRunFlags) (json.RawMessage, error) {
+	references, err := cliParseRefsJSON(fl.refs)
+	if err != nil {
+		return nil, err
+	}
+	var tagList []string
+	if err := json.Unmarshal([]byte(fl.tags), &tagList); err != nil || tagList == nil {
+		return nil, fmt.Errorf("--tags must be a JSON array of strings")
+	}
+	req := &sdkpb.StartThreadRequest{
+		Label:        fl.label,
+		RulebookName: fl.rulebook,
+		Role:         fl.role,
+	}
+	if len(references) > 0 {
+		req.Refs = references
+	}
+	if len(tagList) > 0 {
+		req.Tags = tagList
+	}
+	if action == "resolve" {
+		if err := cliApplyThreadKey(req, fl.threadKey); err != nil {
+			return nil, err
+		}
+	}
+	return c.rpc(ctx, "StartThread", req)
+}
+
+func cliApplyThreadKey(req *sdkpb.StartThreadRequest, rawKey string) error {
+	key := strings.TrimSpace(rawKey)
+	if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
+		return fmt.Errorf("--thread-key must contain 1 to 1024 UTF-8 bytes")
+	}
+	req.ThreadKey = key
+	return nil
+}
+
+func cliExecThreadGetOrVerify(ctx context.Context, c client, action string, fl cliRunFlags) (json.RawMessage, error) {
+	if err := cliRequireFlag(fl.id, "id"); err != nil {
+		return nil, err
+	}
+	if action == "get" {
+		return c.graphql(ctx, `query($id:ID!){thread(id:$id){id label status refs tags startedAt completedAt}}`, map[string]any{"id": fl.id})
+	}
+	return c.graphql(ctx, `query($id:String!){verifyThreadIntegrity(threadId:$id){verified totalEvents brokenAt error}}`, map[string]any{"id": fl.id})
+}
+
+func cliExecThreadList(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	vars := map[string]any{"limit": fl.limit, "offset": fl.offset}
+	if fl.status != "" {
+		vars["status"] = fl.status
+	}
+	return c.graphql(ctx, `query($status:String,$limit:Int,$offset:Int){threads(status:$status,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
+}
+
+func cliExecThreadFind(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	if err := cliRequireFlag(fl.refValue, "ref-value"); err != nil {
+		return nil, err
+	}
+	vars := map[string]any{"value": fl.refValue, "limit": fl.limit, "offset": fl.offset}
+	if fl.refKey != "" {
+		vars["key"] = fl.refKey
+	}
+	return c.graphql(ctx, `query($key:String,$value:String!,$limit:Int,$offset:Int){threadsByRef(refKey:$key,refValue:$value,limit:$limit,offset:$offset){totalCount threads{id label status refs}}}`, vars)
+}
+
+func cliExecGraphQL(ctx context.Context, c client, fl cliRunFlags, in io.Reader) (json.RawMessage, error) {
+	data, err := cliReadInputFile(fl.file, in)
+	if err != nil {
+		return nil, err
+	}
+	var vars map[string]any
+	if err = json.Unmarshal([]byte(fl.variables), &vars); err != nil || vars == nil {
+		return nil, fmt.Errorf("--variables must be a JSON object")
+	}
+	return c.graphql(ctx, string(data), vars)
+}
+
+func groupHelp(group string) string {
+	matched := cliMatchingHelpLines(group, "")
+	if len(matched) == 0 {
 		return overview
 	}
+	width := helpWidth()
 	var b strings.Builder
 	if summary, ok := groupSummaries[group]; ok {
 		fmt.Fprintf(&b, "threadify %s: %s\n\n", group, summary)
 	} else {
 		fmt.Fprintf(&b, "Threadify %s commands\n\n", group)
 	}
-	for _, line := range lines {
-		b.WriteString(line)
+	for _, line := range matched {
+		b.WriteString(wrapUsageLine(line, width))
 		b.WriteByte('\n')
 	}
 	switch group {
@@ -704,16 +934,7 @@ func groupHelp(group string) string {
 }
 
 func writeCommandUsage(w io.Writer, group, action string, f *flag.FlagSet, allowedFlags string) {
-	prefix := "  threadify " + group
-	if action != "" {
-		prefix += " " + action
-	}
-	var matched []string
-	for _, line := range strings.Split(help, "\n") {
-		if strings.HasPrefix(line, prefix+" ") || line == prefix {
-			matched = append(matched, line)
-		}
-	}
+	matched := cliMatchingHelpLines(group, action)
 	title := strings.TrimSpace(group + " " + action)
 	fmt.Fprintf(w, "Usage: threadify %s\n", title)
 	if len(matched) > 0 {
@@ -727,17 +948,36 @@ func writeCommandUsage(w io.Writer, group, action string, f *flag.FlagSet, allow
 	if group != "skills" && group != "config" {
 		flagNames = append(flagNames, "api-url", "engine-url", "key", "timeout")
 	}
-	if len(flagNames) > 0 {
-		fmt.Fprintln(w, "\nFlags:")
-		seen := make(map[string]bool, len(flagNames))
-		for _, name := range flagNames {
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			if fl := f.Lookup(name); fl != nil {
-				fmt.Fprintf(w, "  --%-16s %s\n", fl.Name, fl.Usage)
-			}
+	cliWriteFlagUsage(w, f, flagNames)
+}
+
+func cliMatchingHelpLines(group, action string) []string {
+	prefix := "  threadify " + group
+	if action != "" {
+		prefix += " " + action
+	}
+	var matched []string
+	for _, line := range strings.Split(help, "\n") {
+		if strings.HasPrefix(line, prefix+" ") || line == prefix {
+			matched = append(matched, line)
+		}
+	}
+	return matched
+}
+
+func cliWriteFlagUsage(w io.Writer, f *flag.FlagSet, flagNames []string) {
+	if len(flagNames) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nFlags:")
+	seen := make(map[string]bool, len(flagNames))
+	for _, name := range flagNames {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if fl := f.Lookup(name); fl != nil {
+			fmt.Fprintf(w, "  --%-16s %s\n", fl.Name, fl.Usage)
 		}
 	}
 }

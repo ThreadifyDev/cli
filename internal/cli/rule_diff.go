@@ -81,6 +81,74 @@ type diffOp struct {
 	line string
 }
 
+type ruleDiffHunkRange struct{ start, end int }
+
+func ruleDiffFindHunkEnd(ops []diffOp, idx, ctxLines int) int {
+	end := idx
+	for end < len(ops) {
+		if ops[end].kind != ' ' {
+			end++
+			continue
+		}
+		// Count consecutive context lines.
+		eqEnd := end
+		for eqEnd < len(ops) && ops[eqEnd].kind == ' ' {
+			eqEnd++
+		}
+		if eqEnd < len(ops) && eqEnd-end <= 2*ctxLines {
+			end = eqEnd
+			continue
+		}
+		break
+	}
+	return end
+}
+
+func ruleDiffGroupHunks(ops []diffOp, ctxLines int) []ruleDiffHunkRange {
+	var hunks []ruleDiffHunkRange
+	for i := 0; i < len(ops); {
+		if ops[i].kind == ' ' {
+			i++
+			continue
+		}
+		start := i - ctxLines
+		if start < 0 {
+			start = 0
+		}
+		end := ruleDiffFindHunkEnd(ops, i, ctxLines)
+		hunkEnd := end + ctxLines
+		if hunkEnd > len(ops) {
+			hunkEnd = len(ops)
+		}
+		hunks = append(hunks, ruleDiffHunkRange{start: start, end: hunkEnd})
+		i = hunkEnd
+	}
+	return hunks
+}
+
+func ruleDiffCountSideLines(ops []diffOp) (aCount, bCount int) {
+	for _, op := range ops {
+		if op.kind != '+' {
+			aCount++
+		}
+		if op.kind != '-' {
+			bCount++
+		}
+	}
+	return aCount, bCount
+}
+
+func ruleDiffWriteHunk(out *strings.Builder, ops []diffOp, h ruleDiffHunkRange) {
+	aBefore, bBefore := ruleDiffCountSideLines(ops[:h.start])
+	aCount, bCount := ruleDiffCountSideLines(ops[h.start:h.end])
+	fmt.Fprintf(out, "@@ -%d,%d +%d,%d @@\n", 1+aBefore, aCount, 1+bBefore, bCount)
+	for k := h.start; k < h.end; k++ {
+		out.WriteByte(ops[k].kind)
+		out.WriteString(ops[k].line)
+		out.WriteByte('\n')
+	}
+}
+
 // unifiedDiff produces a git-style unified diff between aText and bText.
 func unifiedDiff(aLabel, bLabel, aText, bText string) string {
 	if aText == bText {
@@ -90,73 +158,17 @@ func unifiedDiff(aLabel, bLabel, aText, bText string) string {
 	bLines := splitLines(bText)
 	ops := diffLines(aLines, bLines)
 
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- %s\n+++ %s\n", aLabel, bLabel)
-
 	const ctxLines = 3
 	// Group non-equal ops into hunks separated by > 2*ctxLines equal lines.
-	type hunkRange struct{ start, end int }
-	var hunks []hunkRange
-	i := 0
-	for i < len(ops) {
-		if ops[i].kind == ' ' {
-			i++
-			continue
-		}
-		start := i - ctxLines
-		if start < 0 {
-			start = 0
-		}
-		end := i
-		for end < len(ops) {
-			if ops[end].kind != ' ' {
-				end++
-				continue
-			}
-			// Count consecutive context lines.
-			eqEnd := end
-			for eqEnd < len(ops) && ops[eqEnd].kind == ' ' {
-				eqEnd++
-			}
-			if eqEnd < len(ops) && eqEnd-end <= 2*ctxLines {
-				end = eqEnd
-				continue
-			}
-			break
-		}
-		hunkEnd := end + ctxLines
-		if hunkEnd > len(ops) {
-			hunkEnd = len(ops)
-		}
-		hunks = append(hunks, hunkRange{start: start, end: hunkEnd})
-		i = hunkEnd
+	hunks := ruleDiffGroupHunks(ops, ctxLines)
+	if len(hunks) == 0 {
+		return ""
 	}
 
+	var out strings.Builder
+	fmt.Fprintf(&out, "--- %s\n+++ %s\n", aLabel, bLabel)
 	for _, h := range hunks {
-		aStart, bStart := 1, 1
-		for k := 0; k < h.start; k++ {
-			if ops[k].kind != '+' {
-				aStart++
-			}
-			if ops[k].kind != '-' {
-				bStart++
-			}
-		}
-		aCount, bCount := 0, 0
-		for k := h.start; k < h.end; k++ {
-			if ops[k].kind != '+' {
-				aCount++
-			}
-			if ops[k].kind != '-' {
-				bCount++
-			}
-		}
-		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", aStart, aCount, bStart, bCount)
-		for k := h.start; k < h.end; k++ {
-			out.WriteByte(ops[k].kind)
-			out.WriteString(ops[k].line)
-			out.WriteByte('\n')
-		}
+		ruleDiffWriteHunk(&out, ops, h)
 	}
 	return out.String()
 }
@@ -173,24 +185,19 @@ func splitLines(text string) []string {
 	return lines
 }
 
-// diffLines computes an LCS-based line diff. Rulebooks are small (< 1000 lines),
-// so O(N*M) DP is fast and deterministic.
-func diffLines(a, b []string) []diffOp {
+func ruleDiffCommonBounds(a, b []string) (prefix, suffix int) {
 	n, m := len(a), len(b)
-	// Trim common prefix and suffix for speed.
-	prefix := 0
 	for prefix < n && prefix < m && a[prefix] == b[prefix] {
 		prefix++
 	}
-	suffix := 0
 	for suffix < n-prefix && suffix < m-prefix && a[n-1-suffix] == b[m-1-suffix] {
 		suffix++
 	}
+	return prefix, suffix
+}
 
-	midA := a[prefix : n-suffix]
-	midB := b[prefix : m-suffix]
+func ruleDiffBuildLCS(midA, midB []string) [][]int {
 	na, nb := len(midA), len(midB)
-
 	dp := make([][]int, na+1)
 	for i := range dp {
 		dp[i] = make([]int, nb+1)
@@ -206,11 +213,11 @@ func diffLines(a, b []string) []diffOp {
 			}
 		}
 	}
+	return dp
+}
 
-	ops := make([]diffOp, 0, n+m)
-	for k := 0; k < prefix; k++ {
-		ops = append(ops, diffOp{kind: ' ', line: a[k]})
-	}
+func ruleDiffBacktrackLCS(midA, midB []string, dp [][]int, ops []diffOp) []diffOp {
+	na, nb := len(midA), len(midB)
 	i, j := 0, 0
 	for i < na && j < nb {
 		if midA[i] == midB[j] {
@@ -231,6 +238,24 @@ func diffLines(a, b []string) []diffOp {
 	for ; j < nb; j++ {
 		ops = append(ops, diffOp{kind: '+', line: midB[j]})
 	}
+	return ops
+}
+
+// diffLines computes an LCS-based line diff. Rulebooks are small (< 1000 lines),
+// so O(N*M) DP is fast and deterministic.
+func diffLines(a, b []string) []diffOp {
+	n, m := len(a), len(b)
+	// Trim common prefix and suffix for speed.
+	prefix, suffix := ruleDiffCommonBounds(a, b)
+	midA := a[prefix : n-suffix]
+	midB := b[prefix : m-suffix]
+	dp := ruleDiffBuildLCS(midA, midB)
+
+	ops := make([]diffOp, 0, n+m)
+	for k := 0; k < prefix; k++ {
+		ops = append(ops, diffOp{kind: ' ', line: a[k]})
+	}
+	ops = ruleDiffBacktrackLCS(midA, midB, dp, ops)
 	for k := n - suffix; k < n; k++ {
 		ops = append(ops, diffOp{kind: ' ', line: a[k]})
 	}

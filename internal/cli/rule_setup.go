@@ -55,23 +55,7 @@ type ruleSetupResult struct {
 	typesInstalled      bool
 }
 
-// Explicit setup refreshes types; automatic setup only fills in missing files.
-func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
-	// Editor files are linked with relative paths, which needs an absolute base.
-	if abs, err := filepath.Abs(projectDir); err == nil {
-		projectDir = abs
-	}
-	ruleDir := ""
-	if info, err := os.Stat(filepath.Join(projectDir, defaultRulebooksDir)); err == nil && info.IsDir() {
-		ruleDir = filepath.Join(projectDir, defaultRulebooksDir)
-	}
-	result, err := installRuleEditorFiles(ctx, &c, projectDir, ruleDir, true)
-	if err != nil {
-		return err
-	}
-	if jsonOut {
-		return encodeJSON(out, result)
-	}
+func ruleSetupEditorFiles(result ruleSetupResult) []editorFile {
 	files := []editorFile{{path: result.TypesFile}}
 	if result.JobTypesFile != "" {
 		files = append(files, editorFile{result.JobTypesFile, countOf(result.JobCount, "job")})
@@ -85,7 +69,29 @@ func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, 
 	if result.RuleTSConfigCreated {
 		files = append(files, editorFile{result.RuleTSConfigFile, "created"})
 	}
-	printEditorSetup(out, "@threadify/rules", files)
+	return files
+}
+
+// Explicit setup refreshes types; automatic setup only fills in missing files.
+func (c client) ruleSetup(ctx context.Context, projectDir string, jsonOut bool, out io.Writer) error {
+	// Editor files are linked with relative paths, which needs an absolute base.
+	absDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		return err
+	}
+	projectDir = absDir
+	ruleDir := ""
+	if info, err := os.Stat(filepath.Join(projectDir, defaultRulebooksDir)); err == nil && info.IsDir() {
+		ruleDir = filepath.Join(projectDir, defaultRulebooksDir)
+	}
+	result, err := installRuleEditorFiles(ctx, &c, projectDir, ruleDir, true)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return encodeJSON(out, result)
+	}
+	printEditorSetup(out, "@threadify/rules", ruleSetupEditorFiles(result))
 	return nil
 }
 
@@ -110,6 +116,43 @@ func autoRuleSetup(ctx context.Context, c *client, ruleDir string, stderr io.Wri
 	}
 }
 
+func ruleDownloadTypesFile(ctx context.Context, c *client, sdkDir, typesFile string, refresh bool) (etag string, installed bool, err error) {
+	if c == nil {
+		return "", false, errors.New("sign in to download editor types")
+	}
+	types, etag, err := c.rulesSdk(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(types) == "" {
+		return "", false, errors.New("the Engine returned empty rule types")
+	}
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		return "", false, err
+	}
+	installed, err = writeRuleEditorFile(typesFile, []byte(types), refresh)
+	if err != nil {
+		return "", installed, err
+	}
+	if installed && etag != "" {
+		if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "sdk.etag"), []byte(etag+"\n"), true); err != nil {
+			return "", installed, err
+		}
+	}
+	return etag, installed, nil
+}
+
+func ruleSyncCompanionTypes(ctx context.Context, c *client, projectDir string, refresh bool, result *ruleSetupResult) {
+	if wfTypesPath, wfCount, wfErr := syncRulebookJobsTypes(ctx, c, projectDir, refresh); wfErr == nil {
+		result.JobTypesFile = wfTypesPath
+		result.JobCount = wfCount
+	}
+	if profTypesPath, profCount, profErr := syncRulebookProfilesTypes(ctx, c, projectDir, refresh); profErr == nil {
+		result.ProfileTypesFile = profTypesPath
+		result.ProfileCount = profCount
+	}
+}
+
 // ruleDir is the folder holding the rulebooks ("" to skip its tsconfig.json).
 func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir string, refresh bool) (ruleSetupResult, error) {
 	sdkDir := filepath.Join(projectDir, ".threadify")
@@ -122,40 +165,16 @@ func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir 
 		return result, err
 	}
 	if refresh || os.IsNotExist(err) {
-		if c == nil {
-			return result, errors.New("sign in to download editor types")
-		}
-		types, etag, err := c.rulesSdk(ctx)
+		etag, installed, err := ruleDownloadTypesFile(ctx, c, sdkDir, result.TypesFile, refresh)
+		result.typesInstalled = installed
 		if err != nil {
 			return result, err
-		}
-		if strings.TrimSpace(types) == "" {
-			return result, errors.New("the Engine returned empty rule types")
-		}
-		if err := os.MkdirAll(sdkDir, 0755); err != nil {
-			return result, err
-		}
-		result.typesInstalled, err = writeRuleEditorFile(result.TypesFile, []byte(types), refresh)
-		if err != nil {
-			return result, err
-		}
-		if result.typesInstalled && etag != "" {
-			if _, err := writeRuleEditorFile(filepath.Join(sdkDir, "sdk.etag"), []byte(etag+"\n"), true); err != nil {
-				return result, err
-			}
 		}
 		result.ETag = etag
 	} else if etag, err := os.ReadFile(filepath.Join(sdkDir, "sdk.etag")); err == nil {
 		result.ETag = strings.TrimSpace(string(etag))
 	}
-	if wfTypesPath, wfCount, wfErr := syncRulebookJobsTypes(ctx, c, projectDir, refresh); wfErr == nil {
-		result.JobTypesFile = wfTypesPath
-		result.JobCount = wfCount
-	}
-	if profTypesPath, profCount, profErr := syncRulebookProfilesTypes(ctx, c, projectDir, refresh); profErr == nil {
-		result.ProfileTypesFile = profTypesPath
-		result.ProfileCount = profCount
-	}
+	ruleSyncCompanionTypes(ctx, c, projectDir, refresh, &result)
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(ruleEditorConfig), false)
 	if err != nil {
 		return result, err
@@ -164,54 +183,41 @@ func installRuleEditorFiles(ctx context.Context, c *client, projectDir, ruleDir 
 	return result, err
 }
 
-// installRuleDirConfig adds tsconfig.json to the rule folder when it's safe:
-// never at the project root, never over an existing file, and only in a folder
-// that holds nothing but rulebooks, so the app's own TypeScript setup is untouched.
-func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile, profileTypesFile string) (string, bool, error) {
-	if ruleDir == "" {
-		return "", false, nil
-	}
-	project, err := filepath.Abs(projectDir)
+func ruleDirConfigPaths(dir, typesFile, jobTypesFile, profileTypesFile string) (types, wfTypes, profTypes string, err error) {
+	types, err = editorRelPath(dir, typesFile)
 	if err != nil {
-		return "", false, err
-	}
-	dir, err := filepath.Abs(ruleDir)
-	if err != nil {
-		return "", false, err
-	}
-	rel, err := filepath.Rel(project, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !os.IsNotExist(err) {
-		return "", false, err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".rulebook.ts") {
-			continue
-		}
-		switch filepath.Ext(name) {
-		case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
-			return "", false, nil // shared with app code: leave its TypeScript alone
-		}
-	}
-	types, err := filepath.Rel(dir, typesFile)
-	if err != nil {
-		return "", false, err
+		return "", "", "", err
 	}
 	if jobTypesFile == "" {
 		jobTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-jobs.d.ts")
 	}
-	wfTypes, err := filepath.Rel(dir, jobTypesFile)
+	wfTypes, err = editorRelPath(dir, jobTypesFile)
 	if err != nil {
-		return "", false, err
+		return "", "", "", err
 	}
 	if profileTypesFile == "" {
 		profileTypesFile = filepath.Join(filepath.Dir(typesFile), "types", "rulebook-profiles.d.ts")
 	}
-	profTypes, err := filepath.Rel(dir, profileTypesFile)
+	profTypes, err = editorRelPath(dir, profileTypesFile)
+	if err != nil {
+		return "", "", "", err
+	}
+	return types, wfTypes, profTypes, nil
+}
+
+// installRuleDirConfig adds tsconfig.json to the rule folder when it's safe:
+// never at the project root, never over an existing file, and only in a folder
+// that holds nothing but rulebooks, so the app's own TypeScript setup is untouched.
+func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile, profileTypesFile string) (string, bool, error) {
+	dir, ok, err := resolveEditorSubdir(projectDir, ruleDir)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	hasOther, err := dirHasOtherScriptFiles(dir, ".rulebook.ts")
+	if err != nil || hasOther {
+		return "", false, err
+	}
+	types, wfTypes, profTypes, err := ruleDirConfigPaths(dir, typesFile, jobTypesFile, profileTypesFile)
 	if err != nil {
 		return "", false, err
 	}
@@ -219,7 +225,7 @@ func installRuleDirConfig(projectDir, ruleDir, typesFile, jobTypesFile, profileT
 		return "", false, err
 	}
 	target := filepath.Join(dir, "tsconfig.json")
-	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(filepath.ToSlash(types), filepath.ToSlash(wfTypes), filepath.ToSlash(profTypes))), false)
+	created, err := writeRuleEditorFile(target, []byte(ruleDirEditorConfig(types, wfTypes, profTypes)), false)
 	return target, created, err
 }
 
@@ -246,28 +252,5 @@ func writeRuleEditorFile(path string, data []byte, overwrite bool) (bool, error)
 // Find the project around the rule file/output directory, including repos
 // without Git and commands run from a nested directory or with an absolute path.
 func ruleEditorProjectDir(ruleDir string) (string, error) {
-	start, err := filepath.Abs(ruleDir)
-	if err != nil {
-		return "", err
-	}
-	for current := start; ; current = filepath.Dir(current) {
-		for _, marker := range []string{".threadify", ".git"} {
-			if _, err := os.Stat(filepath.Join(current, marker)); err == nil {
-				return current, nil
-			}
-		}
-		parent := filepath.Dir(current)
-		if filepath.Base(current) == "rulebooks" && filepath.Base(parent) == "threadify" {
-			return filepath.Dir(parent), nil
-		}
-		if parent == current {
-			break
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		if rel, err := filepath.Rel(cwd, start); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return cwd, nil
-		}
-	}
-	return start, nil
+	return editorProjectDir(ruleDir, "rulebooks")
 }

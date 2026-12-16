@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -56,6 +54,59 @@ func findProfileFiles(dir string) ([]string, error) {
 	return files, err
 }
 
+func profileHasLockConflict(lock profileLockFile, slug string, latestVersion int, force bool) (int, bool) {
+	entry, ok := lock.Profiles[slug]
+	if ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latestVersion {
+		return entry.BaseVersion, true
+	}
+	return 0, false
+}
+
+func profileClassifyFolderSyncItem(file, status string, compiled compiledProfile, latest profileDetailDTO, publish, force bool, lock profileLockFile) profileFolderSyncItem {
+	item := profileFolderSyncItem{
+		File:        file,
+		Slug:        compiled.Slug,
+		Status:      status,
+		FromVersion: latest.Profile.LatestVersion,
+	}
+	hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
+	switch {
+	case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
+		item.Action, item.ToVersion = syncPublish, latest.Profile.LatestVersion
+	case latest.Version.ContentHash == hash:
+		item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Profile.LatestVersion, latest.Version.Status
+	default:
+		item.Action, item.ToVersion = syncUpdate, latest.Profile.LatestVersion+1
+		if baseVer, conflict := profileHasLockConflict(lock, compiled.Slug, latest.Profile.LatestVersion, force); conflict {
+			item.Action = syncConflict
+			item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Profile.LatestVersion, baseVer)
+		}
+	}
+	return item
+}
+
+func (c client) profilePlanOneFile(ctx context.Context, file, status string, publish, force bool, onEngine map[string]bool, lock profileLockFile, seen map[string]string) (profileFolderSyncItem, error) {
+	compiled, err := compileProfileFile(file)
+	if err != nil {
+		return profileFolderSyncItem{}, fmt.Errorf("%s: %w", file, err)
+	}
+	if compiled.Slug == "" {
+		return profileFolderSyncItem{}, fmt.Errorf("could not determine profile slug from %s", file)
+	}
+	if other, dup := seen[compiled.Slug]; dup {
+		return profileFolderSyncItem{}, fmt.Errorf("profile %q is defined in both %s and %s", compiled.Slug, other, file)
+	}
+	seen[compiled.Slug] = file
+	if !onEngine[compiled.Slug] {
+		return profileFolderSyncItem{File: file, Slug: compiled.Slug, Status: status, Action: syncNew, ToVersion: 1}, nil
+	}
+	latest, err := c.profileDefinition(ctx, compiled.Slug, 0, "")
+	if err != nil {
+		return profileFolderSyncItem{}, fmt.Errorf("load %s from the Engine: %w", compiled.Slug, err)
+	}
+	return profileClassifyFolderSyncItem(file, status, compiled, latest, publish, force, lock), nil
+}
+
 // planProfileFolderSync compiles every profile and compares it with the Engine,
 // using the same content hash the Engine uses so the preview is exact.
 func (c client) planProfileFolderSync(ctx context.Context, files []string, publish, force bool) ([]profileFolderSyncItem, error) {
@@ -78,40 +129,9 @@ func (c client) planProfileFolderSync(ctx context.Context, files []string, publi
 	seen := map[string]string{}
 	items := make([]profileFolderSyncItem, 0, len(files))
 	for _, file := range files {
-		compiled, err := compileProfileFile(file)
+		item, err := c.profilePlanOneFile(ctx, file, status, publish, force, onEngine, lock, seen)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-		if compiled.Slug == "" {
-			return nil, fmt.Errorf("could not determine profile slug from %s", file)
-		}
-		if other, dup := seen[compiled.Slug]; dup {
-			return nil, fmt.Errorf("profile %q is defined in both %s and %s", compiled.Slug, other, file)
-		}
-		seen[compiled.Slug] = file
-		item := profileFolderSyncItem{File: file, Slug: compiled.Slug, Status: status}
-		if !onEngine[compiled.Slug] {
-			item.Action, item.ToVersion = syncNew, 1
-			items = append(items, item)
-			continue
-		}
-		latest, err := c.profileDefinition(ctx, compiled.Slug, 0, "")
-		if err != nil {
-			return nil, fmt.Errorf("load %s from the Engine: %w", compiled.Slug, err)
-		}
-		item.FromVersion = latest.Profile.LatestVersion
-		hash := hashText(compiled.Source + "\x00" + compiled.Compiled)
-		switch {
-		case latest.Version.ContentHash == hash && publish && latest.Version.Status != "live":
-			item.Action, item.ToVersion = syncPublish, latest.Profile.LatestVersion
-		case latest.Version.ContentHash == hash:
-			item.Action, item.ToVersion, item.Status = syncUnchanged, latest.Profile.LatestVersion, latest.Version.Status
-		default:
-			item.Action, item.ToVersion = syncUpdate, latest.Profile.LatestVersion+1
-			if entry, ok := lock.Profiles[compiled.Slug]; ok && !force && entry.BaseVersion > 0 && entry.BaseVersion < latest.Profile.LatestVersion {
-				item.Action = syncConflict
-				item.Note = fmt.Sprintf("Engine is at v%d, you last synced v%d", latest.Profile.LatestVersion, entry.BaseVersion)
-			}
+			return nil, err
 		}
 		items = append(items, item)
 	}
@@ -126,20 +146,7 @@ func printProfileFolderSyncPreview(out io.Writer, dir string, items []profileFol
 	printSyncPreview(out, "profile", dir, "", rows)
 }
 
-// profileSyncFolder syncs every changed profile in dir after one confirmation.
-func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
-	files, err := findProfileFiles(dir)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 {
-		return fmt.Errorf("no .profile.ts files in %s", dir)
-	}
-	items, err := c.planProfileFolderSync(ctx, files, publish, force)
-	if err != nil {
-		return err
-	}
-	var pending, conflicts int
+func profileCountFolderSyncItems(items []profileFolderSyncItem) (pending, conflicts int) {
 	for _, item := range items {
 		if item.pending() {
 			pending++
@@ -148,40 +155,27 @@ func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes,
 			conflicts++
 		}
 	}
-	if !jsonOut {
-		printProfileFolderSyncPreview(out, dir, items)
-	}
+	return pending, conflicts
+}
+
+func profileCheckFolderSyncPreconditions(items []profileFolderSyncItem, pending, conflicts int, jsonOut bool, out io.Writer) (bool, error) {
 	if conflicts > 0 {
 		if jsonOut {
 			_ = encodeJSON(out, map[string]any{"profiles": items, "synced": 0})
 		}
-		return fmt.Errorf("%d profile%s changed on the Engine since your last sync: run `threadify profile pull <slug>` and merge, or pass --force", conflicts, plural(conflicts))
+		return true, fmt.Errorf("%d profile%s changed on the Engine since your last sync: run `threadify profile pull <slug>` and merge, or pass --force", conflicts, plural(conflicts))
 	}
 	if pending == 0 {
 		if jsonOut {
-			return encodeJSON(out, map[string]any{"profiles": items, "synced": 0})
+			return true, encodeJSON(out, map[string]any{"profiles": items, "synced": 0})
 		}
 		fmt.Fprintln(out, "Everything is up to date.")
-		return nil
+		return true, nil
 	}
-	if !yes {
-		if jsonOut {
-			return errors.New("add --y to confirm the sync when using --json")
-		}
-		verb := "Sync"
-		if publish {
-			verb = "Sync and publish"
-		}
-		fmt.Fprintf(out, "%s %d profile%s? [y/N]: ", verb, pending, plural(pending))
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		if !strings.HasSuffix(line, "\n") {
-			fmt.Fprintln(out)
-		}
-		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-			return errors.New("sync cancelled; nothing was uploaded")
-		}
-	}
-	failed, synced := 0, 0
+	return false, nil
+}
+
+func (c client) profileExecuteFolderSync(ctx context.Context, items []profileFolderSyncItem, publish, force, jsonOut bool, team string, out io.Writer) (synced, failed int) {
 	for i := range items {
 		item := &items[i]
 		if !item.pending() {
@@ -205,13 +199,49 @@ func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes,
 			item.Result = json.RawMessage(bytes.TrimSpace(buf.Bytes()))
 		}
 	}
+	return synced, failed
+}
+
+func profileWriteFolderSyncResult(out io.Writer, dir string, items []profileFolderSyncItem, synced, failed, pending int, publish, jsonOut bool) error {
 	if jsonOut {
 		if err := encodeJSON(out, map[string]any{"profiles": items, "synced": synced}); err != nil {
 			return err
 		}
 	}
+	if !jsonOut && !publish && synced > 0 {
+		nextStep(out, "make them live", "threadify profile sync "+shellArg(relPath(dir))+" --publish")
+	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d profile%s failed to sync", failed, pending, plural(pending))
 	}
 	return nil
+}
+
+// profileSyncFolder syncs every changed profile in dir after one confirmation.
+func (c client) profileSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team string, in io.Reader, out io.Writer) error {
+	inFolderSync = true
+	defer func() { inFolderSync = false }()
+	files, err := findProfileFiles(dir)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no .profile.ts files in %s", dir)
+	}
+	items, err := c.planProfileFolderSync(ctx, files, publish, force)
+	if err != nil {
+		return err
+	}
+	pending, conflicts := profileCountFolderSyncItems(items)
+	if !jsonOut {
+		printProfileFolderSyncPreview(out, dir, items)
+	}
+	if done, err := profileCheckFolderSyncPreconditions(items, pending, conflicts, jsonOut, out); err != nil || done {
+		return err
+	}
+	if err := confirmFolderSync("profile", pending, publish, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	synced, failed := c.profileExecuteFolderSync(ctx, items, publish, force, jsonOut, team, out)
+	return profileWriteFolderSyncResult(out, dir, items, synced, failed, pending, publish, jsonOut)
 }

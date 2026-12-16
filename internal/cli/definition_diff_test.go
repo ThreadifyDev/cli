@@ -91,3 +91,14 @@ func TestDiffBaseHandlesOnlyMissingDefinitions(t *testing.T) {
 	_, err = diffBase(t.Context(), "orders", 4, c.profileDefinition)
 	require.ErrorContains(t, err, "Profile missing")
 }
+
+func TestUnifiedDiffReturnsEmptyForTrailingNewlineAndCRLFOnlyDiffs(t *testing.T) {
+	require.Equal(t, "", unifiedDiff("a", "b", "line1\n", "line1"))
+	require.Equal(t, "", unifiedDiff("a", "b", "line1\r\nline2\r\n", "line1\nline2\n"))
+
+	diff := unifiedDiff("a", "b", "line1\nline2\n", "line1\nline3\n")
+	require.Contains(t, diff, "--- a\n+++ b\n")
+	require.Contains(t, diff, "@@ -1,2 +1,2 @@\n")
+	require.Contains(t, diff, "-line2\n")
+	require.Contains(t, diff, "+line3\n")
+}
