@@ -47,8 +47,7 @@ is not already on your `PATH`, add it so you can run `threadify` from any direct
 make build
 ```
 
-This compiles the CLI and also creates a `threadify-cli` symlink for backward
-compatibility.
+This compiles the CLI and also creates a `threadify-cli` alias symlink.
 
 ### Manual release download
 
@@ -316,8 +315,8 @@ and to create or rename a profile. Your installation's profile limits apply.
 `threads resolve --thread-key KEY` atomically creates or resumes an application key.
 Creation options preserve their stored values on resume. Use only the same key on
 later requests to load the pinned rulebook; a conflicting rulebook is rejected.
-Closed threads cannot accept writes. `threads start` remains a deprecated unkeyed
-compatibility command.
+Closed threads cannot accept writes. `threads start` creates an unkeyed thread;
+prefer `threads resolve` for keyed threads.
 
 
 ```sh
