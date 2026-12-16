@@ -325,6 +325,7 @@ func (u *agentUI) PrintBanner(repoRoot, rulebooksRel, model string, skills []str
 	fmt.Fprintf(u.stderr, "%s\n", u.errStyle.gray("╰"+strings.Repeat("─", 60)))
 	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Repo snippets are sent only to your configured Engine AI; session data is cleared on exit."))
 	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Commands: /thoughts  /thinking  /changes  /undo  /patch save  /clear  /help  /exit"))
+	fmt.Fprintf(u.stderr, "  %s\n", u.errStyle.dim("Ctrl+C cancels a running turn; Ctrl+C at the prompt exits."))
 }
 
 func (u *agentUI) PrintPrompt() {
@@ -357,6 +358,7 @@ func (u *agentUI) PrintHelp() {
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/clear      "), u.errStyle.dim("Reset the conversation with a fresh ephemeral session"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/help       "), u.errStyle.dim("Show these interactive commands"))
 	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("/exit, /quit"), u.errStyle.dim("End the session and delete ephemeral session state"))
+	fmt.Fprintf(u.stderr, "  %s  %s\n", u.errStyle.cyan("Ctrl+C      "), u.errStyle.dim("Cancel the current turn (or exit when at the prompt)"))
 }
 
 func (u *agentUI) PrintThinkingModeChanged() {
@@ -904,7 +906,7 @@ func (m *markdownStreamRenderer) Flush() {
 		m.lineBuf.Reset()
 	}
 	if m.inCodeBlock {
-		_, _ = io.WriteString(m.w, "\n  "+m.style.dim("└───"))
+		_, _ = io.WriteString(m.w, "\n"+codeBlockFooter(m.style))
 		m.inCodeBlock = false
 	}
 }
@@ -918,7 +920,7 @@ func (m *markdownStreamRenderer) renderLine(line string) string {
 	}
 
 	if m.inCodeBlock {
-		return "  " + m.style.dim("│ ") + line
+		return "  " + line
 	}
 
 	// Horizontal rules (---, ***, ___).
@@ -944,6 +946,20 @@ func (m *markdownStreamRenderer) renderLine(line string) string {
 	return renderInlineMarkdown(line, m.style)
 }
 
+const codeBlockRuleWidth = 48
+
+func codeBlockHeader(lang string, style ansiStyle) string {
+	if lang == "" {
+		return "  " + style.dim(strings.Repeat("─", codeBlockRuleWidth))
+	}
+	tail := max(4, codeBlockRuleWidth-len(lang)-4)
+	return "  " + style.dim("── "+lang+" "+strings.Repeat("─", tail))
+}
+
+func codeBlockFooter(style ansiStyle) string {
+	return "  " + style.dim(strings.Repeat("─", codeBlockRuleWidth))
+}
+
 func (m *markdownStreamRenderer) handleCodeFence(trimmed string) (string, bool) {
 	fenceChar, fenceLen, rest, ok := parseCodeFence(trimmed)
 	if !ok {
@@ -953,16 +969,13 @@ func (m *markdownStreamRenderer) handleCodeFence(trimmed string) (string, bool) 
 		m.inCodeBlock = true
 		m.fenceChar = fenceChar
 		m.fenceLen = fenceLen
-		if lang := strings.TrimSpace(rest); lang != "" {
-			return "  " + m.style.dim("┌─ "+lang), true
-		}
-		return "  " + m.style.dim("┌───"), true
+		return codeBlockHeader(strings.TrimSpace(rest), m.style), true
 	}
 	if fenceChar == m.fenceChar && fenceLen >= m.fenceLen && strings.TrimSpace(rest) == "" {
 		m.inCodeBlock = false
 		m.fenceChar = 0
 		m.fenceLen = 0
-		return "  " + m.style.dim("└───"), true
+		return codeBlockFooter(m.style), true
 	}
 	return "", false
 }

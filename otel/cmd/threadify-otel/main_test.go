@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/ThreadifyDev/cli/otel/internal/sdkpb"
+	"google.golang.org/grpc"
 )
 
 func TestStandaloneInitAndValidateMultiService(t *testing.T) {
@@ -74,5 +79,110 @@ step_name = "issue_refund"
 	dirFiles, _ := dirPayload["files"].([]any)
 	if len(dirFiles) != 1 {
 		t.Fatalf("expected 1 file in threadify/otel, got %v", dirFiles)
+	}
+}
+
+func startFakeGRPCConnectServer(t *testing.T, validKey string) string {
+	t.Helper()
+	srv := grpc.NewServer()
+	srv.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "threadify.v1.ThreadifyService",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "Connect",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.ConnectRequest{}
+					if err := dec(req); err != nil {
+						return nil, err
+					}
+					if req.GetApiKey() != validKey {
+						return &sdkpb.OperationResponse{Status: "error", Message: "authentication failed"}, nil
+					}
+					return &sdkpb.OperationResponse{Status: "success", SessionId: "sess-test-1"}, nil
+				},
+			},
+			{
+				MethodName: "CloseConnection",
+				Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					req := &sdkpb.EmptyRequest{}
+					_ = dec(req)
+					return &sdkpb.OperationResponse{Status: "success"}, nil
+				},
+			},
+		},
+	}, struct{}{})
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+	return "http://" + lis.Addr().String()
+}
+
+func TestTestCommandSuccessFailureAndEnvOverrideHint(t *testing.T) {
+	engineURL := startFakeGRPCConnectServer(t, "tfcli_good_key")
+
+	tmp := t.TempDir()
+	cliYAML := filepath.Join(tmp, "cli.yaml")
+	if err := os.WriteFile(cliYAML, []byte("engine_url: "+engineURL+"\napi_key: tfcli_good_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("THREADIFY_CLI_CONFIG", cliYAML)
+	t.Setenv("THREADIFY_API_URL", "")
+	t.Setenv("THREADIFY_ENGINE_URL", "")
+	t.Setenv("THREADIFY_API_KEY", "")
+
+	origWD, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	_ = os.Chdir(tmp)
+
+	// 1. Plain success using cli.yaml.
+	var out, errOut bytes.Buffer
+	if err := run(context.Background(), []string{"test"}, &out, &errOut); err != nil {
+		t.Fatalf("test command failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Connected to "+engineURL) || !strings.Contains(out.String(), "key from cli.yaml") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+
+	// 2. JSON success.
+	out.Reset()
+	if err := run(context.Background(), []string{"test", "--json"}, &out, &errOut); err != nil {
+		t.Fatalf("test --json failed: %v", err)
+	}
+	var okJSON map[string]any
+	if err := json.Unmarshal(out.Bytes(), &okJSON); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	if okJSON["ok"] != true || okJSON["key_source"] != "cli.yaml" {
+		t.Fatalf("unexpected JSON: %+v", okJSON)
+	}
+
+	// 3. Stale THREADIFY_API_KEY overriding cli.yaml fails with an explicit hint!
+	t.Setenv("THREADIFY_API_KEY", "td_stale_key")
+	out.Reset()
+	err := run(context.Background(), []string{"test"}, &out, &errOut)
+	if err == nil {
+		t.Fatal("expected error with stale THREADIFY_API_KEY")
+	}
+	if !strings.Contains(err.Error(), "THREADIFY_API_KEY") || !strings.Contains(err.Error(), "cli.yaml") {
+		t.Fatalf("expected override hint in error, got: %v", err)
+	}
+
+	// 4. JSON failure emits structured ok=false + hint.
+	out.Reset()
+	err = run(context.Background(), []string{"test", "--json"}, &out, &errOut)
+	if err == nil {
+		t.Fatal("expected error in --json mode with stale key")
+	}
+	var failJSON map[string]any
+	if decErr := json.Unmarshal(out.Bytes(), &failJSON); decErr != nil {
+		t.Fatalf("decode failure JSON: %v (raw=%q)", decErr, out.String())
+	}
+	if failJSON["ok"] != false || failJSON["key_source"] != "THREADIFY_API_KEY" || failJSON["hint"] == "" {
+		t.Fatalf("unexpected failure JSON: %+v", failJSON)
 	}
 }

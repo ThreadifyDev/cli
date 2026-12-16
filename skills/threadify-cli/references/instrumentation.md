@@ -281,24 +281,36 @@ existing OpenTelemetry spans into Threadify:
    threadify otel install
    threadify-otel init
    threadify-otel init --service payments    # optional per-service file in threadify/otel/payments.toml
+   threadify-otel test                       # verify Engine gRPC connectivity and credentials
    threadify-otel start
    ```
    Listens on OTLP/gRPC (`:4317`), OTLP/HTTP protobuf (`:4318/v1/traces`), and
    loopback admin (`127.0.0.1:4319`). Default-deny: unticked spans are dropped
    locally before leaving the VPC.
-2. **Mark business spans in code** using the standard OpenTelemetry SDK (sets
-   span attributes directly; captured automatically without ticking in TOML):
+2. **Mark business spans in code** using the standard OpenTelemetry SDK (captured
+   automatically without ticking in TOML unless explicitly unticked by a `[[rows]]`
+   rule with `ticked = false`):
    - `threadify.step_name` — business step name (marks the span)
-   - `threadify.thread_key` — run correlation key (marks the span; interoperates
-     with SDK `connection.thread(key)`)
-   - `threadify.rulebook` — rulebook name on start
+   - `threadify.thread_key` — run correlation key (marks spans on span or OTel
+     Resource; interoperates with SDK `connection.thread(key)`)
+   - `threadify.thread_id` — existing same-team thread ID (marks spans on span or Resource)
+   - `threadify.thread_token` — signed invite token for cross-team joins (marks spans on span or Resource)
+   - `threadify.rulebook` — rulebook name on start (marks the span)
    - `threadify.ref.<key>` — entity reference (e.g. `threadify.ref.customer_id`)
    - `threadify.context.<key>` — explicit step context
-   - `threadify.thread_token` — signed invite token for cross-team joins
    - `threadify.invocation_id` — correlates with an SDK `can()` grant
    - `threadify.run.complete` (`true`) — closes a rulebook-free keyed run
-3. **Or select existing spans in `threadify-otel.toml` and/or per-service files under `threadify/otel/*.toml`** (with local PII
-   stripping via `strip_attributes`):
+3. **Or select and correlate existing spans in `threadify-otel.toml` and/or per-service files under `threadify/otel/*.toml`** (with local PII stripping via `strip_attributes`):
+   - Set global or per-service `thread_key_attributes = ["order.id", "app.order_id"]`
+     (first non-empty wins) and optional `thread_key_name = "order"` to merge all
+     matching spans—including `[advanced] include` matches and unticked parent
+     spans propagating to child spans in the same trace—into one `<name>:<value>`
+     thread. Per-operation `[[rows]].thread_key_attribute` overrides when set.
+   - Optionally set root-only `use_thread_key_header = true` (off by default) to
+     correlate all captured spans in an OTLP request via the `X-Threadify-Thread-Key`
+     HTTP header or `x-threadify-thread-key` gRPC metadata. Only enable when each
+     OTLP export request belongs to a single session/run, because batched OTel
+     exporters can mix unrelated traces in one request.
    ```sh
    threadify-otel operations        # discover operations & attribute names seen in last 24h
    threadify-otel validate          # validate threadify-otel.toml + included service TOML files

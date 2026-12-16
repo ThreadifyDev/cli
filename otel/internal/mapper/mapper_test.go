@@ -222,3 +222,244 @@ func TestMapperServiceScopedStripRefsAndAdvanced(t *testing.T) {
 		t.Fatalf("unexpected billing refs: %+v", billStep.Refs)
 	}
 }
+
+func TestMapperGlobalAndServiceThreadKeyAttributesAndAdvanced(t *testing.T) {
+	cfg := config.Config{
+		ThreadKeyAttributes: []string{"order.id", "app.order_id"},
+		ThreadKeyName:       "order",
+		Advanced: policy.AdvancedPatterns{
+			Include: []string{"POST /*"},
+		},
+		Services: map[string]config.ServiceConfig{
+			"payments": {
+				ThreadKeyAttributes: []string{"payment.order_id"},
+			},
+			"support": {
+				ThreadKeyAttributes: []string{"ticket.id"},
+				ThreadKeyName:       "ticket",
+			},
+		},
+		Rows: []policy.OperationRule{
+			{
+				Service:            "payments",
+				Operation:          "POST /special",
+				Ticked:             true,
+				StepName:           "special_step",
+				ThreadKeyAttribute: "run.id",
+			},
+		},
+	}
+	compiled, err := cfg.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(cfg, compiled, tally.NewStore(24))
+
+	req := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{
+			// Checkout span matched via [advanced] include using second global fallback attr (app.order_id) -> order:42
+			{
+				Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "checkout")}},
+				ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{
+					TraceId:    []byte{10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+					SpanId:     []byte{1, 0, 0, 0, 0, 0, 0, 1},
+					Name:       "POST /orders",
+					Attributes: []*commonpb.KeyValue{strAttr("app.order_id", "42")},
+				}}}},
+			},
+			// Payments span using service attr (payment.order_id) inherits global thread_key_name ("order") -> order:42
+			{
+				Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "payments")}},
+				ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{
+					{
+						TraceId:    []byte{10, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+						SpanId:     []byte{1, 0, 0, 0, 0, 0, 0, 2},
+						Name:       "POST /charge",
+						Attributes: []*commonpb.KeyValue{strAttr("payment.order_id", "42")},
+					},
+					// Row-level override -> run:R-9
+					{
+						TraceId:    []byte{10, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
+						SpanId:     []byte{1, 0, 0, 0, 0, 0, 0, 3},
+						Name:       "POST /special",
+						Attributes: []*commonpb.KeyValue{strAttr("run.id", "R-9"), strAttr("payment.order_id", "42")},
+					},
+				}}},
+			},
+			// Support span with ticket.id -> ticket:T-7; second span without ticket.id falls back to global order.id -> order:42
+			{
+				Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "support")}},
+				ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{
+					{
+						TraceId:    []byte{10, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4},
+						SpanId:     []byte{1, 0, 0, 0, 0, 0, 0, 4},
+						Name:       "POST /tickets",
+						Attributes: []*commonpb.KeyValue{strAttr("ticket.id", "T-7"), strAttr("order.id", "42")},
+					},
+					{
+						TraceId:    []byte{10, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5},
+						SpanId:     []byte{1, 0, 0, 0, 0, 0, 0, 5},
+						Name:       "POST /escalate",
+						Attributes: []*commonpb.KeyValue{strAttr("order.id", "42")},
+					},
+				}}},
+			},
+		},
+	}
+
+	res := m.MapRequest(req)
+	if len(res.Steps) != 5 {
+		t.Fatalf("expected 5 steps, got %d", len(res.Steps))
+	}
+	wantKeys := []string{"order:42", "order:42", "run:R-9", "ticket:T-7", "order:42"}
+	for i, want := range wantKeys {
+		if res.Steps[i].ThreadKey != want {
+			t.Fatalf("step[%d] (%s) ThreadKey = %q, want %q", i, res.Steps[i].StepName, res.Steps[i].ThreadKey, want)
+		}
+		if res.Steps[i].CompleteThread {
+			t.Fatalf("step[%d] (%s) should stay open across traces (CompleteThread=true)", i, res.Steps[i].StepName)
+		}
+	}
+}
+
+func TestMapperUntickedParentPropagatesGlobalKeyToChildSpans(t *testing.T) {
+	cfg := config.Config{
+		ThreadKeyAttributes: []string{"order.id"},
+		Rows: []policy.OperationRule{
+			{Service: "inventory", Operation: "reserve_stock", Ticked: true, StepName: "stock_reserved"},
+		},
+	}
+	compiled, err := cfg.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(cfg, compiled, tally.NewStore(24))
+
+	traceID := []byte{20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	parentSpanID := []byte{1, 1, 1, 1, 1, 1, 1, 1}
+
+	// First batch: unticked HTTP gateway span carries order.id.
+	batch1 := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "gateway")}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{
+				TraceId:    traceID,
+				SpanId:     parentSpanID,
+				Name:       "POST /checkout",
+				Attributes: []*commonpb.KeyValue{strAttr("order.id", "ORD-55")},
+			}}}},
+		}},
+	}
+	res1 := m.MapRequest(batch1)
+	if res1.DroppedSpans != 1 || len(res1.Steps) != 0 {
+		t.Fatalf("expected unticked parent to be dropped, got %+v", res1)
+	}
+
+	// Second batch: captured child span in same trace has no order.id, inherits order:ORD-55 via LRU.
+	batch2 := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "inventory")}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{
+				TraceId:      traceID,
+				SpanId:       []byte{2, 2, 2, 2, 2, 2, 2, 2},
+				ParentSpanId: parentSpanID,
+				Name:         "reserve_stock",
+			}}}},
+		}},
+	}
+	res2 := m.MapRequest(batch2)
+	if len(res2.Steps) != 1 || res2.Steps[0].ThreadKey != "order:ORD-55" {
+		t.Fatalf("expected child span to inherit order:ORD-55, got %+v", res2.Steps)
+	}
+}
+
+func TestMapperResourceThreadKeyMarksSpans(t *testing.T) {
+	cfg := config.Config{
+		Rows: []policy.OperationRule{
+			{Service: "worker", Operation: "GET /health", Ticked: false},
+		},
+	}
+	compiled, err := cfg.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(cfg, compiled, tally.NewStore(24))
+
+	req := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
+				strAttr("service.name", "worker"),
+				strAttr("threadify.thread_key", "session:sess-1"),
+			}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{
+				{
+					TraceId: []byte{30, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+					SpanId:  []byte{1, 1, 1, 1, 1, 1, 1, 1},
+					Name:    "process_job",
+				},
+				{
+					TraceId: []byte{30, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+					SpanId:  []byte{2, 2, 2, 2, 2, 2, 2, 2},
+					Name:    "GET /health",
+				},
+			}}},
+		}},
+	}
+
+	res := m.MapRequest(req)
+	if res.TotalSpans != 2 || res.DroppedSpans != 1 || len(res.Steps) != 1 {
+		t.Fatalf("expected 1 captured and 1 explicitly unticked span, got %+v", res)
+	}
+	if res.Steps[0].StepName != "process_job" || res.Steps[0].ThreadKey != "session:sess-1" || res.Steps[0].CompleteThread {
+		t.Fatalf("unexpected resource-marked step: %+v", res.Steps[0])
+	}
+}
+
+func TestMapperHeaderThreadKeyPrecedence(t *testing.T) {
+	cfg := config.Config{
+		ThreadKeyAttributes: []string{"order.id"},
+		ThreadKeyName:       "order",
+		UseThreadKeyHeader:  true,
+		Advanced: policy.AdvancedPatterns{
+			Include: []string{"*"},
+		},
+	}
+	compiled, err := cfg.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(cfg, compiled, tally.NewStore(24))
+
+	traceA := []byte{40, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}
+	traceB := []byte{40, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2}
+	traceC := []byte{40, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3}
+
+	req := &coltracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", "api")}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{
+				// No span key -> uses header ("99" + thread_key_name "order" => "order:99")
+				{TraceId: traceA, SpanId: []byte{1, 1, 1, 1, 1, 1, 1, 1}, Name: "step_a"},
+				// Second trace with no span key -> merges into same "order:99"
+				{TraceId: traceB, SpanId: []byte{2, 2, 2, 2, 2, 2, 2, 2}, Name: "step_b"},
+				// Explicit attribute on traceC wins over header; sibling in traceC follows it
+				{TraceId: traceC, SpanId: []byte{3, 3, 3, 3, 3, 3, 3, 3}, Name: "step_c_parent", Attributes: []*commonpb.KeyValue{strAttr("order.id", "override")}},
+				{TraceId: traceC, SpanId: []byte{4, 4, 4, 4, 4, 4, 4, 4}, ParentSpanId: []byte{3, 3, 3, 3, 3, 3, 3, 3}, Name: "step_c_child"},
+			}}},
+		}},
+	}
+
+	res := m.MapRequestWithOptions(req, RequestOptions{HeaderThreadKey: "99"})
+	if len(res.Steps) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(res.Steps))
+	}
+	wantKeys := []string{"order:99", "order:99", "order:override", "order:override"}
+	for i, want := range wantKeys {
+		if res.Steps[i].ThreadKey != want {
+			t.Fatalf("step[%d] (%s) ThreadKey = %q, want %q", i, res.Steps[i].StepName, res.Steps[i].ThreadKey, want)
+		}
+		if res.Steps[i].CompleteThread {
+			t.Fatalf("step[%d] (%s) should not auto-complete", i, res.Steps[i].StepName)
+		}
+	}
+}

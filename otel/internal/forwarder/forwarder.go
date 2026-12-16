@@ -90,6 +90,25 @@ func (f *EngineForwarder) RecordDropped(count int) {
 	f.dropped.Add(int64(count))
 }
 
+// Connect verifies connectivity and authenticates a gRPC session with the
+// Engine immediately, recording any failure in Stats().LastError so callers
+// (such as `threadify-otel test` or `start` preflight) don't wait for the
+// first span to discover a bad URL or API key.
+func (f *EngineForwarder) Connect(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	f.connMu.Lock()
+	defer f.connMu.Unlock()
+
+	if err := f.ensureConnectedLocked(ctx); err != nil {
+		f.setLastError(f.redact(err.Error()))
+		return err
+	}
+	f.setLastError("")
+	return nil
+}
+
 // ForwardBatch delivers all matched steps in order to the Engine.
 func (f *EngineForwarder) ForwardBatch(ctx context.Context, steps []mapper.MappedStep) error {
 	if len(steps) == 0 {
@@ -162,26 +181,51 @@ func (f *EngineForwarder) forwardOne(ctx context.Context, st mapper.MappedStep) 
 		return err
 	}
 
-	threadID := st.ThreadID
-	if st.ThreadToken != "" {
-		if cached, ok := f.tokenCache[st.ThreadToken]; ok {
-			threadID = cached
-		} else {
-			joinResp, err := f.invokeWithReconnectLocked(ctx, "JoinThread", &sdkpb.JoinThreadRequest{
-				ThreadToken: st.ThreadToken,
-			})
-			if err != nil {
-				return fmt.Errorf("join thread via token: %w", err)
-			}
-			joinedID := extractStringField(joinResp, "threadId")
-			if joinedID == "" {
-				return fmt.Errorf("join thread returned empty threadId")
-			}
-			f.tokenCache[st.ThreadToken] = joinedID
-			threadID = joinedID
-		}
+	threadID, err := f.resolveThreadIDLocked(ctx, st)
+	if err != nil {
+		return err
 	}
 
+	req, err := buildRecordThreadEventRequest(st, threadID)
+	if err != nil {
+		return fmt.Errorf("record step %q: %w", st.StepName, err)
+	}
+
+	resp, err := f.invokeWithReconnectLocked(ctx, "RecordThreadEvent", req)
+	if err != nil {
+		return fmt.Errorf("record step %q: %w", st.StepName, err)
+	}
+
+	if st.CompleteThread {
+		f.completeThreadLocked(ctx, threadID, resp)
+	}
+
+	f.setLastError("")
+	return nil
+}
+
+func (f *EngineForwarder) resolveThreadIDLocked(ctx context.Context, st mapper.MappedStep) (string, error) {
+	if st.ThreadToken == "" {
+		return st.ThreadID, nil
+	}
+	if cached, ok := f.tokenCache[st.ThreadToken]; ok {
+		return cached, nil
+	}
+	joinResp, err := f.invokeWithReconnectLocked(ctx, "JoinThread", &sdkpb.JoinThreadRequest{
+		ThreadToken: st.ThreadToken,
+	})
+	if err != nil {
+		return "", fmt.Errorf("join thread via token: %w", err)
+	}
+	joinedID := extractStringField(joinResp, "threadId")
+	if joinedID == "" {
+		return "", fmt.Errorf("join thread returned empty threadId")
+	}
+	f.tokenCache[st.ThreadToken] = joinedID
+	return joinedID, nil
+}
+
+func buildRecordThreadEventRequest(st mapper.MappedStep, threadID string) (*sdkpb.RecordThreadEventRequest, error) {
 	req := &sdkpb.RecordThreadEventRequest{
 		StepName:       st.StepName,
 		Type:           "step",
@@ -201,11 +245,10 @@ func (f *EngineForwarder) forwardOne(ctx context.Context, st mapper.MappedStep) 
 	if len(st.SubSteps) > 0 {
 		subSteps, err := convertSubSteps(st.SubSteps)
 		if err != nil {
-			return fmt.Errorf("record step %q: %w", st.StepName, err)
+			return nil, err
 		}
 		req.SubSteps = subSteps
 	}
-
 	if threadID != "" {
 		req.ThreadId = threadID
 	} else {
@@ -218,28 +261,22 @@ func (f *EngineForwarder) forwardOne(ctx context.Context, st mapper.MappedStep) 
 			Tags:         st.Tags,
 		}
 	}
+	return req, nil
+}
 
-	resp, err := f.invokeWithReconnectLocked(ctx, "RecordThreadEvent", req)
-	if err != nil {
-		return fmt.Errorf("record step %q: %w", st.StepName, err)
+func (f *EngineForwarder) completeThreadLocked(ctx context.Context, threadID string, resp *sdkpb.OperationResponse) {
+	resolvedID := threadID
+	if resolvedID == "" {
+		resolvedID = extractStringField(resp, "threadId")
 	}
-
-	if st.CompleteThread {
-		resolvedID := threadID
-		if resolvedID == "" {
-			resolvedID = extractStringField(resp, "threadId")
-		}
-		if resolvedID != "" {
-			_, _ = f.invokeWithReconnectLocked(ctx, "CloseThread", &sdkpb.CloseThreadRequest{
-				ThreadId: resolvedID,
-				Status:   "completed",
-				Reason:   "OTel trace completed",
-			})
-		}
+	if resolvedID == "" {
+		return
 	}
-
-	f.setLastError("")
-	return nil
+	_, _ = f.invokeWithReconnectLocked(ctx, "CloseThread", &sdkpb.CloseThreadRequest{
+		ThreadId: resolvedID,
+		Status:   "completed",
+		Reason:   "OTel trace completed",
+	})
 }
 
 type parsedEngineEndpoint struct {
@@ -260,34 +297,12 @@ func parseEngineURL(raw string) (parsedEngineEndpoint, error) {
 	if err != nil {
 		return parsedEngineEndpoint{}, fmt.Errorf("invalid engine URL: %w", err)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL scheme must be http or https, got %q", u.Scheme)
+	if err := validateEngineURL(u, trimmed); err != nil {
+		return parsedEngineEndpoint{}, err
 	}
-	if u.Hostname() == "" {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL must include a host")
-	}
-	if u.User != nil {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL must not include user credentials")
-	}
-	if u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "?") {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL must not include a query string")
-	}
-	if u.Fragment != "" || strings.Contains(trimmed, "#") {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL must not include a fragment")
-	}
-	if strings.HasSuffix(u.Host, ":") {
-		return parsedEngineEndpoint{}, fmt.Errorf("engine URL has empty port")
-	}
-	port := u.Port()
-	if port != "" {
-		p, err := strconv.Atoi(port)
-		if err != nil || p < 1 || p > 65535 {
-			return parsedEngineEndpoint{}, fmt.Errorf("engine URL has invalid port %q", port)
-		}
-	} else if u.Scheme == "https" {
-		port = "443"
-	} else {
-		port = "80"
+	port, err := resolveEnginePort(u)
+	if err != nil {
+		return parsedEngineEndpoint{}, err
 	}
 
 	return parsedEngineEndpoint{
@@ -295,6 +310,43 @@ func parseEngineURL(raw string) (parsedEngineEndpoint, error) {
 		pathPrefix: strings.TrimRight(u.EscapedPath(), "/"),
 		useTLS:     u.Scheme == "https",
 	}, nil
+}
+
+func validateEngineURL(u *url.URL, raw string) error {
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("engine URL scheme must be http or https, got %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("engine URL must include a host")
+	}
+	if u.User != nil {
+		return fmt.Errorf("engine URL must not include user credentials")
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "?") {
+		return fmt.Errorf("engine URL must not include a query string")
+	}
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return fmt.Errorf("engine URL must not include a fragment")
+	}
+	return nil
+}
+
+func resolveEnginePort(u *url.URL) (string, error) {
+	if strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("engine URL has empty port")
+	}
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return "", fmt.Errorf("engine URL has invalid port %q", port)
+		}
+		return port, nil
+	}
+	if u.Scheme == "https" {
+		return "443", nil
+	}
+	return "80", nil
 }
 
 func grpcMethodPath(prefix, method string) string {

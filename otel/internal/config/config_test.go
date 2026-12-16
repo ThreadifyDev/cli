@@ -297,6 +297,92 @@ grpc = ":9999"
 			t.Fatalf("expected missing include error, got %v", err)
 		}
 	})
+
+	t.Run("rejects use_thread_key_header in included file", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "threadify-otel.toml")
+		inc := filepath.Join(tmp, "payments.toml")
+		_ = os.WriteFile(root, []byte(`include = ["payments.toml"]`), 0o600)
+		_ = os.WriteFile(inc, []byte(`
+service = "payments"
+use_thread_key_header = true
+`), 0o600)
+		_, _, err := Load(root)
+		if err == nil || !strings.Contains(err.Error(), "use_thread_key_header can only be set in the root config file") {
+			t.Fatalf("expected root-only use_thread_key_header error, got %v", err)
+		}
+	})
+
+	t.Run("rejects blank entry in thread_key_attributes", func(t *testing.T) {
+		_, _, err := Parse([]byte(`thread_key_attributes = ["order.id", "  "]`))
+		if err == nil || !strings.Contains(err.Error(), "must not be blank") {
+			t.Fatalf("expected blank thread_key_attributes error, got %v", err)
+		}
+	})
+
+	t.Run("rejects conflicting thread_key_name across files in same scope", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "threadify-otel.toml")
+		inc := filepath.Join(tmp, "extra.toml")
+		_ = os.WriteFile(root, []byte(`
+include = ["extra.toml"]
+thread_key_name = "order"
+`), 0o600)
+		_ = os.WriteFile(inc, []byte(`thread_key_name = "session"`), 0o600)
+		_, _, err := Load(root)
+		if err == nil || !strings.Contains(err.Error(), "thread_key_name") || !strings.Contains(err.Error(), "conflicts with") {
+			t.Fatalf("expected thread_key_name conflict error, got %v", err)
+		}
+	})
+}
+
+func TestLoadThreadKeyConfigGlobalServiceAndHeader(t *testing.T) {
+	tmp := t.TempDir()
+	otelDir := filepath.Join(tmp, "threadify", "otel")
+	if err := os.MkdirAll(otelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(tmp, DefaultConfigFile)
+	if err := os.WriteFile(root, []byte(`
+include = ["threadify/otel/*.toml"]
+thread_key_attributes = ["order.id", "app.order_id", "order.id"]
+thread_key_name = "order"
+use_thread_key_header = true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otelDir, "payments.toml"), []byte(`
+service = "payments"
+thread_key_attributes = ["payment.order_id"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otelDir, "support.toml"), []byte(`
+service = "support"
+thread_key_attributes = ["ticket.id", "conversation.id"]
+thread_key_name = "ticket"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if len(cfg.ThreadKeyAttributes) != 2 || cfg.ThreadKeyAttributes[0] != "order.id" || cfg.ThreadKeyAttributes[1] != "app.order_id" {
+		t.Fatalf("unexpected global ThreadKeyAttributes: %v", cfg.ThreadKeyAttributes)
+	}
+	if cfg.ThreadKeyName != "order" || !cfg.UseThreadKeyHeader {
+		t.Fatalf("unexpected global key name/header: (%q, %v)", cfg.ThreadKeyName, cfg.UseThreadKeyHeader)
+	}
+	pay := cfg.Services["payments"]
+	if len(pay.ThreadKeyAttributes) != 1 || pay.ThreadKeyAttributes[0] != "payment.order_id" || pay.ThreadKeyName != "" {
+		t.Fatalf("unexpected payments thread key config: %+v", pay)
+	}
+	sup := cfg.Services["support"]
+	if len(sup.ThreadKeyAttributes) != 2 || sup.ThreadKeyAttributes[0] != "ticket.id" || sup.ThreadKeyName != "ticket" {
+		t.Fatalf("unexpected support thread key config: %+v", sup)
+	}
 }
 
 func TestResolveCredentialsPrecedence(t *testing.T) {

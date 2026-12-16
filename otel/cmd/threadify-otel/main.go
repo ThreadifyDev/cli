@@ -29,6 +29,7 @@ const usageText = `threadify-otel — standalone OpenTelemetry bridge for Thread
 
 Usage:
   threadify-otel start      [--config PATH] [--grpc-addr :4317] [--http-addr :4318] [--admin-addr 127.0.0.1:4319] [--api-url URL] [--key KEY]
+  threadify-otel test       [--config PATH] [--api-url URL] [--key KEY] [--json]
   threadify-otel init       [SERVICE] [--service NAME] [--dir threadify/otel] [--file PATH] [--force]
   threadify-otel validate   [--config PATH] [--json]
   threadify-otel operations [--admin-url http://127.0.0.1:4319] [--json]
@@ -42,20 +43,30 @@ THREADIFY_API_URL + THREADIFY_API_KEY environment variables.
 Send SIGHUP while running to hot-reload the TOML config(s).
 `
 
+type silentError struct{ err error }
+
+func (e silentError) Error() string { return e.err.Error() }
+func (e silentError) Unwrap() error { return e.err }
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+		if _, silent := err.(silentError); !silent {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+		}
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, args []string, out, errOut io.Writer) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 {
 		_, _ = io.WriteString(out, usageText)
 		return nil
 	}
 
 	switch args[0] {
+	case "help", "-h", "--help":
+		_, _ = io.WriteString(out, usageText)
+		return nil
 	case "version", "--version", "-v":
 		_, _ = fmt.Fprintf(out, "threadify-otel %s\n", version)
 		return nil
@@ -63,10 +74,10 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return runInit(args[1:], out)
 	case "validate":
 		return runValidate(args[1:], out)
-	case "operations":
-		return runAdminGet(args[1:], "/operations", out)
-	case "status":
-		return runAdminGet(args[1:], "/status", out)
+	case "test":
+		return runTest(ctx, args[1:], out)
+	case "operations", "status":
+		return runAdminGet(args[1:], "/"+args[0], out)
 	case "start":
 		return runStart(ctx, args[1:], errOut)
 	default:
@@ -98,46 +109,56 @@ func parseInterspersed(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func runInit(args []string, out io.Writer) error {
+type initOptions struct {
+	file    string
+	service string
+	dir     string
+	force   bool
+}
+
+func parseInitOptions(args []string) (initOptions, error) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var file, service, dir string
-	var force bool
-	fs.StringVar(&file, "file", "", "output TOML file path")
-	fs.StringVar(&service, "service", "", "create a service-scoped TOML file (defaults to threadify/otel/<service>.toml)")
-	fs.StringVar(&dir, "dir", config.DefaultConfigDir, "output directory for service-scoped TOML files")
-	fs.BoolVar(&force, "force", false, "overwrite existing file")
+	var opts initOptions
+	fs.StringVar(&opts.file, "file", "", "output TOML file path")
+	fs.StringVar(&opts.service, "service", "", "create a service-scoped TOML file (defaults to threadify/otel/<service>.toml)")
+	fs.StringVar(&opts.dir, "dir", config.DefaultConfigDir, "output directory for service-scoped TOML files")
+	fs.BoolVar(&opts.force, "force", false, "overwrite existing file")
 	if err := parseInterspersed(fs, args); err != nil {
-		return err
+		return initOptions{}, err
 	}
 	if fs.NArg() > 1 {
-		return fmt.Errorf("unexpected extra arguments: %s", strings.Join(fs.Args()[1:], " "))
+		return initOptions{}, fmt.Errorf("unexpected extra arguments: %s", strings.Join(fs.Args()[1:], " "))
 	}
 	if fs.NArg() == 1 {
-		if strings.TrimSpace(service) != "" {
-			return fmt.Errorf("specify service either as a positional argument or --service, not both")
+		if strings.TrimSpace(opts.service) != "" {
+			return initOptions{}, fmt.Errorf("specify service either as a positional argument or --service, not both")
 		}
-		service = fs.Arg(0)
+		opts.service = fs.Arg(0)
 	}
+	opts.service = strings.TrimSpace(opts.service)
+	return opts, nil
+}
 
-	service = strings.TrimSpace(service)
-	var content string
-	if service != "" {
-		filename, err := config.ServiceFilename(service)
+func resolveInitTarget(opts initOptions) (string, string, error) {
+	file := opts.file
+	if opts.service != "" {
+		filename, err := config.ServiceFilename(opts.service)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		if file == "" {
-			file = filepath.Join(dir, filename)
+			file = filepath.Join(opts.dir, filename)
 		}
-		content = config.ServiceStarterTOML(service)
-	} else {
-		if file == "" {
-			file = config.DefaultConfigFile
-		}
-		content = config.StarterTOML
+		return file, config.ServiceStarterTOML(opts.service), nil
 	}
+	if file == "" {
+		file = config.DefaultConfigFile
+	}
+	return file, config.StarterTOML, nil
+}
 
+func writeInitFile(file, content string, force bool) error {
 	if !force {
 		if _, err := os.Stat(file); err == nil {
 			return fmt.Errorf("%s already exists (pass --force to overwrite)", file)
@@ -151,38 +172,40 @@ func runInit(args []string, out io.Writer) error {
 	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", file, err)
 	}
+	return nil
+}
+
+func runInit(args []string, out io.Writer) error {
+	opts, err := parseInitOptions(args)
+	if err != nil {
+		return err
+	}
+	file, content, err := resolveInitTarget(opts)
+	if err != nil {
+		return err
+	}
+	if err := writeInitFile(file, content, opts.force); err != nil {
+		return err
+	}
 	_, _ = fmt.Fprintf(out, "Created %s\n", file)
 	return nil
 }
 
-func runValidate(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var cfgPath string
-	var asJSON bool
-	fs.StringVar(&cfgPath, "config", "", "TOML config file or directory")
-	fs.BoolVar(&asJSON, "json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		return err
+func resolveRequiredConfigPath(cfgPath string) (string, error) {
+	if cfgPath != "" {
+		return cfgPath, nil
 	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
-	}
-	if cfgPath == "" {
-		p, found, err := config.ResolveDefaultPath()
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("no %s or %s/ found (pass --config PATH or run `threadify-otel init`)", config.DefaultConfigFile, config.DefaultConfigDir)
-		}
-		cfgPath = p
-	}
-
-	cfg, _, err := config.Load(cfgPath)
+	p, found, err := config.ResolveDefaultPath()
 	if err != nil {
-		return err
+		return "", err
 	}
+	if !found {
+		return "", fmt.Errorf("no %s or %s/ found (pass --config PATH or run `threadify-otel init`)", config.DefaultConfigFile, config.DefaultConfigDir)
+	}
+	return p, nil
+}
+
+func summarizeConfig(cfg config.Config) (int, []string) {
 	ticked := 0
 	serviceSet := make(map[string]struct{})
 	for _, r := range cfg.Rows {
@@ -199,11 +222,37 @@ func runValidate(args []string, out io.Writer) error {
 		services = append(services, svc)
 	}
 	sort.Strings(services)
+	return ticked, services
+}
+
+func runValidate(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var cfgPath string
+	var asJSON bool
+	fs.StringVar(&cfgPath, "config", "", "TOML config file or directory")
+	fs.BoolVar(&asJSON, "json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
+	}
+	cfgPath, err := resolveRequiredConfigPath(cfgPath)
+	if err != nil {
+		return err
+	}
+
+	cfg, _, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	ticked, services := summarizeConfig(cfg)
 
 	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{
+		payload := map[string]any{
 			"valid":            true,
 			"config":           cfgPath,
 			"files":            cfg.LoadedFiles,
@@ -213,11 +262,71 @@ func runValidate(args []string, out io.Writer) error {
 			"advanced_include": len(cfg.Advanced.Include),
 			"advanced_exclude": len(cfg.Advanced.Exclude),
 			"strip_attributes": len(cfg.StripAttributes),
-		})
+		}
+		if len(cfg.ThreadKeyAttributes) > 0 {
+			payload["thread_key_attributes"] = cfg.ThreadKeyAttributes
+		}
+		if cfg.ThreadKeyName != "" {
+			payload["thread_key_name"] = cfg.ThreadKeyName
+		}
+		if cfg.UseThreadKeyHeader {
+			payload["use_thread_key_header"] = true
+		}
+		return enc.Encode(payload)
 	}
 	_, _ = fmt.Fprintf(out, "Valid (%d file(s), %d rows, %d ticked, %d service(s), %d strip_attributes)\n",
 		len(cfg.LoadedFiles), len(cfg.Rows), ticked, len(services), len(cfg.StripAttributes))
 	return nil
+}
+
+func fetchAdminEndpoint(adminURL, path string) ([]byte, error) {
+	endpoint := strings.TrimRight(adminURL, "/") + path
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	resp, err := httpClient.Get(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("query %s (is threadify-otel running?): %w", endpoint, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("admin API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}
+
+func formatAttributeSummary(attrs []policy.AttributeStat) string {
+	names := make([]string, 0, len(attrs))
+	for i, a := range attrs {
+		if i >= 5 {
+			names = append(names, fmt.Sprintf("+%d more", len(attrs)-5))
+			break
+		}
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+func writeOperationsTable(out io.Writer, body []byte) {
+	var view policy.TeamOperationsResponse
+	if err := json.Unmarshal(body, &view); err != nil {
+		_, _ = out.Write(body)
+		return
+	}
+	if len(view.Operations) == 0 {
+		_, _ = io.WriteString(out, "No OpenTelemetry operations observed yet.\n")
+		return
+	}
+	_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8s %s\n", "SERVICE", "OPERATION", "TICKED", "SPANS", "ATTRIBUTES")
+	for _, op := range view.Operations {
+		mark := "no"
+		if op.Ticked {
+			mark = "yes"
+		}
+		_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8d %s\n", op.Service, op.Operation, mark, op.SpanCount, formatAttributeSummary(op.Attributes))
+	}
 }
 
 func runAdminGet(args []string, path string, out io.Writer) error {
@@ -230,19 +339,9 @@ func runAdminGet(args []string, path string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	endpoint := strings.TrimRight(adminURL, "/") + path
-	httpClient := &http.Client{Timeout: 5 * time.Second}
-	resp, err := httpClient.Get(endpoint)
-	if err != nil {
-		return fmt.Errorf("query %s (is threadify-otel running?): %w", endpoint, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := fetchAdminEndpoint(adminURL, path)
 	if err != nil {
 		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("admin API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if asJSON || path == "/status" {
 		_, _ = out.Write(body)
@@ -251,118 +350,117 @@ func runAdminGet(args []string, path string, out io.Writer) error {
 		}
 		return nil
 	}
-
-	var view policy.TeamOperationsResponse
-	if err := json.Unmarshal(body, &view); err != nil {
-		_, _ = out.Write(body)
-		return nil
-	}
-	if len(view.Operations) == 0 {
-		_, _ = io.WriteString(out, "No OpenTelemetry operations observed yet.\n")
-		return nil
-	}
-	_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8s %s\n", "SERVICE", "OPERATION", "TICKED", "SPANS", "ATTRIBUTES")
-	for _, op := range view.Operations {
-		attrs := make([]string, 0, len(op.Attributes))
-		for i, a := range op.Attributes {
-			if i >= 5 {
-				attrs = append(attrs, fmt.Sprintf("+%d more", len(op.Attributes)-5))
-				break
-			}
-			attrs = append(attrs, a.Name)
-		}
-		mark := "no"
-		if op.Ticked {
-			mark = "yes"
-		}
-		_, _ = fmt.Fprintf(out, "%-20s %-32s %-7s %-8d %s\n", op.Service, op.Operation, mark, op.SpanCount, strings.Join(attrs, ", "))
-	}
+	writeOperationsTable(out, body)
 	return nil
 }
 
-func runStart(ctx context.Context, args []string, errOut io.Writer) error {
-	fs := flag.NewFlagSet("start", flag.ContinueOnError)
+func loadOptionalConfig(cfgPath string) (config.Config, *policy.CompiledTeamPolicy, bool, error) {
+	p := cfgPath
+	if p == "" {
+		resolved, found, err := config.ResolveDefaultPath()
+		if err != nil {
+			return config.Config{}, nil, false, err
+		}
+		if !found {
+			var empty config.Config
+			empty.ApplyDefaults()
+			compiled, err := empty.Validate()
+			return empty, compiled, false, err
+		}
+		p = resolved
+	}
+	cfg, compiled, err := config.Load(p)
+	return cfg, compiled, true, err
+}
+
+func addEngineFlags(fs *flag.FlagSet, cfgPath, apiURL, apiKey *string) {
+	fs.StringVar(cfgPath, "config", "", "TOML config file or directory")
+	fs.StringVar(apiURL, "api-url", "", "Threadify Engine base URL override")
+	fs.StringVar(apiURL, "engine-url", "", "Threadify Engine base URL override")
+	fs.StringVar(apiKey, "key", "", "Threadify API key override")
+}
+
+type connectionTestResult struct {
+	OK        bool   `json:"ok"`
+	EngineURL string `json:"engine_url"`
+	KeySource string `json:"key_source"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+}
+
+func runTest(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var cfgPath, grpcAddr, httpAddr, adminAddr, apiURL, apiKey string
-	fs.StringVar(&cfgPath, "config", "", "TOML config file or directory")
-	fs.StringVar(&grpcAddr, "grpc-addr", "", "OTLP/gRPC listen address override")
-	fs.StringVar(&httpAddr, "http-addr", "", "OTLP/HTTP listen address override")
-	fs.StringVar(&adminAddr, "admin-addr", "", "loopback admin API listen address override")
-	fs.StringVar(&apiURL, "api-url", "", "Threadify Engine base URL override")
-	fs.StringVar(&apiURL, "engine-url", "", "Threadify Engine base URL override")
-	fs.StringVar(&apiKey, "key", "", "Threadify API key override")
+	var cfgPath, apiURL, apiKey string
+	var asJSON bool
+	addEngineFlags(fs, &cfgPath, &apiURL, &apiKey)
+	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
 	}
-
-	loadCurrent := func() (config.Config, *policy.CompiledTeamPolicy, bool, error) {
-		p := cfgPath
-		if p == "" {
-			resolved, found, err := config.ResolveDefaultPath()
-			if err != nil {
-				return config.Config{}, nil, false, err
-			}
-			if !found {
-				var empty config.Config
-				empty.ApplyDefaults()
-				compiled, err := empty.Validate()
-				return empty, compiled, false, err
-			}
-			p = resolved
-		}
-		cfg, compiled, err := config.Load(p)
-		return cfg, compiled, true, err
-	}
-
-	cfg, compiled, loadedFromDisk, err := loadCurrent()
+	cfg, _, _, err := loadOptionalConfig(cfgPath)
 	if err != nil {
 		return err
 	}
-	if !loadedFromDisk {
-		_, _ = fmt.Fprintf(errOut, "No %s or %s/ found; starting with default-deny (only explicitly marked spans forwarded). Run `threadify-otel init` to create one.\n", config.DefaultConfigFile, config.DefaultConfigDir)
-	}
-
-	engineURL, resolvedKey, err := config.ResolveCredentials(cfg, apiURL, apiKey)
+	creds, err := config.ResolveCredentialsWithSource(cfg, apiURL, apiKey)
 	if err != nil {
 		return err
 	}
 
-	if grpcAddr != "" {
-		cfg.Listen.GRPC = grpcAddr
-	}
-	if httpAddr != "" {
-		cfg.Listen.HTTP = httpAddr
-	}
-	if adminAddr != "" {
-		cfg.Listen.Admin = adminAddr
-	}
-
-	tallyStore := tally.NewStore(policy.DefaultWindowHours)
-	spanMapper := mapper.New(cfg, compiled, tallyStore)
-	fwd := forwarder.New(engineURL, resolvedKey)
+	fwd := forwarder.New(creds.EngineURL, creds.APIKey)
 	defer fwd.Close()
+	start := time.Now()
+	connErr := fwd.Connect(ctx)
+	res := connectionTestResult{
+		OK:        connErr == nil,
+		EngineURL: creds.EngineURL,
+		KeySource: creds.KeySource,
+		LatencyMS: time.Since(start).Milliseconds(),
+	}
+	if connErr != nil {
+		res.Error = connErr.Error()
+		res.Hint = creds.Hint()
+	}
+	return writeTestResult(res, connErr, asJSON, out)
+}
 
-	srv := receiver.NewServer(spanMapper, tallyStore, fwd, version)
+func writeTestResult(res connectionTestResult, connErr error, asJSON bool, out io.Writer) error {
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		if connErr != nil {
+			return silentError{err: connErr}
+		}
+		return nil
+	}
+	if connErr != nil {
+		if res.Hint != "" {
+			return fmt.Errorf("%w (key from %s; %s)", connErr, res.KeySource, res.Hint)
+		}
+		return fmt.Errorf("%w (key from %s)", connErr, res.KeySource)
+	}
+	_, _ = fmt.Fprintf(out, "Connected to %s (gRPC OK, key from %s, %dms)\n", res.EngineURL, res.KeySource, res.LatencyMS)
+	return nil
+}
 
-	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	// Support SIGHUP hot-reload of threadify-otel.toml and included/folder TOML files without dropping listeners.
+func watchConfigReload(ctx context.Context, cfgPath string, spanMapper *mapper.Mapper, errOut io.Writer) {
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
-	defer signal.Stop(sighup)
 	go func() {
+		defer signal.Stop(sighup)
 		for {
 			select {
-			case <-runCtx.Done():
+			case <-ctx.Done():
 				return
 			case <-sighup:
-				newCfg, newCompiled, ok, reloadErr := loadCurrent()
-				if reloadErr != nil {
-					_, _ = fmt.Fprintf(errOut, "Config reload failed: %v\n", reloadErr)
+				newCfg, newCompiled, ok, err := loadOptionalConfig(cfgPath)
+				if err != nil {
+					_, _ = fmt.Fprintf(errOut, "Config reload failed: %v\n", err)
 					continue
 				}
 				spanMapper.UpdatePolicy(newCfg, newCompiled)
@@ -374,6 +472,67 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 			}
 		}
 	}()
+}
+
+func logPreflight(ctx context.Context, fwd *forwarder.EngineForwarder, creds config.ResolvedCredentials, logf func(string, ...any)) {
+	if err := fwd.Connect(ctx); err != nil {
+		logf("WARNING: Engine connection check failed: %v", err)
+		if hint := creds.Hint(); hint != "" {
+			logf("Hint: %s", hint)
+		}
+		return
+	}
+	logf("Connected to %s (gRPC OK)", creds.EngineURL)
+}
+
+func applyListenOverrides(l *config.ListenConfig, grpcAddr, httpAddr, adminAddr string) {
+	if grpcAddr != "" {
+		l.GRPC = grpcAddr
+	}
+	if httpAddr != "" {
+		l.HTTP = httpAddr
+	}
+	if adminAddr != "" {
+		l.Admin = adminAddr
+	}
+}
+
+func runStart(ctx context.Context, args []string, errOut io.Writer) error {
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var cfgPath, grpcAddr, httpAddr, adminAddr, apiURL, apiKey string
+	addEngineFlags(fs, &cfgPath, &apiURL, &apiKey)
+	fs.StringVar(&grpcAddr, "grpc-addr", "", "OTLP/gRPC listen address override")
+	fs.StringVar(&httpAddr, "http-addr", "", "OTLP/HTTP listen address override")
+	fs.StringVar(&adminAddr, "admin-addr", "", "loopback admin API listen address override")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (pass --config PATH)", fs.Arg(0))
+	}
+
+	cfg, compiled, loadedFromDisk, err := loadOptionalConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	if !loadedFromDisk {
+		_, _ = fmt.Fprintf(errOut, "No %s or %s/ found; starting with default-deny (only explicitly marked spans forwarded). Run `threadify-otel init` to create one.\n", config.DefaultConfigFile, config.DefaultConfigDir)
+	}
+	creds, err := config.ResolveCredentialsWithSource(cfg, apiURL, apiKey)
+	if err != nil {
+		return err
+	}
+	applyListenOverrides(&cfg.Listen, grpcAddr, httpAddr, adminAddr)
+
+	tallyStore := tally.NewStore(policy.DefaultWindowHours)
+	spanMapper := mapper.New(cfg, compiled, tallyStore)
+	fwd := forwarder.New(creds.EngineURL, creds.APIKey)
+	defer fwd.Close()
+
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	watchConfigReload(runCtx, cfgPath, spanMapper, errOut)
 
 	logf := func(format string, a ...any) {
 		_, _ = fmt.Fprintf(errOut, "[threadify-otel] "+format+"\n", a...)
@@ -381,6 +540,7 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 	if len(cfg.LoadedFiles) > 0 {
 		logf("Loaded %d TOML config file(s) (%d rows)", len(cfg.LoadedFiles), len(cfg.Rows))
 	}
-	logf("Forwarding matched OTel spans to %s", engineURL)
-	return srv.ListenAndServe(runCtx, cfg.Listen.GRPC, cfg.Listen.HTTP, cfg.Listen.Admin, logf)
+	logf("Forwarding matched OTel spans to %s (key from %s)", creds.EngineURL, creds.KeySource)
+	logPreflight(runCtx, fwd, creds, logf)
+	return receiver.NewServer(spanMapper, tallyStore, fwd, version).ListenAndServe(runCtx, cfg.Listen.GRPC, cfg.Listen.HTTP, cfg.Listen.Admin, logf)
 }

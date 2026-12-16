@@ -62,6 +62,16 @@ type BatchResult struct {
 	DroppedSpans int
 }
 
+// RequestOptions carries optional transport-level correlation metadata for one OTLP export request.
+type RequestOptions struct {
+	HeaderThreadKey string
+}
+
+type scopeThreadKey struct {
+	attrs []string
+	name  string
+}
+
 type traceKeyEntry struct {
 	traceID   string
 	threadKey string
@@ -72,19 +82,20 @@ type traceKeyEntry struct {
 // in-memory operation tallies, strips configured attributes, and maps kept spans
 // into Threadify steps.
 type Mapper struct {
-	mu               sync.RWMutex
-	cfg              config.Config
-	compiled         *policy.CompiledTeamPolicy
-	stripSet         map[string]struct{}
-	serviceStripSets map[string]map[string]struct{}
-	serviceRefs      map[string]map[string]string
-	tally            *tally.Store
-	now              func() time.Time
-	traceCacheMu     sync.Mutex
-	traceLRU         *list.List
-	traceIndex       map[string]*list.Element
-	traceMax         int
-	traceTTL         time.Duration
+	mu                sync.RWMutex
+	cfg               config.Config
+	compiled          *policy.CompiledTeamPolicy
+	stripSet          map[string]struct{}
+	serviceStripSets  map[string]map[string]struct{}
+	serviceRefs       map[string]map[string]string
+	serviceThreadKeys map[string]scopeThreadKey
+	tally             *tally.Store
+	now               func() time.Time
+	traceCacheMu      sync.Mutex
+	traceLRU          *list.List
+	traceIndex        map[string]*list.Element
+	traceMax          int
+	traceTTL          time.Duration
 }
 
 // New constructs a Mapper with the given initial config, compiled policy, and tally store.
@@ -103,53 +114,85 @@ func New(cfg config.Config, compiled *policy.CompiledTeamPolicy, tallyStore *tal
 
 // UpdatePolicy hot-swaps the active config and compiled policy.
 func (m *Mapper) UpdatePolicy(cfg config.Config, compiled *policy.CompiledTeamPolicy) {
-	strip := make(map[string]struct{}, len(cfg.StripAttributes))
-	for _, k := range cfg.StripAttributes {
-		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
-			strip[trimmed] = struct{}{}
-		}
-	}
-	var svcStrips map[string]map[string]struct{}
-	var svcRefs map[string]map[string]string
-	if len(cfg.Services) > 0 {
-		for svc, sc := range cfg.Services {
-			if len(sc.StripAttributes) > 0 {
-				if svcStrips == nil {
-					svcStrips = make(map[string]map[string]struct{}, len(cfg.Services))
-				}
-				mergedStrip := make(map[string]struct{}, len(strip)+len(sc.StripAttributes))
-				for k := range strip {
-					mergedStrip[k] = struct{}{}
-				}
-				for _, k := range sc.StripAttributes {
-					if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
-						mergedStrip[trimmed] = struct{}{}
-					}
-				}
-				svcStrips[svc] = mergedStrip
-			}
-			if len(sc.Refs) > 0 {
-				if svcRefs == nil {
-					svcRefs = make(map[string]map[string]string, len(cfg.Services))
-				}
-				mergedRefs := make(map[string]string, len(cfg.Refs)+len(sc.Refs))
-				for k, v := range cfg.Refs {
-					mergedRefs[k] = v
-				}
-				for k, v := range sc.Refs {
-					mergedRefs[k] = v
-				}
-				svcRefs[svc] = mergedRefs
-			}
-		}
-	}
+	strip := buildStripSet(nil, cfg.StripAttributes)
+	svcStrips, svcRefs := buildServiceOverrides(cfg, strip)
+	svcThreadKeys := buildServiceThreadKeys(cfg)
 	m.mu.Lock()
 	m.cfg = cfg
 	m.compiled = compiled
 	m.stripSet = strip
 	m.serviceStripSets = svcStrips
 	m.serviceRefs = svcRefs
+	m.serviceThreadKeys = svcThreadKeys
 	m.mu.Unlock()
+}
+
+// UseThreadKeyHeader reports whether opt-in X-Threadify-Thread-Key correlation is enabled.
+func (m *Mapper) UseThreadKeyHeader() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.UseThreadKeyHeader
+}
+
+func buildStripSet(base map[string]struct{}, extra []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(base)+len(extra))
+	for k := range base {
+		out[k] = struct{}{}
+	}
+	for _, k := range extra {
+		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	return out
+}
+
+func mergeStringMaps(base, override map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(override))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range override {
+		out[k] = v
+	}
+	return out
+}
+
+func buildServiceOverrides(cfg config.Config, baseStrip map[string]struct{}) (map[string]map[string]struct{}, map[string]map[string]string) {
+	var svcStrips map[string]map[string]struct{}
+	var svcRefs map[string]map[string]string
+	for svc, sc := range cfg.Services {
+		if len(sc.StripAttributes) > 0 {
+			if svcStrips == nil {
+				svcStrips = make(map[string]map[string]struct{}, len(cfg.Services))
+			}
+			svcStrips[svc] = buildStripSet(baseStrip, sc.StripAttributes)
+		}
+		if len(sc.Refs) > 0 {
+			if svcRefs == nil {
+				svcRefs = make(map[string]map[string]string, len(cfg.Services))
+			}
+			svcRefs[svc] = mergeStringMaps(cfg.Refs, sc.Refs)
+		}
+	}
+	return svcStrips, svcRefs
+}
+
+func buildServiceThreadKeys(cfg config.Config) map[string]scopeThreadKey {
+	var out map[string]scopeThreadKey
+	for svc, sc := range cfg.Services {
+		if len(sc.ThreadKeyAttributes) == 0 && sc.ThreadKeyName == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]scopeThreadKey, len(cfg.Services))
+		}
+		out[svc] = scopeThreadKey{
+			attrs: append([]string(nil), sc.ThreadKeyAttributes...),
+			name:  sc.ThreadKeyName,
+		}
+	}
+	return out
 }
 
 // SnapshotConfig returns a copy of the active Config for admin inspection.
@@ -159,44 +202,170 @@ func (m *Mapper) SnapshotConfig() config.Config {
 	return m.cfg
 }
 
+type policySnapshot struct {
+	cfg               config.Config
+	compiled          *policy.CompiledTeamPolicy
+	stripSet          map[string]struct{}
+	serviceStripSets  map[string]map[string]struct{}
+	serviceRefs       map[string]map[string]string
+	serviceThreadKeys map[string]scopeThreadKey
+}
+
+func (s policySnapshot) stripSetFor(service string) map[string]struct{} {
+	if custom, ok := s.serviceStripSets[service]; ok {
+		return custom
+	}
+	return s.stripSet
+}
+
+func (s policySnapshot) refsFor(service string) map[string]string {
+	if custom, ok := s.serviceRefs[service]; ok {
+		return custom
+	}
+	return s.cfg.Refs
+}
+
+func (s policySnapshot) resolveConfiguredAttrKey(service string, attrs map[string]*commonpb.AnyValue) string {
+	svcTK := s.serviceThreadKeys[service]
+	if len(svcTK.attrs) > 0 {
+		if k := resolveAttrKeyList(attrs, svcTK.attrs, firstNonEmpty(svcTK.name, s.cfg.ThreadKeyName)); k != "" {
+			return k
+		}
+		return resolveAttrKeyList(attrs, s.cfg.ThreadKeyAttributes, s.cfg.ThreadKeyName)
+	}
+	return resolveAttrKeyList(attrs, s.cfg.ThreadKeyAttributes, firstNonEmpty(svcTK.name, s.cfg.ThreadKeyName))
+}
+
+func resolveAttrKeyList(attrs map[string]*commonpb.AnyValue, attrNames []string, keyName string) string {
+	for _, attrName := range attrNames {
+		if val := strings.TrimSpace(attrString(attrs, attrName)); val != "" {
+			if formatted := policy.FormatThreadKeyWithName(keyName, attrName, val); formatted != "" {
+				return formatted
+			}
+		}
+	}
+	return ""
+}
+
+func (m *Mapper) snapshotPolicy() policySnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return policySnapshot{
+		cfg:               m.cfg,
+		compiled:          m.compiled,
+		stripSet:          m.stripSet,
+		serviceStripSets:  m.serviceStripSets,
+		serviceRefs:       m.serviceRefs,
+		serviceThreadKeys: m.serviceThreadKeys,
+	}
+}
+
+type spanItem struct {
+	span         *tracepb.Span
+	scopeName    string
+	resourceAttr map[string]*commonpb.AnyValue
+	spanAttr     map[string]*commonpb.AnyValue
+	mergedAttr   map[string]*commonpb.AnyValue
+	stripSet     map[string]struct{}
+	service      string
+	operation    string
+	defaultStep  string
+	marked       bool
+	attrNames    []string
+	decision     policy.Decision
+	traceID      string
+	spanID       string
+	explicitKey  string
+}
+
+type tallyAccumulator struct {
+	deltas map[policy.OperationKey]*policy.TallyDelta
+	traces map[policy.OperationKey]map[string]struct{}
+}
+
+func newTallyAccumulator() *tallyAccumulator {
+	return &tallyAccumulator{
+		deltas: make(map[policy.OperationKey]*policy.TallyDelta),
+		traces: make(map[policy.OperationKey]map[string]struct{}),
+	}
+}
+
+func (a *tallyAccumulator) add(it spanItem, now time.Time) {
+	opKey := policy.OperationKey{Service: it.service, Operation: it.operation}
+	delta, ok := a.deltas[opKey]
+	if !ok {
+		delta = &policy.TallyDelta{
+			Service:         it.service,
+			Operation:       it.operation,
+			DefaultStepName: it.defaultStep,
+			AttributeCounts: make(map[string]int64, len(it.attrNames)),
+			LastSeenAt:      now,
+		}
+		a.deltas[opKey] = delta
+		a.traces[opKey] = make(map[string]struct{})
+	}
+	delta.SpanCount++
+	if it.traceID != "" {
+		a.traces[opKey][it.traceID] = struct{}{}
+	}
+	if it.marked {
+		delta.Marked = true
+	}
+	if it.defaultStep != "" {
+		delta.DefaultStepName = it.defaultStep
+	}
+	for _, name := range it.attrNames {
+		delta.AttributeCounts[name]++
+	}
+}
+
+func (a *tallyAccumulator) flush(store *tally.Store) {
+	if store == nil || len(a.deltas) == 0 {
+		return
+	}
+	deltas := make([]policy.TallyDelta, 0, len(a.deltas))
+	for k, d := range a.deltas {
+		d.TraceCount = int64(len(a.traces[k]))
+		deltas = append(deltas, *d)
+	}
+	store.Record(deltas)
+}
+
 // MapRequest evaluates every span in req, updates tallies, and returns matched steps.
 func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResult {
+	return m.MapRequestWithOptions(req, RequestOptions{})
+}
+
+// MapRequestWithOptions evaluates every span in req with optional transport-level
+// correlation metadata, updates tallies, and returns matched steps.
+func (m *Mapper) MapRequestWithOptions(req *coltracepb.ExportTraceServiceRequest, opts RequestOptions) BatchResult {
 	if req == nil {
 		return BatchResult{}
 	}
 
-	m.mu.RLock()
-	cfg := m.cfg
-	compiled := m.compiled
-	stripSet := m.stripSet
-	serviceStripSets := m.serviceStripSets
-	serviceRefs := m.serviceRefs
-	m.mu.RUnlock()
-
+	snap := m.snapshotPolicy()
 	now := m.now().UTC()
+	headerKey := policy.FormatHeaderThreadKey(snap.cfg.ThreadKeyName, opts.HeaderThreadKey)
 
-	type spanItem struct {
-		span         *tracepb.Span
-		scopeName    string
-		resourceAttr map[string]*commonpb.AnyValue
-		spanAttr     map[string]*commonpb.AnyValue
-		mergedAttr   map[string]*commonpb.AnyValue
-		stripSet     map[string]struct{}
-		service      string
-		operation    string
-		defaultStep  string
-		marked       bool
-		attrNames    []string
-		decision     policy.Decision
-		traceID      string
-		spanID       string
-		explicitKey  string
+	items, traceExplicitKeys, acc := collectSpanItems(req, snap, now)
+	acc.flush(m.tally)
+	singleTraceKey := m.bindSingleTraceKeys(traceExplicitKeys, now)
+
+	res := BatchResult{TotalSpans: len(items)}
+	for _, it := range items {
+		if !it.decision.Capture {
+			res.DroppedSpans++
+			continue
+		}
+		res.Steps = append(res.Steps, m.mapCapturedSpan(it, snap, singleTraceKey, headerKey, now))
 	}
+	return res
+}
 
+func collectSpanItems(req *coltracepb.ExportTraceServiceRequest, snap policySnapshot, now time.Time) ([]spanItem, map[string]map[string]struct{}, *tallyAccumulator) {
 	var items []spanItem
 	traceExplicitKeys := make(map[string]map[string]struct{})
-	tallyMap := make(map[policy.OperationKey]*policy.TallyDelta)
-	tallyTraces := make(map[policy.OperationKey]map[string]struct{})
+	acc := newTallyAccumulator()
 
 	for _, rs := range req.GetResourceSpans() {
 		resAttr := kvMap(rs.GetResource().GetAttributes())
@@ -206,203 +375,178 @@ func (m *Mapper) MapRequest(req *coltracepb.ExportTraceServiceRequest) BatchResu
 				if sp == nil {
 					continue
 				}
-				spanAttr := kvMap(sp.GetAttributes())
-				merged := mergeAttrs(resAttr, spanAttr)
-
-				service := extractServiceName(merged, scopeName)
-				effectiveStrip := stripSet
-				if s, ok := serviceStripSets[service]; ok {
-					effectiveStrip = s
-				}
-				httpRoute := attrString(merged, "http.route")
-				httpMethod := attrString(merged, "http.request.method")
-				if httpMethod == "" {
-					httpMethod = attrString(merged, "http.method")
-				}
-				operation := policy.OperationName(sp.GetName(), httpRoute, httpMethod)
-				marked := isMarkedSpan(spanAttr)
-				defaultStep := strings.TrimSpace(attrString(spanAttr, "threadify.step_name"))
-				if defaultStep == "" {
-					defaultStep = operation
-				}
-				attrNames := collectAttrNames(merged, effectiveStrip)
-
-				traceID := hex.EncodeToString(sp.GetTraceId())
-				spanID := hex.EncodeToString(sp.GetSpanId())
-
-				opKey := policy.OperationKey{Service: service, Operation: operation}
-				delta, ok := tallyMap[opKey]
-				if !ok {
-					delta = &policy.TallyDelta{
-						Service:         service,
-						Operation:       operation,
-						DefaultStepName: defaultStep,
-						AttributeCounts: make(map[string]int64, len(attrNames)),
-						LastSeenAt:      now,
-					}
-					tallyMap[opKey] = delta
-					tallyTraces[opKey] = make(map[string]struct{})
-				}
-				delta.SpanCount++
-				if traceID != "" {
-					tallyTraces[opKey][traceID] = struct{}{}
-				}
-				if marked {
-					delta.Marked = true
-				}
-				if defaultStep != "" {
-					delta.DefaultStepName = defaultStep
-				}
-				for _, name := range attrNames {
-					delta.AttributeCounts[name]++
-				}
-
-				decision := compiled.Evaluate(service, operation, marked)
-				explicitKey := resolveExplicitKey(merged, decision, cfg.UseWorkflowRunID())
-				if traceID != "" && explicitKey != "" {
-					if traceExplicitKeys[traceID] == nil {
-						traceExplicitKeys[traceID] = make(map[string]struct{})
-					}
-					traceExplicitKeys[traceID][explicitKey] = struct{}{}
-				}
-
-				items = append(items, spanItem{
-					span:         sp,
-					scopeName:    scopeName,
-					resourceAttr: resAttr,
-					spanAttr:     spanAttr,
-					mergedAttr:   merged,
-					stripSet:     effectiveStrip,
-					service:      service,
-					operation:    operation,
-					defaultStep:  defaultStep,
-					marked:       marked,
-					attrNames:    attrNames,
-					decision:     decision,
-					traceID:      traceID,
-					spanID:       spanID,
-					explicitKey:  explicitKey,
-				})
+				it := buildSpanItem(sp, scopeName, resAttr, snap)
+				acc.add(it, now)
+				recordExplicitKey(traceExplicitKeys, it.traceID, it.explicitKey)
+				items = append(items, it)
 			}
 		}
 	}
+	return items, traceExplicitKeys, acc
+}
 
-	if m.tally != nil && len(tallyMap) > 0 {
-		deltas := make([]policy.TallyDelta, 0, len(tallyMap))
-		for k, d := range tallyMap {
-			d.TraceCount = int64(len(tallyTraces[k]))
-			deltas = append(deltas, *d)
-		}
-		m.tally.Record(deltas)
+func buildSpanItem(sp *tracepb.Span, scopeName string, resAttr map[string]*commonpb.AnyValue, snap policySnapshot) spanItem {
+	spanAttr := kvMap(sp.GetAttributes())
+	merged := mergeAttrs(resAttr, spanAttr)
+
+	service := extractServiceName(merged, scopeName)
+	effectiveStrip := snap.stripSetFor(service)
+	httpRoute := attrString(merged, "http.route")
+	httpMethod := firstNonEmpty(attrString(merged, "http.request.method"), attrString(merged, "http.method"))
+	operation := policy.OperationName(sp.GetName(), httpRoute, httpMethod)
+	marked := isMarkedSpan(spanAttr, resAttr)
+	defaultStep := firstNonEmpty(strings.TrimSpace(attrString(spanAttr, "threadify.step_name")), operation)
+	attrNames := collectAttrNames(merged, effectiveStrip)
+
+	traceID := hex.EncodeToString(sp.GetTraceId())
+	spanID := hex.EncodeToString(sp.GetSpanId())
+	decision := snap.compiled.Evaluate(service, operation, marked)
+	explicitKey := resolveExplicitKey(service, merged, decision, snap)
+
+	return spanItem{
+		span:         sp,
+		scopeName:    scopeName,
+		resourceAttr: resAttr,
+		spanAttr:     spanAttr,
+		mergedAttr:   merged,
+		stripSet:     effectiveStrip,
+		service:      service,
+		operation:    operation,
+		defaultStep:  defaultStep,
+		marked:       marked,
+		attrNames:    attrNames,
+		decision:     decision,
+		traceID:      traceID,
+		spanID:       spanID,
+		explicitKey:  explicitKey,
 	}
+}
 
-	// Single-key traces bind traceID -> key in the local LRU so sibling spans follow it.
+func recordExplicitKey(traceExplicitKeys map[string]map[string]struct{}, traceID, explicitKey string) {
+	if traceID == "" || explicitKey == "" {
+		return
+	}
+	if traceExplicitKeys[traceID] == nil {
+		traceExplicitKeys[traceID] = make(map[string]struct{})
+	}
+	traceExplicitKeys[traceID][explicitKey] = struct{}{}
+}
+
+// Single-key traces bind traceID -> key in the local LRU so sibling spans follow it.
+func (m *Mapper) bindSingleTraceKeys(traceExplicitKeys map[string]map[string]struct{}, now time.Time) map[string]string {
 	singleTraceKey := make(map[string]string, len(traceExplicitKeys))
 	for traceID, keys := range traceExplicitKeys {
-		if len(keys) == 1 {
-			for k := range keys {
-				singleTraceKey[traceID] = k
-				m.putTraceKey(traceID, k, now)
-			}
-		}
-	}
-
-	res := BatchResult{TotalSpans: len(items)}
-	for _, it := range items {
-		if !it.decision.Capture {
-			res.DroppedSpans++
+		if len(keys) != 1 {
 			continue
 		}
-
-		stepName := it.defaultStep
-		if it.decision.StepName != "" {
-			stepName = it.decision.StepName
+		for k := range keys {
+			singleTraceKey[traceID] = k
+			m.putTraceKey(traceID, k, now)
 		}
-
-		threadToken := strings.TrimSpace(attrString(it.mergedAttr, "threadify.thread_token"))
-		threadID := strings.TrimSpace(attrString(it.mergedAttr, "threadify.thread_id"))
-		threadKey := it.explicitKey
-		if threadToken == "" && threadID == "" && threadKey == "" && it.traceID != "" {
-			if k, ok := singleTraceKey[it.traceID]; ok {
-				threadKey = k
-			} else if k, ok := m.getTraceKey(it.traceID, now); ok {
-				threadKey = k
-			} else {
-				threadKey = "trace:" + it.traceID
-			}
-		}
-
-		rulebook := strings.TrimSpace(attrString(it.mergedAttr, "threadify.rulebook"))
-		if rulebook == "" {
-			rulebook = it.decision.Rulebook
-		}
-		label := strings.TrimSpace(attrString(it.mergedAttr, "threadify.label"))
-		if label == "" {
-			label = it.operation
-		}
-		role := strings.TrimSpace(attrString(it.mergedAttr, "threadify.role"))
-		if role == "" {
-			role = "owner"
-		}
-		invocationID := strings.TrimSpace(attrString(it.mergedAttr, "threadify.invocation_id"))
-		tags := extractTags(it.mergedAttr)
-		effectiveRefs := cfg.Refs
-		if r, ok := serviceRefs[it.service]; ok {
-			effectiveRefs = r
-		}
-		refs := extractRefs(it.mergedAttr, effectiveRefs)
-		if it.traceID != "" {
-			if _, exists := refs["otel_trace_id"]; !exists {
-				refs["otel_trace_id"] = it.traceID
-			}
-		}
-		ctxMap := extractContext(it.mergedAttr, it.stripSet)
-		subSteps := extractSubSteps(it.span.GetEvents(), it.stripSet, now)
-
-		status := "success"
-		if it.span.GetStatus().GetCode() == tracepb.Status_STATUS_CODE_ERROR {
-			status = "failed"
-			if msg := strings.TrimSpace(it.span.GetStatus().GetMessage()); msg != "" {
-				ctxMap["error"] = msg
-			}
-		}
-
-		startedAt := formatUnixNano(it.span.GetStartTimeUnixNano(), now)
-		finishedAt := formatUnixNano(it.span.GetEndTimeUnixNano(), now)
-		idempKey := ""
-		if it.traceID != "" && it.spanID != "" {
-			idempKey = fmt.Sprintf("otel:%s:%s", it.traceID, it.spanID)
-		}
-
-		runComplete := strings.EqualFold(strings.TrimSpace(attrString(it.spanAttr, "threadify.run.complete")), "true")
-		isRoot := len(it.span.GetParentSpanId()) == 0
-		singleTraceDefault := threadToken == "" && threadID == "" && strings.HasPrefix(threadKey, "trace:")
-		completeThread := runComplete || (isRoot && singleTraceDefault && rulebook == "")
-
-		res.Steps = append(res.Steps, MappedStep{
-			TraceID:        it.traceID,
-			SpanID:         it.spanID,
-			ThreadToken:    threadToken,
-			ThreadID:       threadID,
-			ThreadKey:      threadKey,
-			Label:          label,
-			RulebookName:   rulebook,
-			Role:           role,
-			Tags:           tags,
-			Refs:           refs,
-			StepName:       stepName,
-			Status:         status,
-			ServiceName:    it.service,
-			IdempotencyKey: idempKey,
-			InvocationID:   invocationID,
-			StartedAt:      startedAt,
-			FinishedAt:     finishedAt,
-			Context:        ctxMap,
-			SubSteps:       subSteps,
-			CompleteThread: completeThread,
-		})
 	}
-	return res
+	return singleTraceKey
+}
+
+func (m *Mapper) lookupTraceKey(traceID string, singleTraceKey map[string]string, now time.Time) (string, bool) {
+	if traceID == "" {
+		return "", false
+	}
+	if k, ok := singleTraceKey[traceID]; ok {
+		return k, true
+	}
+	return m.getTraceKey(traceID, now)
+}
+
+func (m *Mapper) resolveThreadKey(it spanItem, threadToken, threadID string, singleTraceKey map[string]string, headerKey string, now time.Time) (string, bool) {
+	if threadToken != "" || threadID != "" || it.explicitKey != "" {
+		return it.explicitKey, false
+	}
+	if k, ok := m.lookupTraceKey(it.traceID, singleTraceKey, now); ok {
+		return k, false
+	}
+	if headerKey != "" {
+		return headerKey, false
+	}
+	if it.traceID == "" {
+		return "", false
+	}
+	return "trace:" + it.traceID, true
+}
+
+func spanStatus(span *tracepb.Span, ctxMap map[string]string) string {
+	if span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR {
+		return "success"
+	}
+	if msg := strings.TrimSpace(span.GetStatus().GetMessage()); msg != "" {
+		ctxMap["error"] = msg
+	}
+	return "failed"
+}
+
+func shouldCompleteThread(it spanItem, isDefaultTrace bool, rulebook string) bool {
+	if strings.EqualFold(strings.TrimSpace(attrString(it.spanAttr, "threadify.run.complete")), "true") {
+		return true
+	}
+	isRoot := len(it.span.GetParentSpanId()) == 0
+	return isRoot && isDefaultTrace && rulebook == ""
+}
+
+func (m *Mapper) mapCapturedSpan(it spanItem, snap policySnapshot, singleTraceKey map[string]string, headerKey string, now time.Time) MappedStep {
+	stepName := firstNonEmpty(it.decision.StepName, it.defaultStep)
+	threadToken := strings.TrimSpace(attrString(it.mergedAttr, "threadify.thread_token"))
+	threadID := strings.TrimSpace(attrString(it.mergedAttr, "threadify.thread_id"))
+	threadKey, isDefaultTrace := m.resolveThreadKey(it, threadToken, threadID, singleTraceKey, headerKey, now)
+
+	rulebook := firstNonEmpty(strings.TrimSpace(attrString(it.mergedAttr, "threadify.rulebook")), it.decision.Rulebook)
+	label := firstNonEmpty(strings.TrimSpace(attrString(it.mergedAttr, "threadify.label")), it.operation)
+	role := firstNonEmpty(strings.TrimSpace(attrString(it.mergedAttr, "threadify.role")), "owner")
+	invocationID := strings.TrimSpace(attrString(it.mergedAttr, "threadify.invocation_id"))
+	tags := extractTags(it.mergedAttr)
+
+	refs := extractRefs(it.mergedAttr, snap.refsFor(it.service))
+	if it.traceID != "" {
+		if _, exists := refs["otel_trace_id"]; !exists {
+			refs["otel_trace_id"] = it.traceID
+		}
+	}
+	ctxMap := extractContext(it.mergedAttr, it.stripSet)
+	subSteps := extractSubSteps(it.span.GetEvents(), it.stripSet, now)
+	status := spanStatus(it.span, ctxMap)
+
+	idempKey := ""
+	if it.traceID != "" && it.spanID != "" {
+		idempKey = fmt.Sprintf("otel:%s:%s", it.traceID, it.spanID)
+	}
+
+	return MappedStep{
+		TraceID:        it.traceID,
+		SpanID:         it.spanID,
+		ThreadToken:    threadToken,
+		ThreadID:       threadID,
+		ThreadKey:      threadKey,
+		Label:          label,
+		RulebookName:   rulebook,
+		Role:           role,
+		Tags:           tags,
+		Refs:           refs,
+		StepName:       stepName,
+		Status:         status,
+		ServiceName:    it.service,
+		IdempotencyKey: idempKey,
+		InvocationID:   invocationID,
+		StartedAt:      formatUnixNano(it.span.GetStartTimeUnixNano(), now),
+		FinishedAt:     formatUnixNano(it.span.GetEndTimeUnixNano(), now),
+		Context:        ctxMap,
+		SubSteps:       subSteps,
+		CompleteThread: shouldCompleteThread(it, isDefaultTrace, rulebook),
+	}
+}
+
+func firstNonEmpty(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
 }
 
 func (m *Mapper) putTraceKey(traceID, threadKey string, now time.Time) {
@@ -443,26 +587,37 @@ func (m *Mapper) getTraceKey(traceID string, now time.Time) (string, bool) {
 	return entry.threadKey, true
 }
 
-func isMarkedSpan(spanAttrs map[string]*commonpb.AnyValue) bool {
-	for _, key := range []string{
-		"threadify.step_name",
-		"threadify.thread_key",
-		"threadify.thread_id",
-		"threadify.thread_token",
-		"threadify.rulebook",
-	} {
-		if strings.TrimSpace(attrString(spanAttrs, key)) != "" {
+func hasAnyAttr(attrs map[string]*commonpb.AnyValue, keys ...string) bool {
+	for _, key := range keys {
+		if strings.TrimSpace(attrString(attrs, key)) != "" {
 			return true
 		}
 	}
 	return false
 }
 
-func resolveExplicitKey(attrs map[string]*commonpb.AnyValue, decision policy.Decision, useWorkflowRunID bool) string {
+func isMarkedSpan(spanAttrs, resAttrs map[string]*commonpb.AnyValue) bool {
+	if hasAnyAttr(spanAttrs,
+		"threadify.step_name",
+		"threadify.thread_key",
+		"threadify.thread_id",
+		"threadify.thread_token",
+		"threadify.rulebook",
+	) {
+		return true
+	}
+	return hasAnyAttr(resAttrs,
+		"threadify.thread_key",
+		"threadify.thread_id",
+		"threadify.thread_token",
+	)
+}
+
+func resolveExplicitKey(service string, attrs map[string]*commonpb.AnyValue, decision policy.Decision, snap policySnapshot) string {
 	if key := strings.TrimSpace(attrString(attrs, "threadify.thread_key")); key != "" {
 		return key
 	}
-	if useWorkflowRunID {
+	if snap.cfg.UseWorkflowRunID() {
 		if runID := strings.TrimSpace(attrString(attrs, "workflow.run_id")); runID != "" {
 			return "workflow:" + runID
 		}
@@ -472,7 +627,7 @@ func resolveExplicitKey(attrs map[string]*commonpb.AnyValue, decision policy.Dec
 			return policy.FormatThreadKey(decision.ThreadKeyAttribute, val)
 		}
 	}
-	return ""
+	return snap.resolveConfiguredAttrKey(service, attrs)
 }
 
 func kvMap(kvs []*commonpb.KeyValue) map[string]*commonpb.AnyValue {
@@ -658,7 +813,7 @@ func anyValueString(v *commonpb.AnyValue) string {
 }
 
 func anyValueGo(v *commonpb.AnyValue) any {
-	if v == nil || v.Value == nil {
+	if v == nil {
 		return nil
 	}
 	switch val := v.Value.(type) {
@@ -671,22 +826,30 @@ func anyValueGo(v *commonpb.AnyValue) any {
 	case *commonpb.AnyValue_DoubleValue:
 		return val.DoubleValue
 	case *commonpb.AnyValue_ArrayValue:
-		out := make([]any, 0, len(val.ArrayValue.GetValues()))
-		for _, elem := range val.ArrayValue.GetValues() {
-			out = append(out, anyValueGo(elem))
-		}
-		return out
+		return anyArrayGo(val.ArrayValue)
 	case *commonpb.AnyValue_KvlistValue:
-		out := make(map[string]any, len(val.KvlistValue.GetValues()))
-		for _, kv := range val.KvlistValue.GetValues() {
-			if kv != nil {
-				out[kv.GetKey()] = anyValueGo(kv.GetValue())
-			}
-		}
-		return out
+		return anyKVListGo(val.KvlistValue)
 	case *commonpb.AnyValue_BytesValue:
 		return hex.EncodeToString(val.BytesValue)
 	default:
 		return nil
 	}
+}
+
+func anyArrayGo(arr *commonpb.ArrayValue) []any {
+	out := make([]any, 0, len(arr.GetValues()))
+	for _, elem := range arr.GetValues() {
+		out = append(out, anyValueGo(elem))
+	}
+	return out
+}
+
+func anyKVListGo(kvl *commonpb.KeyValueList) map[string]any {
+	out := make(map[string]any, len(kvl.GetValues()))
+	for _, kv := range kvl.GetValues() {
+		if kv != nil {
+			out[kv.GetKey()] = anyValueGo(kv.GetValue())
+		}
+	}
+	return out
 }

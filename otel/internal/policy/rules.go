@@ -45,6 +45,29 @@ type pattern struct {
 	expression *regexp.Regexp
 }
 
+func isValidPatternText(p string) bool {
+	return p != "" && utf8.ValidString(p) && len(p) <= MaxPatternBytes && strings.IndexFunc(p, unicode.IsControl) < 0
+}
+
+func compileSinglePattern(p string, index int) (pattern, error) {
+	compiled := pattern{source: p}
+	if expression, ok := strings.CutPrefix(p, "regex:"); ok {
+		if expression == "" {
+			return pattern{}, fmt.Errorf("pattern %d: regex expression is empty", index)
+		}
+		expr, err := regexp.Compile(expression)
+		if err != nil {
+			return pattern{}, fmt.Errorf("pattern %d: invalid regex: %w", index, err)
+		}
+		compiled.expression = expr
+		return compiled, nil
+	}
+	if strings.Contains(strings.TrimSuffix(p, "*"), "*") {
+		return pattern{}, errors.New("only one trailing * wildcard is supported; use regex: for regular expressions")
+	}
+	return compiled, nil
+}
+
 func compilePatterns(filters []string) ([]pattern, error) {
 	if len(filters) > MaxFilters {
 		return nil, fmt.Errorf("at most %d filters are allowed", MaxFilters)
@@ -53,24 +76,15 @@ func compilePatterns(filters []string) ([]pattern, error) {
 	seen := map[string]bool{}
 	for i, raw := range filters {
 		p := strings.TrimSpace(raw)
-		if p == "" || !utf8.ValidString(p) || len(p) > MaxPatternBytes || strings.IndexFunc(p, unicode.IsControl) >= 0 {
+		if !isValidPatternText(p) {
 			return nil, fmt.Errorf("pattern %d must be nonblank and at most %d UTF-8 bytes without control characters", i+1, MaxPatternBytes)
 		}
 		if seen[p] {
 			continue
 		}
-		compiled := pattern{source: p}
-		if expression, ok := strings.CutPrefix(p, "regex:"); ok {
-			if expression == "" {
-				return nil, fmt.Errorf("pattern %d: regex expression is empty", i+1)
-			}
-			var err error
-			compiled.expression, err = regexp.Compile(expression)
-			if err != nil {
-				return nil, fmt.Errorf("pattern %d: invalid regex: %w", i+1, err)
-			}
-		} else if strings.Contains(strings.TrimSuffix(p, "*"), "*") {
-			return nil, errors.New("only one trailing * wildcard is supported; use regex: for regular expressions")
+		compiled, err := compileSinglePattern(p, i+1)
+		if err != nil {
+			return nil, err
 		}
 		result = append(result, compiled)
 		seen[p] = true
@@ -78,17 +92,19 @@ func compilePatterns(filters []string) ([]pattern, error) {
 	return result, nil
 }
 
+func (p pattern) matches(name string) bool {
+	if p.expression != nil {
+		return p.expression.MatchString(name)
+	}
+	if prefix, ok := strings.CutSuffix(p.source, "*"); ok {
+		return strings.HasPrefix(name, prefix)
+	}
+	return name == p.source
+}
+
 func match(patterns []pattern, name string) string {
 	for _, p := range patterns {
-		if p.expression != nil {
-			if p.expression.MatchString(name) {
-				return p.source
-			}
-		} else if strings.HasSuffix(p.source, "*") {
-			if strings.HasPrefix(name, strings.TrimSuffix(p.source, "*")) {
-				return p.source
-			}
-		} else if name == p.source {
+		if p.matches(name) {
 			return p.source
 		}
 	}

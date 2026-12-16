@@ -185,11 +185,85 @@ type compiledAdvanced struct {
 	exclude []pattern
 }
 
+type compiledPatternRow struct {
+	rule OperationRule
+	pat  pattern
+}
+
+func compileRowOperationPattern(op string) (pattern, bool, error) {
+	if !strings.HasPrefix(op, "regex:") && !strings.Contains(op, "*") {
+		return pattern{}, false, nil
+	}
+	compiled, err := compilePatterns([]string{op})
+	if err != nil {
+		return pattern{}, false, err
+	}
+	return compiled[0], true, nil
+}
+
 // CompiledTeamPolicy is a compiled, read-only matcher for one team's OTel operations.
 type CompiledTeamPolicy struct {
 	rows            map[OperationKey]OperationRule
+	patternRows     map[string][]compiledPatternRow
 	globalAdvanced  compiledAdvanced
 	serviceAdvanced map[string]compiledAdvanced
+}
+
+func compileAdvancedPatterns(raw AdvancedPatterns) (compiledAdvanced, error) {
+	adv, err := NormalizeAdvanced(raw)
+	if err != nil {
+		return compiledAdvanced{}, err
+	}
+	inc, err := compilePatterns(adv.Include)
+	if err != nil {
+		return compiledAdvanced{}, fmt.Errorf("advanced include: %w", err)
+	}
+	exc, err := compilePatterns(adv.Exclude)
+	if err != nil {
+		return compiledAdvanced{}, fmt.Errorf("advanced exclude: %w", err)
+	}
+	return compiledAdvanced{include: inc, exclude: exc}, nil
+}
+
+func compileServiceAdvanced(serviceAdv map[string]AdvancedPatterns) (map[string]compiledAdvanced, error) {
+	if len(serviceAdv) == 0 {
+		return nil, nil
+	}
+	svcAdvMap := make(map[string]compiledAdvanced, len(serviceAdv))
+	for rawSvc, rawAdv := range serviceAdv {
+		svc := strings.TrimSpace(rawSvc)
+		if err := validateField("service", svc, MaxServiceBytes, true); err != nil {
+			return nil, fmt.Errorf("service advanced: %w", err)
+		}
+		compiled, err := compileAdvancedPatterns(rawAdv)
+		if err != nil {
+			return nil, fmt.Errorf("service %q %w", svc, err)
+		}
+		if len(compiled.include) > 0 || len(compiled.exclude) > 0 {
+			svcAdvMap[svc] = compiled
+		}
+	}
+	return svcAdvMap, nil
+}
+
+func compileOperationRows(rows []OperationRule) (map[OperationKey]OperationRule, map[string][]compiledPatternRow, error) {
+	rowMap := make(map[OperationKey]OperationRule, len(rows))
+	var patternRows map[string][]compiledPatternRow
+	for _, r := range rows {
+		pat, isPattern, err := compileRowOperationPattern(r.Operation)
+		if err != nil {
+			return nil, nil, fmt.Errorf("row (%s, %s): %w", r.Service, r.Operation, err)
+		}
+		if isPattern {
+			if patternRows == nil {
+				patternRows = make(map[string][]compiledPatternRow)
+			}
+			patternRows[r.Service] = append(patternRows[r.Service], compiledPatternRow{rule: r, pat: pat})
+			continue
+		}
+		rowMap[OperationKey{Service: r.Service, Operation: r.Operation}] = r
+	}
+	return rowMap, patternRows, nil
 }
 
 // CompileTeamPolicy validates and compiles a team's saved operation rows and advanced patterns.
@@ -198,65 +272,47 @@ func CompileTeamPolicy(cfg TeamConfig) (*CompiledTeamPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
-	adv, err := NormalizeAdvanced(cfg.Advanced)
+	globalAdv, err := compileAdvancedPatterns(cfg.Advanced)
 	if err != nil {
 		return nil, err
 	}
-	globalInc, err := compilePatterns(adv.Include)
+	svcAdvMap, err := compileServiceAdvanced(cfg.ServiceAdvanced)
 	if err != nil {
-		return nil, fmt.Errorf("advanced include: %w", err)
+		return nil, err
 	}
-	globalExc, err := compilePatterns(adv.Exclude)
+	rowMap, patternRows, err := compileOperationRows(rows)
 	if err != nil {
-		return nil, fmt.Errorf("advanced exclude: %w", err)
-	}
-
-	var svcAdvMap map[string]compiledAdvanced
-	if len(cfg.ServiceAdvanced) > 0 {
-		svcAdvMap = make(map[string]compiledAdvanced, len(cfg.ServiceAdvanced))
-		for rawSvc, rawAdv := range cfg.ServiceAdvanced {
-			svc := strings.TrimSpace(rawSvc)
-			if err := validateField("service", svc, MaxServiceBytes, true); err != nil {
-				return nil, fmt.Errorf("service advanced: %w", err)
-			}
-			normSvcAdv, err := NormalizeAdvanced(rawAdv)
-			if err != nil {
-				return nil, fmt.Errorf("service %q %w", svc, err)
-			}
-			inc, err := compilePatterns(normSvcAdv.Include)
-			if err != nil {
-				return nil, fmt.Errorf("service %q advanced include: %w", svc, err)
-			}
-			exc, err := compilePatterns(normSvcAdv.Exclude)
-			if err != nil {
-				return nil, fmt.Errorf("service %q advanced exclude: %w", svc, err)
-			}
-			if len(inc) > 0 || len(exc) > 0 {
-				svcAdvMap[svc] = compiledAdvanced{include: inc, exclude: exc}
-			}
-		}
-	}
-
-	rowMap := make(map[OperationKey]OperationRule, len(rows))
-	for _, r := range rows {
-		rowMap[OperationKey{Service: r.Service, Operation: r.Operation}] = r
+		return nil, err
 	}
 	return &CompiledTeamPolicy{
 		rows:            rowMap,
-		globalAdvanced:  compiledAdvanced{include: globalInc, exclude: globalExc},
+		patternRows:     patternRows,
+		globalAdvanced:  globalAdv,
 		serviceAdvanced: svcAdvMap,
 	}, nil
 }
 
+func (p *CompiledTeamPolicy) matchRow(service, operation string) (OperationRule, bool) {
+	if row, ok := p.rows[OperationKey{Service: service, Operation: operation}]; ok {
+		return row, true
+	}
+	for _, pr := range p.patternRows[service] {
+		if pr.pat.matches(operation) {
+			return pr.rule, true
+		}
+	}
+	return OperationRule{}, false
+}
+
 // Evaluate decides whether a span with (service, operation, marked) is captured.
 // Precedence:
-//  1. Explicit row for (service, operation) always wins (allowing marked spans to be unticked).
+//  1. Explicit row for (service, operation) always wins — exact match first, then wildcard/regex rows in config order (allowing marked spans to be unticked).
 //  2. Marked spans (threadify.* set in code) are ticked by default.
 //  3. Advanced pattern rules (service-scoped and global include + exclude; exclude wins) match unmarked spans without an explicit row.
 //  4. Otherwise dropped (new teams start with nothing ticked).
 func (p *CompiledTeamPolicy) Evaluate(service, operation string, marked bool) Decision {
 	if p != nil {
-		if row, ok := p.rows[OperationKey{Service: service, Operation: operation}]; ok {
+		if row, ok := p.matchRow(service, operation); ok {
 			return Decision{
 				Capture:            row.Ticked,
 				ExplicitRow:        true,
@@ -416,7 +472,39 @@ func FormatThreadKey(attrName, attrValue string) string {
 	} else if strings.HasSuffix(prefix, "_id") && len(prefix) > 3 {
 		prefix = strings.TrimSuffix(prefix, "_id")
 	}
-	key := prefix + ":" + val
+	return boundThreadKey(prefix + ":" + val)
+}
+
+// FormatThreadKeyWithName derives a thread key using keyName as the prefix when
+// non-empty, otherwise falling back to FormatThreadKey(attrName, attrValue).
+func FormatThreadKeyWithName(keyName, attrName, attrValue string) string {
+	prefix := strings.TrimSpace(keyName)
+	if prefix == "" {
+		return FormatThreadKey(attrName, attrValue)
+	}
+	val := strings.TrimSpace(attrValue)
+	if val == "" {
+		return ""
+	}
+	return boundThreadKey(prefix + ":" + val)
+}
+
+// FormatHeaderThreadKey formats an OTLP request header / gRPC metadata thread key.
+// When keyName is set and headerValue does not already start with "<keyName>:",
+// it prepends "<keyName>:". Otherwise headerValue is used verbatim (trimmed).
+func FormatHeaderThreadKey(keyName, headerValue string) string {
+	val := strings.TrimSpace(headerValue)
+	if val == "" || !utf8.ValidString(val) || strings.IndexFunc(val, unicode.IsControl) >= 0 {
+		return ""
+	}
+	prefix := strings.TrimSpace(keyName)
+	if prefix != "" && !strings.HasPrefix(val, prefix+":") {
+		val = prefix + ":" + val
+	}
+	return boundThreadKey(val)
+}
+
+func boundThreadKey(key string) string {
 	if len(key) > MaxThreadKeyBytes || !utf8.ValidString(key) {
 		return ""
 	}
@@ -431,42 +519,57 @@ func NormalizeRows(rows []OperationRule) ([]OperationRule, error) {
 	out := make([]OperationRule, 0, len(rows))
 	seen := make(map[OperationKey]struct{}, len(rows))
 	for i, raw := range rows {
-		svc := strings.TrimSpace(raw.Service)
-		op := strings.TrimSpace(raw.Operation)
-		step := strings.TrimSpace(raw.StepName)
-		keyAttr := strings.TrimSpace(raw.ThreadKeyAttribute)
-		rulebook := strings.TrimSpace(raw.Rulebook)
-
-		if err := validateField("service", svc, MaxServiceBytes, true); err != nil {
+		rule, err := normalizeOperationRule(raw)
+		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
 		}
-		if err := validateField("operation", op, MaxOperationBytes, true); err != nil {
-			return nil, fmt.Errorf("row %d: %w", i+1, err)
-		}
-		if err := validateField("step_name", step, MaxStepNameBytes, false); err != nil {
-			return nil, fmt.Errorf("row %d: %w", i+1, err)
-		}
-		if err := validateField("thread_key_attribute", keyAttr, MaxAttrNameBytes, false); err != nil {
-			return nil, fmt.Errorf("row %d: %w", i+1, err)
-		}
-		if err := validateField("rulebook", rulebook, MaxStepNameBytes, false); err != nil {
-			return nil, fmt.Errorf("row %d: %w", i+1, err)
-		}
-		k := OperationKey{Service: svc, Operation: op}
+		k := OperationKey{Service: rule.Service, Operation: rule.Operation}
 		if _, dup := seen[k]; dup {
-			return nil, fmt.Errorf("row %d: duplicate operation (%s, %s)", i+1, svc, op)
+			return nil, fmt.Errorf("row %d: duplicate operation (%s, %s)", i+1, rule.Service, rule.Operation)
 		}
 		seen[k] = struct{}{}
-		out = append(out, OperationRule{
-			Service:            svc,
-			Operation:          op,
-			Ticked:             raw.Ticked,
-			StepName:           step,
-			ThreadKeyAttribute: keyAttr,
-			Rulebook:           rulebook,
-		})
+		out = append(out, rule)
 	}
 	return out, nil
+}
+
+func normalizeOperationRule(raw OperationRule) (OperationRule, error) {
+	rule := OperationRule{
+		Service:            strings.TrimSpace(raw.Service),
+		Operation:          strings.TrimSpace(raw.Operation),
+		Ticked:             raw.Ticked,
+		StepName:           strings.TrimSpace(raw.StepName),
+		ThreadKeyAttribute: strings.TrimSpace(raw.ThreadKeyAttribute),
+		Rulebook:           strings.TrimSpace(raw.Rulebook),
+	}
+	if err := validateOperationRuleFields(rule); err != nil {
+		return OperationRule{}, err
+	}
+	if _, _, err := compileRowOperationPattern(rule.Operation); err != nil {
+		return OperationRule{}, fmt.Errorf("operation %q: %w", rule.Operation, err)
+	}
+	return rule, nil
+}
+
+func validateOperationRuleFields(r OperationRule) error {
+	checks := []struct {
+		name     string
+		val      string
+		maxBytes int
+		required bool
+	}{
+		{"service", r.Service, MaxServiceBytes, true},
+		{"operation", r.Operation, MaxOperationBytes, true},
+		{"step_name", r.StepName, MaxStepNameBytes, false},
+		{"thread_key_attribute", r.ThreadKeyAttribute, MaxAttrNameBytes, false},
+		{"rulebook", r.Rulebook, MaxStepNameBytes, false},
+	}
+	for _, c := range checks {
+		if err := validateField(c.name, c.val, c.maxBytes, c.required); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NormalizeAdvanced validates advanced include/exclude pattern lists.
@@ -508,23 +611,7 @@ func BuildTeamOperationsView(
 		windowHours = DefaultWindowHours
 	}
 	policy, _ := CompileTeamPolicy(cfg)
-
-	savedMap := make(map[OperationKey]OperationRule, len(cfg.Rows))
-	for _, r := range cfg.Rows {
-		savedMap[OperationKey{Service: r.Service, Operation: r.Operation}] = r
-	}
-	tallyMap := make(map[OperationKey]ObservedOperation, len(tallies))
-	for _, t := range tallies {
-		tallyMap[OperationKey{Service: t.Service, Operation: t.Operation}] = t
-	}
-
-	keys := make(map[OperationKey]struct{}, len(savedMap)+len(tallyMap))
-	for k := range savedMap {
-		keys[k] = struct{}{}
-	}
-	for k := range tallyMap {
-		keys[k] = struct{}{}
-	}
+	savedMap, tallyMap, keys := indexOperationSources(cfg.Rows, tallies)
 
 	views := make([]OperationView, 0, len(keys))
 	producedSteps := make(map[string]struct{})
@@ -533,91 +620,162 @@ func BuildTeamOperationsView(
 	for k := range keys {
 		saved, hasSaved := savedMap[k]
 		obs, hasObs := tallyMap[k]
-
-		marked := hasObs && obs.Marked
-		decision := Decision{}
-		if policy != nil {
-			decision = policy.Evaluate(k.Service, k.Operation, marked)
-		} else if marked {
-			decision.Capture = true
+		view, producedStep := buildOperationView(k, saved, hasSaved, obs, hasObs, policy, rulebookSteps)
+		if producedStep != "" {
+			producedSteps[producedStep] = struct{}{}
 		}
-
-		defaultStep := k.Operation
-		if hasObs && obs.DefaultStepName != "" {
-			defaultStep = obs.DefaultStepName
-		}
-
-		stepName := ""
-		keyAttr := ""
-		if hasSaved {
-			stepName = saved.StepName
-			keyAttr = saved.ThreadKeyAttribute
-		}
-
-		effectiveStep := defaultStep
-		if stepName != "" {
-			effectiveStep = stepName
-		}
-
-		if decision.Capture && effectiveStep != "" {
-			producedSteps[effectiveStep] = struct{}{}
-		}
-
-		var attrs []AttributeStat
-		if hasObs && len(obs.AttributeCounts) > 0 && obs.SpanCount > 0 {
-			attrs = make([]AttributeStat, 0, len(obs.AttributeCounts))
-			for attrName, cnt := range obs.AttributeCounts {
-				pct := math.Round((float64(cnt)/float64(obs.SpanCount))*1000) / 10
-				if pct > 100 {
-					pct = 100
-				}
-				attrs = append(attrs, AttributeStat{
-					Name:    attrName,
-					Count:   cnt,
-					Percent: pct,
-				})
-			}
-			sort.Slice(attrs, func(i, j int) bool {
-				if attrs[i].Count != attrs[j].Count {
-					return attrs[i].Count > attrs[j].Count
-				}
-				return attrs[i].Name < attrs[j].Name
-			})
-		} else {
-			attrs = []AttributeStat{}
-		}
-
-		usedBy := rulebookSteps[effectiveStep]
-		if usedBy == nil {
-			usedBy = []RulebookRef{}
-		}
-
-		if hasObs && obs.FirstSeenAt != nil {
-			if earliestSeen == nil || obs.FirstSeenAt.Before(*earliestSeen) {
-				t := *obs.FirstSeenAt
-				earliestSeen = &t
-			}
-		}
-
-		views = append(views, OperationView{
-			Service:            k.Service,
-			Operation:          k.Operation,
-			Ticked:             decision.Capture,
-			Explicit:           hasSaved,
-			Marked:             marked,
-			DefaultStepName:    defaultStep,
-			StepName:           stepName,
-			ThreadKeyAttribute: keyAttr,
-			SpanCount:          obs.SpanCount,
-			TraceCount:         obs.TraceCount,
-			LastSeenAt:         obs.LastSeenAt,
-			FirstSeenAt:        obs.FirstSeenAt,
-			Attributes:         attrs,
-			UsedByRulebooks:    usedBy,
-			MatchedByAdvanced:  decision.MatchedAdvanced,
-		})
+		earliestSeen = updateEarliestSeen(earliestSeen, obs, hasObs)
+		views = append(views, view)
 	}
 
+	sortOperationViews(views)
+	unproduced := computeUnproducedRulebookSteps(rulebookSteps, producedSteps)
+	estThreads, estSpans := estimateDailyVolume(views, earliestSeen, windowHours, now)
+
+	return TeamOperationsResponse{
+		TeamID:                  cfg.TeamID,
+		Revision:                cfg.Revision,
+		UpdatedAt:               cfg.UpdatedAt,
+		WindowHours:             windowHours,
+		Operations:              views,
+		Advanced:                nonNilAdvancedPatterns(cfg.Advanced),
+		UnproducedRulebookSteps: unproduced,
+		EstimatedThreadsPerDay:  estThreads,
+		EstimatedSpansPerDay:    estSpans,
+	}
+}
+
+func indexOperationSources(
+	rows []OperationRule,
+	tallies []ObservedOperation,
+) (map[OperationKey]OperationRule, map[OperationKey]ObservedOperation, map[OperationKey]struct{}) {
+	savedMap := make(map[OperationKey]OperationRule, len(rows))
+	tallyMap := make(map[OperationKey]ObservedOperation, len(tallies))
+	keys := make(map[OperationKey]struct{}, len(rows)+len(tallies))
+	for _, r := range rows {
+		k := OperationKey{Service: r.Service, Operation: r.Operation}
+		savedMap[k] = r
+		keys[k] = struct{}{}
+	}
+	for _, t := range tallies {
+		k := OperationKey{Service: t.Service, Operation: t.Operation}
+		tallyMap[k] = t
+		keys[k] = struct{}{}
+	}
+	return savedMap, tallyMap, keys
+}
+
+func evaluateOperationDecision(policy *CompiledTeamPolicy, k OperationKey, marked bool) Decision {
+	if policy != nil {
+		return policy.Evaluate(k.Service, k.Operation, marked)
+	}
+	return Decision{Capture: marked}
+}
+
+func resolveOperationStep(
+	k OperationKey,
+	saved OperationRule,
+	hasSaved bool,
+	obs ObservedOperation,
+	hasObs bool,
+	decision Decision,
+) (defaultStep, stepName, keyAttr, effectiveStep string) {
+	defaultStep = k.Operation
+	if hasObs && obs.DefaultStepName != "" {
+		defaultStep = obs.DefaultStepName
+	}
+	if hasSaved {
+		stepName = saved.StepName
+		keyAttr = saved.ThreadKeyAttribute
+	} else if decision.ExplicitRow {
+		stepName = decision.StepName
+		keyAttr = decision.ThreadKeyAttribute
+	}
+	effectiveStep = defaultStep
+	if stepName != "" {
+		effectiveStep = stepName
+	}
+	return defaultStep, stepName, keyAttr, effectiveStep
+}
+
+func buildAttributeStats(obs ObservedOperation, hasObs bool) []AttributeStat {
+	if !hasObs || len(obs.AttributeCounts) == 0 || obs.SpanCount <= 0 {
+		return []AttributeStat{}
+	}
+	attrs := make([]AttributeStat, 0, len(obs.AttributeCounts))
+	for attrName, cnt := range obs.AttributeCounts {
+		pct := math.Round((float64(cnt)/float64(obs.SpanCount))*1000) / 10
+		if pct > 100 {
+			pct = 100
+		}
+		attrs = append(attrs, AttributeStat{
+			Name:    attrName,
+			Count:   cnt,
+			Percent: pct,
+		})
+	}
+	sort.Slice(attrs, func(i, j int) bool {
+		if attrs[i].Count != attrs[j].Count {
+			return attrs[i].Count > attrs[j].Count
+		}
+		return attrs[i].Name < attrs[j].Name
+	})
+	return attrs
+}
+
+func buildOperationView(
+	k OperationKey,
+	saved OperationRule,
+	hasSaved bool,
+	obs ObservedOperation,
+	hasObs bool,
+	policy *CompiledTeamPolicy,
+	rulebookSteps map[string][]RulebookRef,
+) (OperationView, string) {
+	marked := hasObs && obs.Marked
+	decision := evaluateOperationDecision(policy, k, marked)
+	defaultStep, stepName, keyAttr, effectiveStep := resolveOperationStep(k, saved, hasSaved, obs, hasObs, decision)
+
+	usedBy := rulebookSteps[effectiveStep]
+	if usedBy == nil {
+		usedBy = []RulebookRef{}
+	}
+
+	view := OperationView{
+		Service:            k.Service,
+		Operation:          k.Operation,
+		Ticked:             decision.Capture,
+		Explicit:           hasSaved,
+		Marked:             marked,
+		DefaultStepName:    defaultStep,
+		StepName:           stepName,
+		ThreadKeyAttribute: keyAttr,
+		SpanCount:          obs.SpanCount,
+		TraceCount:         obs.TraceCount,
+		LastSeenAt:         obs.LastSeenAt,
+		FirstSeenAt:        obs.FirstSeenAt,
+		Attributes:         buildAttributeStats(obs, hasObs),
+		UsedByRulebooks:    usedBy,
+		MatchedByAdvanced:  decision.MatchedAdvanced,
+	}
+	if decision.Capture {
+		return view, effectiveStep
+	}
+	return view, ""
+}
+
+func updateEarliestSeen(earliest *time.Time, obs ObservedOperation, hasObs bool) *time.Time {
+	if !hasObs || obs.FirstSeenAt == nil {
+		return earliest
+	}
+	if earliest == nil || obs.FirstSeenAt.Before(*earliest) {
+		t := *obs.FirstSeenAt
+		return &t
+	}
+	return earliest
+}
+
+func sortOperationViews(views []OperationView) {
 	sort.Slice(views, func(i, j int) bool {
 		if views[i].SpanCount != views[j].SpanCount {
 			return views[i].SpanCount > views[j].SpanCount
@@ -627,29 +785,16 @@ func BuildTeamOperationsView(
 		}
 		return views[i].Operation < views[j].Operation
 	})
+}
 
-	unproduced := computeUnproducedRulebookSteps(rulebookSteps, producedSteps)
-	estThreads, estSpans := estimateDailyVolume(views, earliestSeen, windowHours, now)
-
-	adv := cfg.Advanced
+func nonNilAdvancedPatterns(adv AdvancedPatterns) AdvancedPatterns {
 	if adv.Include == nil {
 		adv.Include = []string{}
 	}
 	if adv.Exclude == nil {
 		adv.Exclude = []string{}
 	}
-
-	return TeamOperationsResponse{
-		TeamID:                  cfg.TeamID,
-		Revision:                cfg.Revision,
-		UpdatedAt:               cfg.UpdatedAt,
-		WindowHours:             windowHours,
-		Operations:              views,
-		Advanced:                adv,
-		UnproducedRulebookSteps: unproduced,
-		EstimatedThreadsPerDay:  estThreads,
-		EstimatedSpansPerDay:    estSpans,
-	}
+	return adv
 }
 
 func computeUnproducedRulebookSteps(rulebookSteps map[string][]RulebookRef, produced map[string]struct{}) []UnproducedRulebookStep {
@@ -694,18 +839,23 @@ func estimateDailyVolume(views []OperationView, earliestSeen *time.Time, windowH
 	}
 	// Extrapolate observed volume to a 24h day, clamping observation duration to [1h, windowHours]
 	// so brand-new traffic doesn't explode estimates while steady traffic maps 1:1 over 24h.
-	observedHours := float64(windowHours)
-	if earliestSeen != nil && !now.IsZero() && now.After(*earliestSeen) {
-		elapsed := now.Sub(*earliestSeen).Hours()
-		if elapsed < 1.0 {
-			elapsed = 1.0
-		}
-		if elapsed < observedHours {
-			observedHours = elapsed
-		}
-	}
-	scale := 24.0 / observedHours
+	scale := 24.0 / clampedObservedHours(earliestSeen, windowHours, now)
 	return int64(math.Round(float64(tickedTraces) * scale)), int64(math.Round(float64(tickedSpans) * scale))
+}
+
+func clampedObservedHours(earliestSeen *time.Time, windowHours int, now time.Time) float64 {
+	observedHours := float64(windowHours)
+	if earliestSeen == nil || now.IsZero() || !now.After(*earliestSeen) {
+		return observedHours
+	}
+	elapsed := now.Sub(*earliestSeen).Hours()
+	if elapsed < 1.0 {
+		elapsed = 1.0
+	}
+	if elapsed < observedHours {
+		return elapsed
+	}
+	return observedHours
 }
 
 // ErrInvalidConfig is returned when submitted operation rules or advanced patterns are malformed.

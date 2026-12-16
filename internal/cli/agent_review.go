@@ -172,8 +172,19 @@ type agentPatchStore struct {
 	patches []string
 }
 
+// record keeps the patch in memory for /patch save without writing a temp file.
+func (ps *agentPatchStore) record(set *patchSet) {
+	if ps == nil || set == nil || set.Patch == "" {
+		return
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.patches = append(ps.patches, set.Patch)
+}
+
 // register stores the set's patch for /patch save and writes a preview file in a
-// private temp dir (removed on exit). It returns the preview path, or "".
+// private temp dir (removed once the prompt finishes or on exit). It returns the
+// preview path, or "".
 func (ps *agentPatchStore) register(set *patchSet) string {
 	if ps == nil || set == nil || set.Patch == "" {
 		return ""
@@ -194,6 +205,20 @@ func (ps *agentPatchStore) register(set *patchSet) string {
 		return ""
 	}
 	return path
+}
+
+// removePreview deletes a single preview .patch file immediately (and cleans up
+// the temp directory if it is now empty).
+func (ps *agentPatchStore) removePreview(path string) {
+	if ps == nil || path == "" {
+		return
+	}
+	_ = os.Remove(path)
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.tempDir != "" && os.Remove(ps.tempDir) == nil {
+		ps.tempDir = ""
+	}
 }
 
 func (ps *agentPatchStore) combinedGitPatch() string {
@@ -943,17 +968,23 @@ func (s *repoSandbox) noteGitMissing(ui *agentUI, set *patchSet) {
 }
 
 // reviewPatchSet registers the preview, asks the user (unless --yes/--json),
-// and applies, saves, or declines the change.
+// and applies, saves, or declines the change. Any temporary preview .patch file
+// is removed immediately once the prompt resolves (and is never created for
+// --yes/--auto/--json).
 func (s *repoSandbox) reviewPatchSet(ctx context.Context, ui *agentUI, set *patchSet, prompt func(hasPatch bool)) patchOutcome {
-	preview := s.ensurePatchStore().register(set)
+	store := s.ensurePatchStore()
 	s.noteGitMissing(ui, set)
 	switch {
 	case s.autoYes:
+		store.record(set)
 		return s.applyOutcome(ctx, set)
 	case s.jsonOut:
+		store.record(set)
 		s.recordProposed(set, false, "confirmation_required")
 		return patchOutcome{Status: "pending"}
 	}
+	preview := store.register(set)
+	defer store.removePreview(preview)
 	if s.out != nil && preview != "" {
 		ui.PrintPatchLink(s.out, preview)
 	}

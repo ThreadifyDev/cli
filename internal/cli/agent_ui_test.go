@@ -424,10 +424,11 @@ func TestRenderTerminalMarkdownAndDiff(t *testing.T) {
 		require.Contains(t, got, "\x1b[36m• \x1b[0mFirst item")
 		require.Contains(t, got, "\x1b[36m• \x1b[0mSecond item")
 		require.Contains(t, got, "\x1b[36m1.\x1b[0m Numbered step")
-		require.Contains(t, got, "\x1b[2m┌─ ts\x1b[0m")
-		require.Contains(t, got, "\x1b[2m│ \x1b[0mconst a = **not_bold**;")
-		require.Contains(t, got, "\x1b[2m│ \x1b[0mconst b = `not_inline`;")
-		require.Contains(t, got, "\x1b[2m└───\x1b[0m")
+		require.Contains(t, got, "\x1b[2m── ts ")
+		require.Contains(t, got, "\n  const a = **not_bold**;\n")
+		require.Contains(t, got, "\n  const b = `not_inline`;\n")
+		require.NotContains(t, got, "│ const a")
+		require.Contains(t, got, "\x1b[2m"+strings.Repeat("─", codeBlockRuleWidth)+"\x1b[0m")
 
 		// Incremental streaming across arbitrary tiny chunks must match full render.
 		var streamed bytes.Buffer

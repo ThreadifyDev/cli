@@ -52,56 +52,62 @@ func (s *Store) Record(deltas []policy.TallyDelta) {
 	s.pruneLocked(now)
 
 	for _, d := range deltas {
-		if d.Service == "" || d.Operation == "" {
-			continue
-		}
-		ts := d.LastSeenAt.UTC()
-		if ts.IsZero() {
-			ts = now
-		}
-		hour := ts.Truncate(time.Hour)
-		key := policy.OperationKey{Service: d.Service, Operation: d.Operation}
-
-		if _, exists := s.knownOps[key]; !exists && len(s.knownOps) >= policy.MaxOperationsPerTeam {
-			continue
-		}
-		s.knownOps[key] = struct{}{}
-
-		hourMap, ok := s.buckets[hour]
-		if !ok {
-			hourMap = make(map[policy.OperationKey]*opBucket)
-			s.buckets[hour] = hourMap
-		}
-		b, ok := hourMap[key]
-		if !ok {
-			b = &opBucket{
-				attrCounts:  make(map[string]int64),
-				firstSeenAt: ts,
-				lastSeenAt:  ts,
-			}
-			hourMap[key] = b
-		}
-		b.spanCount += d.SpanCount
-		b.traceCount += d.TraceCount
-		if d.Marked {
-			b.marked = true
-		}
-		if d.DefaultStepName != "" {
-			b.defaultStepName = d.DefaultStepName
-		}
-		if ts.Before(b.firstSeenAt) {
-			b.firstSeenAt = ts
-		}
-		if ts.After(b.lastSeenAt) {
-			b.lastSeenAt = ts
-		}
-		for attrName, cnt := range d.AttributeCounts {
-			if _, seen := b.attrCounts[attrName]; !seen && len(b.attrCounts) >= policy.MaxAttributesPerOperation {
-				continue
-			}
-			b.attrCounts[attrName] += cnt
-		}
+		s.recordDeltaLocked(d, now)
 	}
+}
+
+func (s *Store) recordDeltaLocked(d policy.TallyDelta, now time.Time) {
+	if d.Service == "" || d.Operation == "" {
+		return
+	}
+	ts := d.LastSeenAt.UTC()
+	if ts.IsZero() {
+		ts = now
+	}
+	key := policy.OperationKey{Service: d.Service, Operation: d.Operation}
+	if _, exists := s.knownOps[key]; !exists && len(s.knownOps) >= policy.MaxOperationsPerTeam {
+		return
+	}
+	s.knownOps[key] = struct{}{}
+
+	b := s.getOrCreateBucketLocked(ts.Truncate(time.Hour), key, ts)
+	b.mergeDelta(d, ts)
+}
+
+func (s *Store) getOrCreateBucketLocked(hour time.Time, key policy.OperationKey, ts time.Time) *opBucket {
+	hourMap, ok := s.buckets[hour]
+	if !ok {
+		hourMap = make(map[policy.OperationKey]*opBucket)
+		s.buckets[hour] = hourMap
+	}
+	b, ok := hourMap[key]
+	if !ok {
+		b = &opBucket{
+			attrCounts:  make(map[string]int64),
+			firstSeenAt: ts,
+			lastSeenAt:  ts,
+		}
+		hourMap[key] = b
+	}
+	return b
+}
+
+func (b *opBucket) mergeDelta(d policy.TallyDelta, ts time.Time) {
+	b.spanCount += d.SpanCount
+	b.traceCount += d.TraceCount
+	if d.Marked {
+		b.marked = true
+	}
+	if d.DefaultStepName != "" {
+		b.defaultStepName = d.DefaultStepName
+	}
+	if ts.Before(b.firstSeenAt) {
+		b.firstSeenAt = ts
+	}
+	if ts.After(b.lastSeenAt) {
+		b.lastSeenAt = ts
+	}
+	mergeAttrCounts(b.attrCounts, d.AttributeCounts)
 }
 
 // Snapshot aggregates observed operations across the active rolling window.
@@ -116,41 +122,7 @@ func (s *Store) Snapshot() []policy.ObservedOperation {
 	agg := make(map[policy.OperationKey]*policy.ObservedOperation)
 	for _, hourMap := range s.buckets {
 		for key, b := range hourMap {
-			obs, ok := agg[key]
-			if !ok {
-				fs := b.firstSeenAt
-				ls := b.lastSeenAt
-				obs = &policy.ObservedOperation{
-					Service:         key.Service,
-					Operation:       key.Operation,
-					AttributeCounts: make(map[string]int64, len(b.attrCounts)),
-					FirstSeenAt:     &fs,
-					LastSeenAt:      &ls,
-				}
-				agg[key] = obs
-			}
-			obs.SpanCount += b.spanCount
-			obs.TraceCount += b.traceCount
-			if b.marked {
-				obs.Marked = true
-			}
-			if b.defaultStepName != "" && (obs.DefaultStepName == "" || !b.lastSeenAt.Before(*obs.LastSeenAt)) {
-				obs.DefaultStepName = b.defaultStepName
-			}
-			if b.firstSeenAt.Before(*obs.FirstSeenAt) {
-				fs := b.firstSeenAt
-				obs.FirstSeenAt = &fs
-			}
-			if b.lastSeenAt.After(*obs.LastSeenAt) {
-				ls := b.lastSeenAt
-				obs.LastSeenAt = &ls
-			}
-			for attrName, cnt := range b.attrCounts {
-				if _, seen := obs.AttributeCounts[attrName]; !seen && len(obs.AttributeCounts) >= policy.MaxAttributesPerOperation {
-					continue
-				}
-				obs.AttributeCounts[attrName] += cnt
-			}
+			mergeBucketIntoObserved(agg, key, b)
 		}
 	}
 	s.mu.Unlock()
@@ -160,6 +132,48 @@ func (s *Store) Snapshot() []policy.ObservedOperation {
 		out = append(out, *obs)
 	}
 	return out
+}
+
+func mergeBucketIntoObserved(agg map[policy.OperationKey]*policy.ObservedOperation, key policy.OperationKey, b *opBucket) {
+	obs, ok := agg[key]
+	if !ok {
+		fs := b.firstSeenAt
+		ls := b.lastSeenAt
+		obs = &policy.ObservedOperation{
+			Service:         key.Service,
+			Operation:       key.Operation,
+			AttributeCounts: make(map[string]int64, len(b.attrCounts)),
+			FirstSeenAt:     &fs,
+			LastSeenAt:      &ls,
+		}
+		agg[key] = obs
+	}
+	obs.SpanCount += b.spanCount
+	obs.TraceCount += b.traceCount
+	if b.marked {
+		obs.Marked = true
+	}
+	if b.defaultStepName != "" && (obs.DefaultStepName == "" || !b.lastSeenAt.Before(*obs.LastSeenAt)) {
+		obs.DefaultStepName = b.defaultStepName
+	}
+	if b.firstSeenAt.Before(*obs.FirstSeenAt) {
+		fs := b.firstSeenAt
+		obs.FirstSeenAt = &fs
+	}
+	if b.lastSeenAt.After(*obs.LastSeenAt) {
+		ls := b.lastSeenAt
+		obs.LastSeenAt = &ls
+	}
+	mergeAttrCounts(obs.AttributeCounts, b.attrCounts)
+}
+
+func mergeAttrCounts(dst, src map[string]int64) {
+	for attrName, cnt := range src {
+		if _, seen := dst[attrName]; !seen && len(dst) >= policy.MaxAttributesPerOperation {
+			continue
+		}
+		dst[attrName] += cnt
+	}
 }
 
 func (s *Store) pruneLocked(now time.Time) {

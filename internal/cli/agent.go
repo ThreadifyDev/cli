@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -110,6 +112,43 @@ type agentTurnResult struct {
 	Thinking       string
 	ThinkingBlocks []string
 	ToolCalls      []agentToolCallLog
+	PendingTool    bool
+	StreamedText   bool
+}
+
+var (
+	turnInterruptMu      sync.Mutex
+	turnInterruptHandler func() bool
+)
+
+// HandleInterrupt lets an active interactive agent turn absorb a single SIGINT
+// to cancel just that turn and return to the prompt. It returns false when no
+// turn is active (or a turn is already cancelling), letting the caller exit.
+func HandleInterrupt() bool {
+	turnInterruptMu.Lock()
+	h := turnInterruptHandler
+	turnInterruptMu.Unlock()
+	return h != nil && h()
+}
+
+func registerTurnInterrupt(cancelTurn context.CancelFunc) func() {
+	var interrupted atomic.Bool
+	handler := func() bool {
+		if !interrupted.CompareAndSwap(false, true) {
+			return false
+		}
+		cancelTurn()
+		return true
+	}
+	turnInterruptMu.Lock()
+	prev := turnInterruptHandler
+	turnInterruptHandler = handler
+	turnInterruptMu.Unlock()
+	return func() {
+		turnInterruptMu.Lock()
+		turnInterruptHandler = prev
+		turnInterruptMu.Unlock()
+	}
 }
 
 type agentOnceJSON struct {
@@ -353,11 +392,51 @@ func (r *agentREPL) runInteractive(ctx context.Context, initialPrompt string) er
 }
 
 func (r *agentREPL) executeTurn(ctx context.Context, prompt string) error {
-	turn, err := r.hc.runTurn(ctx, r.sessionID, prompt, r.sandbox, r.ui)
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+	unregister := registerTurnInterrupt(cancelTurn)
+	defer unregister()
+
+	turn, err := r.hc.runTurn(turnCtx, r.sessionID, prompt, r.sandbox, r.ui)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			return r.recoverInterruptedTurn(ctx, turn)
+		}
 		return err
 	}
 	r.lastThoughts = turn.ThinkingBlocks
+	return nil
+}
+
+func (r *agentREPL) recoverInterruptedTurn(ctx context.Context, turn *agentTurnResult) error {
+	r.ui.StopSpinner()
+	if turn != nil && turn.StreamedText && r.out != nil {
+		fmt.Fprintln(r.out)
+	}
+	if !r.jsonOut && r.stderr != nil {
+		fmt.Fprintln(r.stderr)
+	}
+	if turn != nil && turn.PendingTool {
+		if err := r.rotateInterruptedSession(ctx); err != nil {
+			return err
+		}
+		r.ui.PrintStatusNote("Interrupted — started a fresh session; type your next message (Ctrl+C at prompt to exit).")
+		return nil
+	}
+	r.ui.PrintStatusNote("Interrupted — type a correction or follow-up (Ctrl+C at prompt to exit).")
+	return nil
+}
+
+func (r *agentREPL) rotateInterruptedSession(ctx context.Context) error {
+	if r.sessionID != "" {
+		_ = r.hc.deleteSession(r.sessionID)
+		r.sessionID = ""
+	}
+	newID, err := r.hc.createSession(ctx)
+	if err != nil {
+		return err
+	}
+	r.sessionID = newID
 	return nil
 }
 
@@ -906,10 +985,10 @@ func (hc *harnestClient) runTurn(ctx context.Context, sessionID, prompt string, 
 
 	state := newAgentTurnState(hc, sandbox, ui, turnStart)
 	if err := state.consumeInitialResponse(ctx, resp); err != nil {
-		return nil, err
+		return state.result(), err
 	}
 	if err := state.runClientToolContinuations(ctx); err != nil {
-		return nil, err
+		return state.result(), err
 	}
 	return state.result(), nil
 }
@@ -920,6 +999,8 @@ func (s *agentTurnState) result() *agentTurnResult {
 		Thinking:       strings.Join(s.allThinking, "\n\n"),
 		ThinkingBlocks: s.allThinking,
 		ToolCalls:      s.toolCalls,
+		PendingTool:    s.pending != nil,
+		StreamedText:   s.streamedToOut,
 	}
 }
 

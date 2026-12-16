@@ -18,6 +18,7 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -128,5 +129,90 @@ func TestOTLPHTTPAndAdminEndpoints(t *testing.T) {
 	}
 	if len(opsView.Operations) != 2 {
 		t.Fatalf("expected 2 observed operations, got %d", len(opsView.Operations))
+	}
+}
+
+func TestOTLPThreadKeyHeaderOptInHTTPAndGRPC(t *testing.T) {
+	makeReq := func(traceByte byte) *coltracepb.ExportTraceServiceRequest {
+		return &coltracepb.ExportTraceServiceRequest{
+			ResourceSpans: []*tracepb.ResourceSpans{{
+				Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
+					{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "checkout"}}},
+				}},
+				ScopeSpans: []*tracepb.ScopeSpans{{
+					Spans: []*tracepb.Span{
+						{TraceId: []byte{traceByte, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, SpanId: []byte{1, 1, 1, 1, 1, 1, 1, 1}, Name: "charge_card"},
+						{TraceId: []byte{traceByte, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, SpanId: []byte{2, 2, 2, 2, 2, 2, 2, 2}, Name: "SELECT 1"},
+					},
+				}},
+			}},
+		}
+	}
+
+	// 1. Default (thread_key_header unset): header is ignored and spans fall back to trace:<id>.
+	cfgDefault := config.Config{
+		Rows: []policy.OperationRule{
+			{Service: "checkout", Operation: "charge_card", Ticked: true, StepName: "payment_charged"},
+		},
+	}
+	compiledDefault, err := cfgDefault.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdDefault := &stubForwarder{}
+	srvDefault := NewServer(mapper.New(cfgDefault, compiledDefault, tally.NewStore(24)), tally.NewStore(24), fwdDefault, "test")
+
+	raw1, _ := proto.Marshal(makeReq(1))
+	httpReq1 := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewReader(raw1))
+	httpReq1.Header.Set("Content-Type", "application/x-protobuf")
+	httpReq1.Header.Set("X-Threadify-Thread-Key", "session:ignored")
+	w1 := httptest.NewRecorder()
+	srvDefault.HTTPHandler().ServeHTTP(w1, httpReq1)
+	if w1.Code != http.StatusOK || len(fwdDefault.steps) != 1 {
+		t.Fatalf("unexpected default HTTP result: code=%d steps=%+v", w1.Code, fwdDefault.steps)
+	}
+	if fwdDefault.steps[0].ThreadKey == "session:ignored" {
+		t.Fatalf("expected thread_key_header to be opt-in and ignored by default")
+	}
+
+	// 2. Opt-in use_thread_key_header enabled: X-Threadify-Thread-Key HTTP header and gRPC metadata merge separate traces.
+	cfgOptIn := config.Config{
+		UseThreadKeyHeader: true,
+		Rows: []policy.OperationRule{
+			{Service: "checkout", Operation: "charge_card", Ticked: true, StepName: "payment_charged"},
+		},
+	}
+	compiledOptIn, err := cfgOptIn.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdOptIn := &stubForwarder{}
+	srvOptIn := NewServer(mapper.New(cfgOptIn, compiledOptIn, tally.NewStore(24)), tally.NewStore(24), fwdOptIn, "test")
+
+	raw2, _ := proto.Marshal(makeReq(2))
+	httpReq2 := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewReader(raw2))
+	httpReq2.Header.Set("Content-Type", "application/x-protobuf")
+	httpReq2.Header.Set("X-Threadify-Thread-Key", "session:abc")
+	w2 := httptest.NewRecorder()
+	srvOptIn.HTTPHandler().ServeHTTP(w2, httpReq2)
+	if w2.Code != http.StatusOK || w2.Header().Get("X-Threadify-Filtered-Spans") != "1" {
+		t.Fatalf("unexpected opt-in HTTP result: code=%d filtered=%q", w2.Code, w2.Header().Get("X-Threadify-Filtered-Spans"))
+	}
+
+	grpcCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-threadify-thread-key", "session:abc"))
+	if _, err := srvOptIn.Export(grpcCtx, makeReq(3)); err != nil {
+		t.Fatalf("gRPC Export failed: %v", err)
+	}
+
+	if len(fwdOptIn.steps) != 2 || fwdOptIn.dropped != 2 {
+		t.Fatalf("expected 2 forwarded + 2 dropped spans, got steps=%d dropped=%d", len(fwdOptIn.steps), fwdOptIn.dropped)
+	}
+	for i, st := range fwdOptIn.steps {
+		if st.ThreadKey != "session:abc" {
+			t.Fatalf("step[%d] ThreadKey = %q, want session:abc", i, st.ThreadKey)
+		}
+		if st.CompleteThread {
+			t.Fatalf("step[%d] should not auto-complete when correlated by header", i)
+		}
 	}
 }

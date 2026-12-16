@@ -332,6 +332,10 @@ func TestPatchOpenInEditorAndInteractiveREPLCommands(t *testing.T) {
 			b, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "data: %s\n\n", b)
 		case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/client-tools/ct-code-1":
+			// Preview .patch in $TMPDIR must already be removed right after approval (before REPL exit).
+			for _, p := range openedPaths {
+				require.NoFileExists(t, p)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status":     "completed",
 				"outputText": "Done.",
@@ -650,5 +654,194 @@ func TestAgentAutoApproveMode(t *testing.T) {
 		require.Equal(t, "Applied automatically.", payload.Output)
 		require.Len(t, payload.Proposed, 1)
 		require.True(t, payload.Proposed[0].Written)
+	})
+}
+
+func TestAgentCtrlCInterruptsTurnAndAllowsFollowUp(t *testing.T) {
+	t.Run("Ctrl+C during SSE stream cancels only the turn and keeps the same session", func(t *testing.T) {
+		repo := t.TempDir()
+		var (
+			mu           sync.Mutex
+			turnCount    int
+			seenSessions []string
+			firstStarted = make(chan struct{})
+		)
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-keep-1"})
+			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-keep-1":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+				var body struct {
+					SessionID string `json:"sessionId"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				turnCount++
+				cur := turnCount
+				seenSessions = append(seenSessions, body.SessionID)
+				mu.Unlock()
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				if cur == 1 {
+					// Stream partial text then stall until client aborts the turn.
+					fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Working on wrong thing...\"}\n\n")
+					if flusher != nil {
+						flusher.Flush()
+					}
+					close(firstStarted)
+					<-r.Context().Done()
+					return
+				}
+				fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"completed\",\"outputText\":\"Corrected!\"}\n\n")
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		defer pr.Close()
+
+		out := newNotifyBuffer("Corrected!")
+		errOut := newNotifyBuffer("Interrupted")
+		done := make(chan error, 1)
+		go func() {
+			done <- Run(context.Background(), []string{"agent", "--dir", repo}, pr, out, errOut)
+		}()
+
+		// Send turn 1, wait until SSE stream is active, then trigger single SIGINT via HandleInterrupt.
+		_, _ = io.WriteString(pw, "do wrong thing\n")
+		select {
+		case <-firstStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first turn did not start streaming")
+		}
+		require.True(t, HandleInterrupt(), "first Ctrl+C during active turn should be absorbed")
+		require.False(t, HandleInterrupt(), "second Ctrl+C on same turn should NOT be absorbed")
+
+		select {
+		case <-errOut.matched:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected Interrupted notice, stderr=%q", errOut.String())
+		}
+
+		// At the idle prompt, HandleInterrupt returns false (would exit process).
+		require.False(t, HandleInterrupt())
+
+		// Send correction on the same live session, then exit cleanly.
+		_, _ = io.WriteString(pw, "actually do the right thing\n")
+		select {
+		case <-out.matched:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected follow-up completion, stdout=%q stderr=%q", out.String(), errOut.String())
+		}
+		_, _ = io.WriteString(pw, "/exit\n")
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("REPL did not exit after /exit")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{"sess-keep-1", "sess-keep-1"}, seenSessions)
+	})
+
+	t.Run("Ctrl+C during parked client tool rotates session and cleans temp patch", func(t *testing.T) {
+		repo := t.TempDir()
+		writeTestFile(t, repo, "src/pay.ts", "export function charge() { return true; }\n")
+
+		var (
+			mu          sync.Mutex
+			sessionSeq  int
+			deletedIDs  []string
+			seenSessIDs []string
+		)
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+				mu.Lock()
+				sessionSeq++
+				id := fmt.Sprintf("sess-rot-%d", sessionSeq)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/proxy/api/harnest/sessions/"):
+				mu.Lock()
+				deletedIDs = append(deletedIDs, strings.TrimPrefix(r.URL.Path, "/proxy/api/harnest/sessions/"))
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+				var body struct {
+					SessionID string `json:"sessionId"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				seenSessIDs = append(seenSessIDs, body.SessionID)
+				isFirst := len(seenSessIDs) == 1
+				mu.Unlock()
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				if isFirst {
+					ev := map[string]any{
+						"type":   "response.completed",
+						"status": "requires_action",
+						"requiredAction": map[string]any{
+							"type":      "client_tool",
+							"id":        "ct-parked-int",
+							"name":      "propose_code_change",
+							"arguments": payStepArgs("Wrap charge"),
+						},
+					}
+					b, _ := json.Marshal(ev)
+					fmt.Fprintf(w, "data: %s\n\n", b)
+					return
+				}
+				fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"completed\",\"outputText\":\"Fresh turn ok!\"}\n\n")
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		defer pr.Close()
+
+		out := newNotifyBuffer("Apply patch to src/pay.ts? [y/N/o/s]:")
+		errOut := newNotifyBuffer("started a fresh session")
+		done := make(chan error, 1)
+		go func() {
+			done <- Run(context.Background(), []string{"agent", "--dir", repo}, pr, out, errOut)
+		}()
+
+		_, _ = io.WriteString(pw, "wrap charge\n")
+		select {
+		case <-out.matched:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("did not reach apply prompt, out=%q", out.String())
+		}
+
+		require.True(t, HandleInterrupt())
+		select {
+		case <-errOut.matched:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected session rotation note, stderr=%q", errOut.String())
+		}
+
+		_, _ = io.WriteString(pw, "never mind, explain only\n/exit\n")
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("REPL did not finish cleanly")
+		}
+		require.Contains(t, out.String(), "Fresh turn ok!")
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{"sess-rot-1", "sess-rot-2"}, seenSessIDs)
+		require.Equal(t, []string{"sess-rot-1", "sess-rot-2"}, deletedIDs)
 	})
 }

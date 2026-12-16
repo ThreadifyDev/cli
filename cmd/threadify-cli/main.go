@@ -28,17 +28,24 @@ func main() {
 		caughtSig os.Signal
 	)
 	go func() {
-		select {
-		case sig := <-sigCh:
-			sigMu.Lock()
-			caughtSig = sig
-			sigMu.Unlock()
-			// Restore default signal behavior immediately so a second Ctrl+C
-			// force-exits even if graceful cleanup is still in flight.
-			signal.Stop(sigCh)
-			cancel()
-		case <-ctx.Done():
-			signal.Stop(sigCh)
+		for {
+			select {
+			case sig := <-sigCh:
+				if sig == syscall.SIGINT && cli.HandleInterrupt() {
+					continue
+				}
+				sigMu.Lock()
+				caughtSig = sig
+				sigMu.Unlock()
+				// Restore default signal behavior immediately so a second Ctrl+C
+				// force-exits even if graceful cleanup is still in flight.
+				signal.Stop(sigCh)
+				cancel()
+				return
+			case <-ctx.Done():
+				signal.Stop(sigCh)
+				return
+			}
 		}
 	}()
 

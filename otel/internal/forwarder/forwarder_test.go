@@ -1102,3 +1102,45 @@ func TestForwarderInvalidEngineURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestForwarderEagerConnectAndFailureStats(t *testing.T) {
+	eng := newFakeEngine("sk_good_key")
+	srv := eng.grpcServer()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+
+	url := "http://" + lis.Addr().String()
+
+	good := New(url, "sk_good_key")
+	if err := good.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect with valid key failed: %v", err)
+	}
+	st := good.Stats()
+	if !st.Connected || st.LastError != "" || st.ReceivedSpans != 0 {
+		t.Fatalf("unexpected stats after Connect: %+v", st)
+	}
+	if err := good.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if eng.activeSessions() != 0 {
+		t.Fatalf("expected session closed after Close, active=%d", eng.activeSessions())
+	}
+
+	bad := New(url, "sk_wrong_secret")
+	defer bad.Close()
+	err = bad.Connect(context.Background())
+	if err == nil {
+		t.Fatal("expected Connect error for wrong API key")
+	}
+	st = bad.Stats()
+	if st.Connected || st.LastError == "" {
+		t.Fatalf("expected disconnected with LastError populated, got %+v", st)
+	}
+	if strings.Contains(st.LastError, "sk_wrong_secret") {
+		t.Fatalf("LastError leaked raw API key: %q", st.LastError)
+	}
+}

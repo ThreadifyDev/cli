@@ -18,12 +18,15 @@ import (
 	"github.com/ThreadifyDev/cli/otel/internal/tally"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	MaxHTTPBodyBytes = 64 << 20 // 64 MiB
-	MaxSpansPerReq   = 10000
+	MaxHTTPBodyBytes         = 64 << 20 // 64 MiB
+	MaxSpansPerReq           = 10000
+	ThreadKeyHeaderName      = "X-Threadify-Thread-Key"
+	grpcThreadKeyMetadataKey = "x-threadify-thread-key"
 )
 
 // Forwarder abstracts step delivery for unit testing.
@@ -79,18 +82,9 @@ func (s *Server) Export(ctx context.Context, req *coltracepb.ExportTraceServiceR
 	if countSpans(req) > MaxSpansPerReq {
 		return nil, fmt.Errorf("request exceeds max %d spans", MaxSpansPerReq)
 	}
-	res := s.mapper.MapRequest(req)
+	res := s.mapper.MapRequestWithOptions(req, s.grpcRequestOptions(ctx))
 	s.forwarder.RecordDropped(res.DroppedSpans)
-	if len(res.Steps) > 0 {
-		if err := s.forwarder.ForwardBatch(ctx, res.Steps); err != nil {
-			return &coltracepb.ExportTraceServiceResponse{
-				PartialSuccess: &coltracepb.ExportTracePartialSuccess{
-					ErrorMessage: err.Error(),
-				},
-			}, nil
-		}
-	}
-	return &coltracepb.ExportTraceServiceResponse{}, nil
+	return s.forwardSteps(ctx, res.Steps), nil
 }
 
 // RegisterGRPC attaches the OTLP TraceService to a gRPC server.
@@ -109,24 +103,9 @@ func (s *Server) handleOTLPHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var reader io.Reader = io.LimitReader(r.Body, MaxHTTPBodyBytes+1)
-	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
-		gz, err := gzip.NewReader(reader)
-		if err != nil {
-			http.Error(w, "invalid gzip body", http.StatusBadRequest)
-			return
-		}
-		defer gz.Close()
-		reader = io.LimitReader(gz, MaxHTTPBodyBytes+1)
-	}
-
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		http.Error(w, "failed to read request body", http.StatusBadRequest)
-		return
-	}
-	if len(body) > MaxHTTPBodyBytes {
-		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+	body, errStatus, errMsg := readOTLPHTTPBody(r)
+	if errStatus != 0 {
+		http.Error(w, errMsg, errStatus)
 		return
 	}
 
@@ -140,19 +119,11 @@ func (s *Server) handleOTLPHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := s.mapper.MapRequest(&req)
+	res := s.mapper.MapRequestWithOptions(&req, s.httpRequestOptions(r))
 	s.forwarder.RecordDropped(res.DroppedSpans)
 	w.Header().Set("X-Threadify-Filtered-Spans", strconv.Itoa(res.DroppedSpans))
 
-	resp := &coltracepb.ExportTraceServiceResponse{}
-	if len(res.Steps) > 0 {
-		if err := s.forwarder.ForwardBatch(r.Context(), res.Steps); err != nil {
-			resp.PartialSuccess = &coltracepb.ExportTracePartialSuccess{
-				ErrorMessage: err.Error(),
-			}
-		}
-	}
-
+	resp := s.forwardSteps(r.Context(), res.Steps)
 	out, err := proto.Marshal(resp)
 	if err != nil {
 		http.Error(w, "failed to encode OTLP response", http.StatusInternalServerError)
@@ -161,6 +132,63 @@ func (s *Server) handleOTLPHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
+}
+
+func (s *Server) httpRequestOptions(r *http.Request) mapper.RequestOptions {
+	if !s.mapper.UseThreadKeyHeader() {
+		return mapper.RequestOptions{}
+	}
+	return mapper.RequestOptions{HeaderThreadKey: r.Header.Get(ThreadKeyHeaderName)}
+}
+
+func (s *Server) grpcRequestOptions(ctx context.Context) mapper.RequestOptions {
+	if !s.mapper.UseThreadKeyHeader() {
+		return mapper.RequestOptions{}
+	}
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return mapper.RequestOptions{}
+	}
+	for _, v := range md.Get(grpcThreadKeyMetadataKey) {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return mapper.RequestOptions{HeaderThreadKey: trimmed}
+		}
+	}
+	return mapper.RequestOptions{}
+}
+
+func readOTLPHTTPBody(r *http.Request) ([]byte, int, string) {
+	var reader io.Reader = io.LimitReader(r.Body, MaxHTTPBodyBytes+1)
+	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+		gz, err := gzip.NewReader(reader)
+		if err != nil {
+			return nil, http.StatusBadRequest, "invalid gzip body"
+		}
+		defer gz.Close()
+		reader = io.LimitReader(gz, MaxHTTPBodyBytes+1)
+	}
+
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, http.StatusBadRequest, "failed to read request body"
+	}
+	if len(body) > MaxHTTPBodyBytes {
+		return nil, http.StatusRequestEntityTooLarge, "request body too large"
+	}
+	return body, 0, ""
+}
+
+func (s *Server) forwardSteps(ctx context.Context, steps []mapper.MappedStep) *coltracepb.ExportTraceServiceResponse {
+	resp := &coltracepb.ExportTraceServiceResponse{}
+	if len(steps) == 0 {
+		return resp
+	}
+	if err := s.forwarder.ForwardBatch(ctx, steps); err != nil {
+		resp.PartialSuccess = &coltracepb.ExportTracePartialSuccess{
+			ErrorMessage: err.Error(),
+		}
+	}
+	return resp
 }
 
 func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
@@ -228,59 +256,19 @@ func countSpans(req *coltracepb.ExportTraceServiceRequest) int {
 func (s *Server) ListenAndServe(ctx context.Context, grpcAddr, httpAddr, adminAddr string, logf func(string, ...any)) error {
 	errCh := make(chan error, 3)
 
-	var grpcSrv *grpc.Server
-	if grpcAddr != "" {
-		ln, err := net.Listen("tcp", grpcAddr)
-		if err != nil {
-			return fmt.Errorf("listen OTLP/gRPC on %s: %w", grpcAddr, err)
-		}
-		grpcSrv = grpc.NewServer(grpc.MaxRecvMsgSize(MaxHTTPBodyBytes))
-		s.RegisterGRPC(grpcSrv)
-		logf("OTLP/gRPC listening on %s", ln.Addr().String())
-		go func() {
-			if err := grpcSrv.Serve(ln); err != nil {
-				errCh <- fmt.Errorf("OTLP/gRPC server: %w", err)
-			}
-		}()
+	grpcSrv, err := s.startGRPCListener(grpcAddr, errCh, logf)
+	if err != nil {
+		return err
 	}
-
-	var httpSrv *http.Server
-	if httpAddr != "" {
-		ln, err := net.Listen("tcp", httpAddr)
-		if err != nil {
-			if grpcSrv != nil {
-				grpcSrv.Stop()
-			}
-			return fmt.Errorf("listen OTLP/HTTP on %s: %w", httpAddr, err)
-		}
-		httpSrv = &http.Server{Handler: s.HTTPHandler(), ReadHeaderTimeout: 10 * time.Second}
-		logf("OTLP/HTTP listening on %s (/v1/traces)", ln.Addr().String())
-		go func() {
-			if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				errCh <- fmt.Errorf("OTLP/HTTP server: %w", err)
-			}
-		}()
+	httpSrv, err := startHTTPListener(httpAddr, "OTLP/HTTP", "OTLP/HTTP server", "OTLP/HTTP listening on %s (/v1/traces)", s.HTTPHandler(), errCh, logf)
+	if err != nil {
+		stopServersNow(grpcSrv)
+		return err
 	}
-
-	var adminSrv *http.Server
-	if adminAddr != "" {
-		ln, err := net.Listen("tcp", adminAddr)
-		if err != nil {
-			if grpcSrv != nil {
-				grpcSrv.Stop()
-			}
-			if httpSrv != nil {
-				_ = httpSrv.Close()
-			}
-			return fmt.Errorf("listen admin API on %s: %w", adminAddr, err)
-		}
-		adminSrv = &http.Server{Handler: s.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
-		logf("Admin API listening on http://%s (/status, /operations)", ln.Addr().String())
-		go func() {
-			if err := adminSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				errCh <- fmt.Errorf("admin server: %w", err)
-			}
-		}()
+	adminSrv, err := startHTTPListener(adminAddr, "admin API", "admin server", "Admin API listening on http://%s (/status, /operations)", s.AdminHandler(), errCh, logf)
+	if err != nil {
+		stopServersNow(grpcSrv, httpSrv)
+		return err
 	}
 
 	var runErr error
@@ -289,16 +277,67 @@ func (s *Server) ListenAndServe(ctx context.Context, grpcAddr, httpAddr, adminAd
 	case runErr = <-errCh:
 	}
 
+	shutdownServers(grpcSrv, httpSrv, adminSrv)
+	return runErr
+}
+
+func (s *Server) startGRPCListener(addr string, errCh chan<- error, logf func(string, ...any)) (*grpc.Server, error) {
+	if addr == "" {
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen OTLP/gRPC on %s: %w", addr, err)
+	}
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(MaxHTTPBodyBytes))
+	s.RegisterGRPC(srv)
+	logf("OTLP/gRPC listening on %s", ln.Addr().String())
+	go func() {
+		if err := srv.Serve(ln); err != nil {
+			errCh <- fmt.Errorf("OTLP/gRPC server: %w", err)
+		}
+	}()
+	return srv, nil
+}
+
+func startHTTPListener(addr, listenLabel, serveLabel, logFormat string, handler http.Handler, errCh chan<- error, logf func(string, ...any)) (*http.Server, error) {
+	if addr == "" {
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen %s on %s: %w", listenLabel, addr, err)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	logf(logFormat, ln.Addr().String())
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			errCh <- fmt.Errorf("%s: %w", serveLabel, err)
+		}
+	}()
+	return srv, nil
+}
+
+func stopServersNow(grpcSrv *grpc.Server, httpSrvs ...*http.Server) {
+	if grpcSrv != nil {
+		grpcSrv.Stop()
+	}
+	for _, srv := range httpSrvs {
+		if srv != nil {
+			_ = srv.Close()
+		}
+	}
+}
+
+func shutdownServers(grpcSrv *grpc.Server, httpSrvs ...*http.Server) {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if httpSrv != nil {
-		_ = httpSrv.Shutdown(shutdownCtx)
-	}
-	if adminSrv != nil {
-		_ = adminSrv.Shutdown(shutdownCtx)
+	for _, srv := range httpSrvs {
+		if srv != nil {
+			_ = srv.Shutdown(shutdownCtx)
+		}
 	}
 	if grpcSrv != nil {
 		grpcSrv.GracefulStop()
 	}
-	return runErr
 }

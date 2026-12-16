@@ -38,6 +38,18 @@ func TestFormatThreadKey(t *testing.T) {
 	require.Equal(t, "correlation_key:xyz", FormatThreadKey("correlation_key", "xyz"))
 	require.Equal(t, "", FormatThreadKey("order.id", ""))
 	require.Equal(t, "", FormatThreadKey("", "123"))
+
+	// Named prefix normalizes different attribute names into one canonical prefix.
+	require.Equal(t, "order:12345", FormatThreadKeyWithName("order", "app.order_id", "12345"))
+	require.Equal(t, "order:12345", FormatThreadKeyWithName("", "order.id", "12345"))
+	require.Equal(t, "", FormatThreadKeyWithName("order", "order.id", ""))
+
+	// Header formatting uses verbatim value without name, and prefixes once with name.
+	require.Equal(t, "sess-42", FormatHeaderThreadKey("", "  sess-42  "))
+	require.Equal(t, "order:12345", FormatHeaderThreadKey("order", "12345"))
+	require.Equal(t, "order:12345", FormatHeaderThreadKey("order", "order:12345"))
+	require.Equal(t, "", FormatHeaderThreadKey("order", ""))
+	require.Equal(t, "", FormatHeaderThreadKey("order", "bad\nvalue"))
 }
 
 func TestCompiledTeamPolicyPrecedence(t *testing.T) {
@@ -203,4 +215,68 @@ func TestBuildTeamOperationsViewAndRulebookWarnings(t *testing.T) {
 		}
 	}
 	require.Equal(t, 98.0, orderIDAttr.Percent)
+}
+
+func TestRowWildcardAndRegexPatterns(t *testing.T) {
+	cfg := TeamConfig{
+		Rows: []OperationRule{
+			{Service: "sample-customer-agent", Operation: "chat *", Ticked: true, StepName: "llm_call", ThreadKeyAttribute: "session.id", Rulebook: "sample-customer-agent"},
+			{Service: "sample-customer-agent", Operation: "execute_tool *", Ticked: true, StepName: "tool_call", ThreadKeyAttribute: "session.id", Rulebook: "sample-customer-agent"},
+			{Service: "sample-customer-agent", Operation: "execute_tool internal_ping", Ticked: false},
+			{Service: "sample-customer-agent", Operation: `regex:^generate_content\s+`, Ticked: true, StepName: "llm_call", ThreadKeyAttribute: "session.id"},
+		},
+	}
+	p, err := CompileTeamPolicy(cfg)
+	require.NoError(t, err)
+
+	// Trailing wildcard matches and carries step_name, thread_key_attribute, and rulebook.
+	dChat := p.Evaluate("sample-customer-agent", "chat gpt-4o", false)
+	require.True(t, dChat.Capture)
+	require.True(t, dChat.ExplicitRow)
+	require.Equal(t, "llm_call", dChat.StepName)
+	require.Equal(t, "session.id", dChat.ThreadKeyAttribute)
+	require.Equal(t, "sample-customer-agent", dChat.Rulebook)
+
+	// Service scoping still holds.
+	require.False(t, p.Evaluate("other-service", "chat gpt-4o", false).Capture)
+
+	// Exact row wins over wildcard row (allowing specific tools to be unticked).
+	dExact := p.Evaluate("sample-customer-agent", "execute_tool internal_ping", false)
+	require.False(t, dExact.Capture)
+	require.True(t, dExact.ExplicitRow)
+
+	dTool := p.Evaluate("sample-customer-agent", "execute_tool lookup_order", false)
+	require.True(t, dTool.Capture)
+	require.Equal(t, "tool_call", dTool.StepName)
+
+	// Regex row matches.
+	dRegex := p.Evaluate("sample-customer-agent", "generate_content gemini-2.5", false)
+	require.True(t, dRegex.Capture)
+	require.Equal(t, "llm_call", dRegex.StepName)
+
+	// Operations view surfaces inherited step_name and thread_key_attribute for matched observed spans.
+	view := BuildTeamOperationsView(cfg, []ObservedOperation{
+		{Service: "sample-customer-agent", Operation: "chat gpt-4o", SpanCount: 3, TraceCount: 1},
+	}, nil, 24, time.Now())
+	var seenChat *OperationView
+	for i := range view.Operations {
+		if view.Operations[i].Operation == "chat gpt-4o" {
+			seenChat = &view.Operations[i]
+		}
+	}
+	require.NotNil(t, seenChat)
+	require.True(t, seenChat.Ticked)
+	require.Equal(t, "llm_call", seenChat.StepName)
+	require.Equal(t, "session.id", seenChat.ThreadKeyAttribute)
+
+	// Invalid wildcard (mid-string *) or bad regex is rejected by validation/compile.
+	_, err = CompileTeamPolicy(TeamConfig{
+		Rows: []OperationRule{{Service: "svc", Operation: "chat * foo", Ticked: true}},
+	})
+	require.ErrorContains(t, err, "trailing *")
+
+	_, err = CompileTeamPolicy(TeamConfig{
+		Rows: []OperationRule{{Service: "svc", Operation: "regex:[unclosed", Ticked: true}},
+	})
+	require.ErrorContains(t, err, "invalid regex")
 }
