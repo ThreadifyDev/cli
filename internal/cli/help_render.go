@@ -25,6 +25,7 @@ Get started
   skills      Teach your coding agent to use Threadify
 
 Build
+  agent       Inspect a repo and draft rulebooks with the Threadify agent
   rule        Write, backtest and ship rulebooks
   job         Hosted jobs your rules can trigger
   profile     Define entity profiles
@@ -57,6 +58,7 @@ var groupSummaries = map[string]string{
 	"whoami":    "Show who you're signed in as",
 	"logout":    "Remove the saved login",
 	"skills":    "Teach your coding agent to use Threadify",
+	"agent":     "Inspect a repo and draft rulebooks with the Threadify agent",
 	"threads":   "Find, inspect, verify and close threads",
 	"profiles":  "Look up entity profile records",
 	"graphql":   "Run a GraphQL query against the Engine",
@@ -235,6 +237,8 @@ func runHelp(args []string, out io.Writer) (handled bool, rewritten []string, er
 	switch args[0] {
 	case "all":
 		return true, nil, writeReference(out)
+	case "agent":
+		return true, nil, writeWrappedHelp(out, agentHelp)
 	case "rule", "profile", "job", "webhook", "ai", "otel", "teams":
 		// These groups print their own help when called without a subcommand.
 		return false, []string{args[0]}, nil

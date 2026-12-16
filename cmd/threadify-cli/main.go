@@ -3,10 +3,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/ThreadifyDev/cli/internal/cli"
@@ -16,9 +18,42 @@ var version = "dev"
 var commit = "unknown"
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	var (
+		sigMu     sync.Mutex
+		caughtSig os.Signal
+	)
+	go func() {
+		select {
+		case sig := <-sigCh:
+			sigMu.Lock()
+			caughtSig = sig
+			sigMu.Unlock()
+			// Restore default signal behavior immediately so a second Ctrl+C
+			// force-exits even if graceful cleanup is still in flight.
+			signal.Stop(sigCh)
+			cancel()
+		case <-ctx.Done():
+			signal.Stop(sigCh)
+		}
+	}()
+
+	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	signal.Stop(sigCh)
+	if err != nil {
+		sigMu.Lock()
+		sig := caughtSig
+		sigMu.Unlock()
+		if sig != nil && errors.Is(err, context.Canceled) {
+			if sig == syscall.SIGTERM {
+				os.Exit(143)
+			}
+			os.Exit(130)
+		}
 		fmt.Fprintln(os.Stderr, cli.DescribeError(err))
 		os.Exit(1)
 	}

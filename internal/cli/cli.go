@@ -26,6 +26,7 @@ const help = `Threadify management CLI
   threadify config get api-url
   threadify config show                     Show config with the key redacted
   threadify skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
+  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--model ID] [--thinking] [--once] [--yes] [--json]
   threadify rule init <name> [--dir threadify/rulebooks] [--json]
   threadify rule setup [--dir .] [--json]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
@@ -126,6 +127,9 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	group := args[0]
 	action := ""
 	rest := args[1:]
+	if group == "agent" {
+		return runAgentCommand(ctx, rest, in, out, stderr)
+	}
 	if group == "rule" {
 		if len(rest) == 0 {
 			return runRuleCommand(ctx, "help", nil, in, out, stderr)
