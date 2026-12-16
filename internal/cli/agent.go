@@ -166,7 +166,7 @@ type agentOnceJSON struct {
 
 func isLocalClientTool(name string) bool {
 	switch name {
-	case "repo_list_files", "repo_search", "repo_read_file", "read_pdf", "ask_question", "test_rulebook_draft", "propose_rulebook", "propose_code_change":
+	case "repo_list_files", "repo_search", "repo_read_file", "read_pdf", "fetch_url", "ask_question", "test_rulebook_draft", "propose_rulebook", "propose_code_change":
 		return true
 	default:
 		return false
@@ -577,6 +577,7 @@ func (r *agentREPL) resetSession(ctx context.Context) error {
 	oldID := r.sessionID
 	r.sessionID = ""
 	r.lastThoughts = nil
+	r.sandbox.clearUserURLs()
 	r.cleanupSession(ctx, oldID)
 	r.ui.StartSpinner("Starting fresh session...")
 	newID, err := r.hc.createSession(ctx)
@@ -1007,6 +1008,9 @@ func (hc *harnestClient) startTurnRequest(ctx context.Context, sessionID, prompt
 func (hc *harnestClient) runTurn(ctx context.Context, sessionID, prompt string, sandbox *repoSandbox, ui *agentUI) (*agentTurnResult, error) {
 	if ui == nil {
 		ui = newAgentUI(nil, nil, false, false)
+	}
+	if sandbox != nil {
+		sandbox.recordUserURLs(prompt)
 	}
 	turnStart := time.Now()
 	defer ui.StopSpinner()

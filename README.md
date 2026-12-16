@@ -103,7 +103,9 @@ retry. Manually configured API keys are not revoked by logout. Ambient
 
 Starts an interactive REPL—or runs a single-shot prompt with `--once`—against
 the Engine's AI assistant using read-only local repository tools (including
-Mermaid, BPMN, and PDF inspection/search). Proposed `.rulebook.ts` files are
+Mermaid, BPMN, and PDF inspection/search, plus read-only local HTTP `GET` via
+`fetch_url` for exact `http://`/`https://` URLs you include in your own
+messages). Proposed `.rulebook.ts` files are
 compiled locally via embedded `esbuild` before writing, and scoped Threadify
 instrumentation or code changes are produced as standard `git apply`-compatible
 `.patch` files you can preview, open in your editor (`o`), save (`s`), apply

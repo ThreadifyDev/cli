@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -114,6 +115,8 @@ type repoSandbox struct {
 	rulebooksRel string
 	skills       []mountedSkill
 	docs         []mountedSkill
+	userURLs     map[string]string
+	fetchHTTPClient *http.Client
 
 	client     *client
 	reader     *bufio.Reader
@@ -850,15 +853,31 @@ func (s *repoSandbox) execute(ctx context.Context, name string, args map[string]
 	if args == nil {
 		args = map[string]any{}
 	}
+	if res, ok := s.executeReadTool(ctx, name, args); ok {
+		return res
+	}
+	return s.executeActionTool(ctx, name, args)
+}
+
+func (s *repoSandbox) executeReadTool(ctx context.Context, name string, args map[string]any) (map[string]any, bool) {
 	switch name {
 	case "repo_list_files":
-		return s.toolListFiles(args)
+		return s.toolListFiles(args), true
 	case "repo_search":
-		return s.toolSearch(args)
+		return s.toolSearch(args), true
 	case "repo_read_file":
-		return s.toolReadFile(args)
+		return s.toolReadFile(args), true
 	case "read_pdf":
-		return s.toolReadPDF(args)
+		return s.toolReadPDF(args), true
+	case "fetch_url":
+		return s.toolFetchURL(ctx, args), true
+	default:
+		return nil, false
+	}
+}
+
+func (s *repoSandbox) executeActionTool(ctx context.Context, name string, args map[string]any) map[string]any {
+	switch name {
 	case "ask_question":
 		return s.toolAskQuestion(ctx, args)
 	case "test_rulebook_draft":
@@ -1709,6 +1728,7 @@ func (s *repoSandbox) toolAskQuestion(ctx context.Context, args map[string]any) 
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
+	s.recordUserURLs(raw)
 	if multiple {
 		return map[string]any{"ok": true, "answer": parseMultipleQuestionAnswers(raw, options)}
 	}
