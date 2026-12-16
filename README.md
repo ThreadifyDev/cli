@@ -6,6 +6,7 @@ Engine, PostgreSQL or NATS.
 
 - [Install](#install)
 - [Connect and sign in](#connect-and-sign-in)
+- [AI Agent (`threadify agent`)](#ai-agent-threadify-agent)
 - [Code rulebooks](#code-rulebooks)
 - [Coding-agent skill](#coding-agent-skill)
 - [Automation and configuration](#automation-and-configuration)
@@ -98,6 +99,47 @@ URL/key overrides. It retains local state on a failed revocation so you can
 retry. Manually configured API keys are not revoked by logout. Ambient
 `THREADIFY_API_KEY` credentials remain available after logout.
 
+## AI Agent (`threadify agent`)
+
+Starts an interactive REPL—or runs a single-shot prompt with `--once`—against
+the Engine's AI assistant using read-only local repository tools (including
+Mermaid, BPMN, and PDF inspection/search). Proposed `.rulebook.ts` files are
+compiled locally via embedded `esbuild` before writing, and scoped Threadify
+instrumentation or code changes are produced as standard `git apply`-compatible
+`.patch` files you can preview, open in your editor (`o`), save (`s`), apply
+(`y`), decline (`n`), or revert with `/undo` (without `git`, confirmed changes
+are written directly). Ephemeral agent sessions are deleted automatically when
+the CLI exits.
+
+```sh
+# Interactive REPL
+threadify agent
+threadify agent "Draft a rulebook for checkout.ts" --doc ./docs/checkout.bpmn --skill ./skills/compliance
+
+# Single-shot & non-interactive
+threadify agent --once "Audit payment steps against threadify/rulebooks/payments.rulebook.ts"
+cat prompt.txt | threadify agent --once --json
+threadify agent --auto "Add threadify.step_name spans to orders.ts"
+```
+
+| Flag | Default / Env | Behavior |
+| --- | --- | --- |
+| `--dir PATH` | Git root or current directory | Repository root exposed to read-only local tools. |
+| `--rulebooks-dir PATH` | `threadify/rulebooks` | Output directory for proposed `.rulebook.ts` files. |
+| `--skill PATH` | — | Mounts a read-only external skill directory or file at `@skills/<name>` (repeatable). |
+| `--doc PATH` | — | Mounts a read-only doc directory or file (PDF, BPMN, Mermaid, Markdown) at `@docs/<name>` (repeatable). |
+| `--model ID` | `THREADIFY_CLI_AGENT_MODEL` → `THREADIFY_AGENT_MODEL` | Overrides the model for CLI agent turns (otherwise uses the Engine's `ai.gateway.cli_model` / `model`). |
+| `--thinking` | `false` | Expands full agent reasoning blocks live instead of collapsing them. |
+| `--once` | `false` | Runs a single prompt (from positional arguments or piped stdin) and exits. |
+| `--yes`, `-y` | `false` | Applies valid proposed rulebooks and code changes without prompting. |
+| `--auto` | `false` | Runs one clear task non-interactively: implies `--once --yes` and disables `ask_question`. |
+| `--json` | `false` | Emits structured JSON output (only valid with `--once` or `--auto`). |
+
+Interactive slash commands: `/thoughts`, `/thinking`, `/changes` (`/patches`),
+`/undo`, `/patch save [PATH]`, `/clear`, `/help`, `/exit` (`/quit`). Requires an
+Engine running with `--with-agent` (or an external `ai.agent.url`); uses a `5m`
+default `--timeout`.
+
 ## Code rulebooks
 
 Manage TypeScript rulebooks directly from your repo without Node.js (TypeScript
@@ -145,11 +187,6 @@ the main command, and setup notices stay silent unless you pass `--verbose`
 (they go to stderr, so `--json` output stays valid).
 Use `threadify rule setup` only to refresh the types explicitly; it preserves
 your existing editor config.
-
-In the dashboard, **Rulebooks → Write code** opens the TypeScript draft editor
-with an empty starter, an example, and file import. Copy the code into your repo
-and sync it with the CLI. Browser drafts are not saved to the Engine and are lost
-on reload.
 
 ## Hosted jobs
 
