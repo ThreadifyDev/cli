@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
@@ -1786,6 +1785,9 @@ func backtestSkippedResult(rbName string, rules []string, reason string) map[str
 }
 
 func formatDraftTestSummary(rbFile string, resp backtestRespDTO) string {
+	if resp.ThreadsEvaluated == 0 {
+		return rbFile + " (compiled, no threads matched)"
+	}
 	if resp.NewViolations > 0 {
 		return fmt.Sprintf("%s (compiled, %s, %s)", rbFile, countOf(resp.ThreadsEvaluated, "thread"), countOf(resp.NewViolations, "new violation"))
 	}
@@ -1825,14 +1827,38 @@ func buildDraftTestResult(rbName string, rules []string, resp backtestRespDTO) m
 	return result
 }
 
-func (s *repoSandbox) buildBacktestInput(compiled compiledRulebook, rbName string, sinceTime time.Time, limit int) map[string]any {
-	selectors := map[string]any{
-		"limit": limit,
-		"since": sinceTime.Format(time.RFC3339),
+// draftBacktestSelectors picks the threads a draft is tested against. Without a
+// filter it uses the draft's own rulebook name, as `rule test` does. A new
+// rulebook has no threads of its own, so the agent can select by step, refs or
+// tag, or pass rulebook "*" for every rulebook.
+func draftBacktestSelectors(args map[string]any, rbName, since string) (map[string]any, error) {
+	opts := ruleTestOpts{
+		Rulebook: strings.TrimSpace(argString(args, "rulebook")),
+		Refs:     argStringSlice(args, "refs"),
+		Step:     strings.TrimSpace(argString(args, "step")),
+		Tag:      strings.TrimSpace(argString(args, "tag")),
+		Since:    since,
+		Limit:    argIntClamped(args, "limit", defaultDraftTestLim, 1, maxDraftTestLimit),
 	}
-	if rbName != "" {
-		selectors["rulebook"] = rbName
+	if opts.Rulebook == "" && len(opts.Refs) == 0 && opts.Step == "" && opts.Tag == "" {
+		opts.Rulebook = rbName
 	}
+	selectors, err := ruleBuildTestSelectors(opts)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range selectors {
+		if value == "" {
+			delete(selectors, key)
+		}
+	}
+	if len(opts.Refs) == 0 {
+		delete(selectors, "refs")
+	}
+	return selectors, nil
+}
+
+func (s *repoSandbox) buildBacktestInput(compiled compiledRulebook, selectors map[string]any) map[string]any {
 	input := map[string]any{
 		"compiled":  compiled.Compiled,
 		"source":    compiled.Source,
@@ -1851,7 +1877,6 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 	if since == "" {
 		since = "7d"
 	}
-	limit := argIntClamped(args, "limit", defaultDraftTestLim, 1, maxDraftTestLimit)
 
 	if err := validateRulebookSource(source); err != nil {
 		return map[string]any{"ok": false, "compiled": false, "error": err.Error()}
@@ -1878,7 +1903,7 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 		return backtestSkippedResult(rbName, rules, "no Engine client configured")
 	}
 
-	sinceTime, err := parseSinceFlag(since, time.Now().UTC())
+	selectors, err := draftBacktestSelectors(args, rbName, since)
 	if err != nil {
 		ui.PrintLocalTool("test", fmt.Sprintf("%s (%s)", rbFile, truncateRunes(err.Error(), 48)), false)
 		return map[string]any{
@@ -1890,15 +1915,19 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 		}
 	}
 
-	input := s.buildBacktestInput(compiled, rbName, sinceTime, limit)
-	resp, err := s.client.rulebookTest(ctx, input)
+	resp, err := s.client.rulebookTest(ctx, s.buildBacktestInput(compiled, selectors))
 	if err != nil {
 		ui.PrintLocalTool("test", rbFile+" (compiled, backtest skipped)", true)
 		return backtestSkippedResult(rbName, rules, redact(err.Error(), s.client.key))
 	}
 
 	ui.PrintLocalTool("test", formatDraftTestSummary(rbFile, resp), true)
-	return buildDraftTestResult(rbName, rules, resp)
+	result := buildDraftTestResult(rbName, rules, resp)
+	result["selectors"] = selectors
+	if resp.ThreadsEvaluated == 0 {
+		result["note"] = "No threads matched these selectors, so the draft compiled but was not tested. This is not a pass."
+	}
+	return result
 }
 
 func (s *repoSandbox) localRulebookOverrides(imports []rulebookImportSpec) []map[string]any {

@@ -775,6 +775,81 @@ func TestAgentToolLimitsAndDraftBacktestFallback(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 }
 
+func TestDraftBacktestSelectsThreads(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want map[string]any
+	}{
+		{"own rulebook by default", nil, map[string]any{"rulebook": "refunds"}},
+		{"step alone spans rulebooks", map[string]any{"step": "issue_refund"}, map[string]any{"step": "issue_refund"}},
+		{"every rulebook", map[string]any{"rulebook": "*"}, map[string]any{"rulebook": "*"}},
+		{"combined filters", map[string]any{"rulebook": "orders", "refs": []any{"order_id=123"}, "tag": "eu"}, map[string]any{
+			"rulebook": "orders", "tag": "eu", "refs": []any{map[string]any{"key": "order_id", "value": "123"}},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, result := runDraftBacktest(t, tc.args, 3)
+			require.NotEmpty(t, got["since"])
+			require.Equal(t, float64(defaultDraftTestLim), got["limit"])
+			delete(got, "since")
+			delete(got, "limit")
+			require.Equal(t, tc.want, got)
+			require.Equal(t, 3, result["threads_tested"])
+			require.NotContains(t, result, "note")
+			require.NotEmpty(t, result["selectors"])
+		})
+	}
+
+	t.Run("no matching threads is not a pass", func(t *testing.T) {
+		_, result := runDraftBacktest(t, map[string]any{"step": "unknown"}, 0)
+		require.Equal(t, 0, result["threads_tested"])
+		require.Contains(t, result["note"], "not a pass")
+	})
+
+	t.Run("invalid reference is rejected before the Engine is called", func(t *testing.T) {
+		got, result := runDraftBacktest(t, map[string]any{"refs": []any{"order_id"}}, 3)
+		require.Nil(t, got)
+		require.Equal(t, false, result["ok"])
+		require.Equal(t, true, result["compiled"])
+		require.Contains(t, result["error"], "key=value")
+	})
+}
+
+// runDraftBacktest runs test_rulebook_draft and returns the selectors the Engine received.
+func runDraftBacktest(t *testing.T, args map[string]any, threads int) (map[string]any, map[string]any) {
+	t.Helper()
+	var selectors map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables struct {
+				Input struct {
+					Selectors map[string]any `json:"selectors"`
+				} `json:"input"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		selectors = body.Variables.Input.Selectors
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"rulebookTest": map[string]any{"rulebook": "refunds", "threadsEvaluated": threads, "wouldPass": threads},
+		}})
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	c := client{base: srv.URL, key: "test-key", timeout: 5 * time.Second}
+	sb, err := newRepoSandbox(t.TempDir(), defaultRulebooksDir, &c, nil, &out, &errOut, false, false)
+	require.NoError(t, err)
+
+	input := map[string]any{"name": "refunds", "source": sampleRefundsTS}
+	for key, value := range args {
+		input[key] = value
+	}
+	result := sb.execute(context.Background(), "test_rulebook_draft", input)
+	return selectors, result
+}
+
 func TestAgentContinuationLimitAndEOFExit(t *testing.T) {
 	repo := t.TempDir()
 	writeTestFile(t, repo, "src/a.ts", "export const a = 1;\n")
