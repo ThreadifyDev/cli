@@ -40,7 +40,7 @@ Config defaults to threadify-otel.toml (with optional include globs) or the
 threadify/otel/ directory. --config accepts one TOML file or directory.
 Credentials fall back to ~/.config/threadify/cli.yaml (from "threadify login") or
 THREADIFY_API_URL + THREADIFY_API_KEY environment variables.
-Send SIGHUP while running to hot-reload the TOML config(s).
+TOML config changes reload automatically on save (SIGHUP also triggers reload).
 `
 
 type silentError struct{ err error }
@@ -448,26 +448,54 @@ func writeTestResult(res connectionTestResult, connErr error, asJSON bool, out i
 	return nil
 }
 
-func watchConfigReload(ctx context.Context, cfgPath string, spanMapper *mapper.Mapper, errOut io.Writer) {
+const defaultConfigPollInterval = 2 * time.Second
+
+func reloadConfig(cfgPath string, spanMapper *mapper.Mapper, errOut io.Writer) ([]string, bool) {
+	newCfg, newCompiled, ok, err := loadOptionalConfig(cfgPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(errOut, "[threadify-otel] Config reload failed (keeping previous policy): %v\n", err)
+		return nil, false
+	}
+	spanMapper.UpdatePolicy(newCfg, newCompiled)
+	if ok {
+		_, _ = fmt.Fprintf(errOut, "[threadify-otel] Reloaded %d config file(s) (%d rows)\n", len(newCfg.LoadedFiles), len(newCfg.Rows))
+	} else {
+		_, _ = fmt.Fprintf(errOut, "[threadify-otel] Reloaded default-deny config (no config files found)\n")
+	}
+	return newCfg.Include, true
+}
+
+func watchConfigReload(ctx context.Context, cfgPath string, initialIncludes []string, pollInterval time.Duration, spanMapper *mapper.Mapper, errOut io.Writer) {
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
+	if pollInterval <= 0 {
+		pollInterval = defaultConfigPollInterval
+	}
+	includes := append([]string(nil), initialIncludes...)
+	lastFP := config.Fingerprint(cfgPath, includes)
+
 	go func() {
 		defer signal.Stop(sighup)
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-sighup:
-				newCfg, newCompiled, ok, err := loadOptionalConfig(cfgPath)
-				if err != nil {
-					_, _ = fmt.Fprintf(errOut, "Config reload failed: %v\n", err)
+				if next, ok := reloadConfig(cfgPath, spanMapper, errOut); ok {
+					includes = next
+					lastFP = config.Fingerprint(cfgPath, includes)
+				}
+			case <-ticker.C:
+				fp := config.Fingerprint(cfgPath, includes)
+				if fp == lastFP {
 					continue
 				}
-				spanMapper.UpdatePolicy(newCfg, newCompiled)
-				if ok {
-					_, _ = fmt.Fprintf(errOut, "Reloaded %d config file(s) (%d rows)\n", len(newCfg.LoadedFiles), len(newCfg.Rows))
-				} else {
-					_, _ = fmt.Fprintf(errOut, "Reloaded default-deny config (no config files found)\n")
+				lastFP = fp
+				if next, ok := reloadConfig(cfgPath, spanMapper, errOut); ok {
+					includes = next
+					lastFP = config.Fingerprint(cfgPath, includes)
 				}
 			}
 		}
@@ -532,7 +560,7 @@ func runStart(ctx context.Context, args []string, errOut io.Writer) error {
 
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	watchConfigReload(runCtx, cfgPath, spanMapper, errOut)
+	watchConfigReload(runCtx, cfgPath, cfg.Include, defaultConfigPollInterval, spanMapper, errOut)
 
 	logf := func(format string, a ...any) {
 		_, _ = fmt.Fprintf(errOut, "[threadify-otel] "+format+"\n", a...)

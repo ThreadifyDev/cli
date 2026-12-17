@@ -8,9 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/ThreadifyDev/cli/otel/internal/config"
+	"github.com/ThreadifyDev/cli/otel/internal/mapper"
 	"github.com/ThreadifyDev/cli/otel/internal/sdkpb"
+	"github.com/ThreadifyDev/cli/otel/internal/tally"
 	"google.golang.org/grpc"
 )
 
@@ -185,4 +190,70 @@ func TestTestCommandSuccessFailureAndEnvOverrideHint(t *testing.T) {
 	if failJSON["ok"] != false || failJSON["key_source"] != "THREADIFY_API_KEY" || failJSON["hint"] == "" {
 		t.Fatalf("unexpected failure JSON: %+v", failJSON)
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.Write(p) }
+func (b *syncBuffer) String() string              { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
+
+func TestWatchConfigReloadAutoReloadsOnSaveAndRecoversFromBadTOML(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "threadify-otel.toml")
+	payFile := filepath.Join(tmp, "threadify", "otel", "payments.toml")
+	write := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+			if cond() {
+				return
+			}
+		}
+		t.Fatal("timed out waiting for config reload")
+	}
+
+	write(root, "include = [\"threadify/otel/*.toml\"]\n[[rows]]\nservice = \"checkout\"\noperation = \"POST /orders\"\nticked = true\n")
+	cfg, compiled, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mapper.New(cfg, compiled, tally.NewStore(24))
+	var logs syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watchConfigReload(ctx, root, cfg.Include, 25*time.Millisecond, m, &logs)
+
+	// Adding an included file reloads automatically.
+	write(payFile, "service = \"payments\"\n[[rows]]\noperation = \"POST /refunds\"\nticked = true\nstep_name = \"v1\"\n")
+	wait(func() bool { return len(m.SnapshotConfig().Rows) == 2 })
+
+	// Invalid TOML logs once and keeps the prior 2-row policy.
+	write(payFile, "not valid [ toml\n")
+	wait(func() bool { return strings.Contains(logs.String(), "Config reload failed") })
+	time.Sleep(80 * time.Millisecond)
+	if strings.Count(logs.String(), "Config reload failed") != 1 || len(m.SnapshotConfig().Rows) != 2 {
+		t.Fatalf("unexpected error handling: rows=%d logs=%q", len(m.SnapshotConfig().Rows), logs.String())
+	}
+
+	// Fixing the file recovers and applies the new step_name.
+	write(payFile, "service = \"payments\"\n[[rows]]\noperation = \"POST /refunds\"\nticked = true\nstep_name = \"v2\"\n")
+	wait(func() bool {
+		for _, r := range m.SnapshotConfig().Rows {
+			if r.StepName == "v2" {
+				return true
+			}
+		}
+		return false
+	})
 }

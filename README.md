@@ -399,7 +399,8 @@ threadify-otel start --config threadify-otel.toml
 
 Inspect observed `(service, operation)` names and available attribute keys from
 a running bridge, then edit `threadify-otel.toml` or per-service TOML files in
-`threadify/otel/` (and send `SIGHUP` to reload):
+`threadify/otel/` — policy edits hot-reload automatically on save (~2s poll, or
+send `SIGHUP` for immediate reload):
 
 ```sh
 threadify-otel operations
