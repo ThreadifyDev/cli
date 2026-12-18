@@ -1657,4 +1657,38 @@ func TestAgentMountedSkillsEndToEndAndBanner(t *testing.T) {
 	require.NotContains(t, bannerOut.String(), "Skills:")
 }
 
+func TestMatchesFilePatternBraceExpansion(t *testing.T) {
+	require.True(t, matchesFilePattern("**/*.{ts,js,py,go}", "sample-customer-agent/tools/claim_lookup.py"))
+	require.True(t, matchesFilePattern("**/*.{ts,js,py,go}", "node.js"))
+	require.True(t, matchesFilePattern("**/*.{ts,js,py,go}", "threadify/rulebooks/payment.rulebook.ts"))
+	require.True(t, matchesFilePattern("**/*.{ts,js,py,go}", "cmd/main.go"))
+	require.False(t, matchesFilePattern("**/*.{ts,js,py,go}", "threadify-otel.toml"))
+	require.True(t, matchesFilePattern("*.{toml,yaml}", "sample-customer-agent/config.yaml"))
+	require.True(t, matchesFilePattern("{src,lib}/**/*.{ts,py}", "lib/helper/run.py"))
+	require.False(t, matchesFilePattern("{src,lib}/**/*.{ts,py}", "docs/readme.md"))
+	// Unclosed or comma-less braces behave literally without panicking.
+	require.False(t, matchesFilePattern("**/*.{ts", "a.ts"))
+	require.True(t, matchesFilePattern("file.{a}.txt", "file.{a}.txt"))
+}
+
+func TestToolSearchLiteralRegexHint(t *testing.T) {
+	repo := t.TempDir()
+	writeTestFile(t, repo, "app.py", "from threadify import Threadify\n")
+	sb, err := newRepoSandbox(repo, defaultRulebooksDir, nil, nil, &bytes.Buffer{}, &bytes.Buffer{}, false, false)
+	require.NoError(t, err)
+
+	// Literal search with regex alternation gets a clear hint when 0 matches are found.
+	res := sb.toolSearch(map[string]any{"query": "threadify|Threadify"})
+	require.Equal(t, true, res["ok"])
+	require.Empty(t, res["matches"])
+	require.Contains(t, res["hint"], "regex=true")
+
+	// With regex=true it matches and omits the hint.
+	resRegex := sb.toolSearch(map[string]any{"query": "threadify|Threadify", "regex": true})
+	require.Equal(t, true, resRegex["ok"])
+	require.Len(t, resRegex["matches"], 1)
+	require.NotContains(t, resRegex, "hint")
+}
+
+
 

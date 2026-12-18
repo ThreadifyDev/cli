@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	skillbundle "github.com/ThreadifyDev/cli/skills"
 )
 
 const (
@@ -298,10 +300,8 @@ func hasSkippedDirSegment(relSlash string) bool {
 }
 
 // isExcludedSkillPath reports whether a slash-separated relative path targets
-// the bundled Threadify CLI skill (e.g. skills/threadify-cli,
-// .agents/skills/threadify-cli, .claude/skills/threadify-cli,
-// .cursor/skills/threadify-cli, .github/skills/threadify-cli,
-// .copilot/skills/threadify-cli).
+// any bundled Threadify skill (legacy threadify-cli or any canonical skill under
+// skills/<name>, .agents/skills/<name>, .claude/skills/<name>, etc.).
 func isExcludedSkillPath(relSlash string) bool {
 	clean := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(relSlash)), "/")
 	if clean == "" || clean == "." {
@@ -309,7 +309,19 @@ func isExcludedSkillPath(relSlash string) bool {
 	}
 	segs := strings.Split(clean, "/")
 	for i := 0; i+1 < len(segs); i++ {
-		if strings.EqualFold(segs[i], "skills") && strings.EqualFold(segs[i+1], bundledSkillRoot) {
+		if strings.EqualFold(segs[i], "skills") && isBundledSkillName(segs[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBundledSkillName(name string) bool {
+	if strings.EqualFold(name, legacyBundledSkillRoot) {
+		return true
+	}
+	for _, bundled := range skillbundle.SkillNames() {
+		if strings.EqualFold(name, bundled) {
 			return true
 		}
 	}
@@ -834,16 +846,91 @@ func (g *gitignoreCache) isIgnored(relSlash string, isDir bool) bool {
 	return false
 }
 
+const maxBraceExpansions = 64
+
+func findBraceGroup(s string) (int, int) {
+	open, depth := -1, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '{' {
+			if depth == 0 {
+				open = i
+			}
+			depth++
+		} else if s[i] == '}' && depth > 0 {
+			depth--
+			if depth == 0 {
+				return open, i
+			}
+		}
+	}
+	return -1, -1
+}
+
+func splitBraceOptions(body string) []string {
+	var parts []string
+	start, depth := 0, 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, body[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, body[start:])
+	return parts
+}
+
+func expandBracePatterns(pattern string, limit int) []string {
+	out := []string{pattern}
+	for i := 0; i < len(out); {
+		cur := out[i]
+		open, closeIdx := findBraceGroup(cur)
+		if open < 0 {
+			i++
+			continue
+		}
+		opts := splitBraceOptions(cur[open+1 : closeIdx])
+		if len(opts) < 2 || len(out)-1+len(opts) > limit {
+			i++
+			continue
+		}
+		prefix, suffix := cur[:open], cur[closeIdx+1:]
+		expanded := make([]string, 0, len(opts))
+		for _, opt := range opts {
+			expanded = append(expanded, prefix+opt+suffix)
+		}
+		out = append(out[:i], append(expanded, out[i+1:]...)...)
+	}
+	return out
+}
+
+func matchesSingleFilePattern(pattern, relSlash string) bool {
+	if !strings.Contains(pattern, "/") {
+		return globMatchPath(pattern, path.Base(relSlash))
+	}
+	return globMatchPath(strings.TrimPrefix(pattern, "./"), relSlash)
+}
+
 func matchesFilePattern(pattern, relSlash string) bool {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
 		return true
 	}
 	pattern = filepath.ToSlash(pattern)
-	if !strings.Contains(pattern, "/") {
-		return globMatchPath(pattern, path.Base(relSlash))
+	for _, candidate := range expandBracePatterns(pattern, maxBraceExpansions) {
+		if matchesSingleFilePattern(candidate, relSlash) {
+			return true
+		}
 	}
-	return globMatchPath(strings.TrimPrefix(pattern, "./"), relSlash)
+	return false
 }
 
 // --- Tool Dispatcher ---
@@ -885,6 +972,8 @@ func (s *repoSandbox) executeActionTool(ctx context.Context, name string, args m
 		return s.toolProposeRulebook(ctx, args)
 	case "propose_code_change":
 		return s.toolProposeCodeChange(ctx, args)
+	case "repo_run_command":
+		return s.toolRunCommand(ctx, args)
 	default:
 		return map[string]any{"ok": false, "error": "unknown CLI tool"}
 	}
@@ -1476,6 +1565,16 @@ func formatSearchDetail(shortQuery, reqPath string, count int, truncated bool) s
 	return fmt.Sprintf("%q %s", shortQuery, countStr)
 }
 
+func literalSearchRegexHint(query string, useRegex bool, matchCount int) string {
+	if useRegex || matchCount > 0 {
+		return ""
+	}
+	if strings.Contains(query, "|") || strings.Contains(query, ".*") {
+		return "regex=false searched for this query literally and found 0 matches; pass regex=true for alternation ('|') or regular expressions."
+	}
+	return ""
+}
+
 func (s *repoSandbox) toolSearch(args map[string]any) map[string]any {
 	ui := s.activeUI()
 	query := argString(args, "query")
@@ -1484,7 +1583,8 @@ func (s *repoSandbox) toolSearch(args map[string]any) map[string]any {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	shortQuery := truncateRunes(query, 44)
-	matcher, err := buildSearchMatcher(query, argBool(args, "regex"))
+	useRegex := argBool(args, "regex")
+	matcher, err := buildSearchMatcher(query, useRegex)
 	if err != nil {
 		ui.PrintLocalTool("search", fmt.Sprintf("%q (%s)", shortQuery, truncateRunes(err.Error(), 40)), false)
 		return map[string]any{"ok": false, "error": err.Error()}
@@ -1509,7 +1609,11 @@ func (s *repoSandbox) toolSearch(args map[string]any) map[string]any {
 	}
 
 	ui.PrintLocalTool("search", formatSearchDetail(shortQuery, reqPath, len(sc.matches), sc.truncated), true)
-	return map[string]any{"ok": true, "matches": sc.matches, "truncated": sc.truncated}
+	res := map[string]any{"ok": true, "matches": sc.matches, "truncated": sc.truncated}
+	if hint := literalSearchRegexHint(query, useRegex, len(sc.matches)); hint != "" {
+		res["hint"] = hint
+	}
+	return res
 }
 
 func validateSearchQuery(query string) error {
