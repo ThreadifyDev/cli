@@ -87,6 +87,33 @@ step_name = "issue_refund"
 	}
 }
 
+func TestValidateSidecarSummaryCountsServiceScopedRules(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "threadify-otel.toml")
+	content := `service = "sample-customer-agent"
+strip_attributes = ["db.statement"]
+exclude = ["regex:^internal\\.", "execute_tool payment_status"]
+
+[[rows]]
+operation = "execute_tool *"
+ticked = true
+step_name = "tool_call"
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := run(context.Background(), []string{"validate", "--config", cfgPath, "--json"}, &out, &errOut); err != nil {
+		t.Fatalf("validate failed: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("decode validate JSON: %v", err)
+	}
+	if payload["exclude"].(float64) != 2 || payload["strip_attributes"].(float64) != 1 {
+		t.Fatalf("expected service-scoped exclude=2 and strip_attributes=1, got %+v", payload)
+	}
+}
+
 func startFakeGRPCConnectServer(t *testing.T, validKey string) string {
 	t.Helper()
 	srv := grpc.NewServer()

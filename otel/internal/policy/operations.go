@@ -292,10 +292,22 @@ func CompileTeamPolicy(cfg TeamConfig) (*CompiledTeamPolicy, error) {
 	}, nil
 }
 
-func (p *CompiledTeamPolicy) matchRow(service, operation string) (OperationRule, bool) {
-	if row, ok := p.rows[OperationKey{Service: service, Operation: operation}]; ok {
-		return row, true
+func rowDecision(row OperationRule) Decision {
+	return Decision{
+		Capture:            row.Ticked,
+		ExplicitRow:        true,
+		StepName:           row.StepName,
+		ThreadKeyAttribute: row.ThreadKeyAttribute,
+		Rulebook:           row.Rulebook,
 	}
+}
+
+func (p *CompiledTeamPolicy) matchExactRow(service, operation string) (OperationRule, bool) {
+	row, ok := p.rows[OperationKey{Service: service, Operation: operation}]
+	return row, ok
+}
+
+func (p *CompiledTeamPolicy) matchPatternRow(service, operation string) (OperationRule, bool) {
 	for _, pr := range p.patternRows[service] {
 		if pr.pat.matches(operation) {
 			return pr.rule, true
@@ -304,47 +316,54 @@ func (p *CompiledTeamPolicy) matchRow(service, operation string) (OperationRule,
 	return OperationRule{}, false
 }
 
+func (p *CompiledTeamPolicy) isExcluded(service, operation string) bool {
+	if svcAdv, ok := p.serviceAdvanced[service]; ok && match(svcAdv.exclude, operation) != "" {
+		return true
+	}
+	return match(p.globalAdvanced.exclude, operation) != ""
+}
+
+func (p *CompiledTeamPolicy) matchAdvancedInclude(service, operation string) Decision {
+	if p == nil {
+		return Decision{Capture: false}
+	}
+	var matched string
+	if svcAdv, ok := p.serviceAdvanced[service]; ok {
+		matched = match(svcAdv.include, operation)
+	}
+	if matched == "" {
+		matched = match(p.globalAdvanced.include, operation)
+	}
+	if matched == "" {
+		return Decision{Capture: false}
+	}
+	return Decision{Capture: true, MatchedAdvanced: matched}
+}
+
 // Evaluate decides whether a span with (service, operation, marked) is captured.
 // Precedence:
-//  1. Explicit row for (service, operation) always wins — exact match first, then wildcard/regex rows in config order (allowing marked spans to be unticked).
-//  2. Marked spans (threadify.* set in code) are ticked by default.
-//  3. Advanced pattern rules (service-scoped and global include + exclude; exclude wins) match unmarked spans without an explicit row.
-//  4. Otherwise dropped (new teams start with nothing ticked).
+//  1. Exact [[rows]] entry for (service, operation) always wins (allows explicit opt-in or unticking a marked span).
+//  2. Exclude patterns (service-scoped or global top-level exclude / [advanced].exclude) drop matching spans, including wildcard/regex rows and marked spans.
+//  3. Wildcard/regex [[rows]] entry for service in config order.
+//  4. Marked spans (threadify.* set in code) are captured by default.
+//  5. Legacy [advanced].include patterns match remaining unmarked spans.
+//  6. Otherwise dropped (default-deny).
 func (p *CompiledTeamPolicy) Evaluate(service, operation string, marked bool) Decision {
 	if p != nil {
-		if row, ok := p.matchRow(service, operation); ok {
-			return Decision{
-				Capture:            row.Ticked,
-				ExplicitRow:        true,
-				StepName:           row.StepName,
-				ThreadKeyAttribute: row.ThreadKeyAttribute,
-				Rulebook:           row.Rulebook,
-			}
+		if row, ok := p.matchExactRow(service, operation); ok {
+			return rowDecision(row)
+		}
+		if p.isExcluded(service, operation) {
+			return Decision{Capture: false}
+		}
+		if row, ok := p.matchPatternRow(service, operation); ok {
+			return rowDecision(row)
 		}
 	}
 	if marked {
 		return Decision{Capture: true}
 	}
-	if p != nil {
-		var svcAdv compiledAdvanced
-		if len(p.serviceAdvanced) > 0 {
-			svcAdv = p.serviceAdvanced[service]
-		}
-		matched := match(svcAdv.include, operation)
-		if matched == "" {
-			matched = match(p.globalAdvanced.include, operation)
-		}
-		if matched != "" {
-			if match(svcAdv.exclude, operation) != "" || match(p.globalAdvanced.exclude, operation) != "" {
-				return Decision{Capture: false}
-			}
-			return Decision{
-				Capture:         true,
-				MatchedAdvanced: matched,
-			}
-		}
-	}
-	return Decision{Capture: false}
+	return p.matchAdvancedInclude(service, operation)
 }
 
 // OperationName computes a bounded, ID-normalised operation name from a span's

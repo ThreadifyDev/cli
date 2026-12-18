@@ -37,6 +37,44 @@ func TestServiceStarterTOMLValidates(t *testing.T) {
 	}
 }
 
+func TestSidecarServiceAndTopLevelExclude(t *testing.T) {
+	tomlDoc := `
+service = "sample-customer-agent"
+exclude = ["regex:^internal\\.", "execute_tool payment_status"]
+
+[[rows]]
+operation = "execute_tool *"
+ticked = true
+step_name = "tool_call"
+thread_key_attribute = "gen_ai.conversation.id"
+rulebook = "sample-customer-agent"
+
+[[rows]]
+operation = "internal.force_keep"
+ticked = true
+step_name = "forced_step"
+`
+	cfg, compiled, err := Parse([]byte(tomlDoc))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if len(cfg.Rows) != 2 || cfg.Rows[0].Service != "sample-customer-agent" || cfg.Rows[1].Service != "sample-customer-agent" {
+		t.Fatalf("expected rows to inherit top-level service, got %+v", cfg.Rows)
+	}
+	if dec := compiled.Evaluate("sample-customer-agent", "execute_tool claim_lookup", false); !dec.Capture || dec.StepName != "tool_call" {
+		t.Fatalf("expected claim_lookup to be captured via wildcard row, got %+v", dec)
+	}
+	if dec := compiled.Evaluate("sample-customer-agent", "execute_tool payment_status", false); dec.Capture {
+		t.Fatalf("expected top-level exclude to drop payment_status from execute_tool *, got %+v", dec)
+	}
+	if dec := compiled.Evaluate("sample-customer-agent", "internal.ping", true); dec.Capture {
+		t.Fatalf("expected top-level exclude regex to drop marked internal span, got %+v", dec)
+	}
+	if dec := compiled.Evaluate("sample-customer-agent", "internal.force_keep", false); !dec.Capture || dec.StepName != "forced_step" {
+		t.Fatalf("expected exact [[rows]] entry to win over exclude, got %+v", dec)
+	}
+}
+
 func TestLoadIncludesAndServiceScopedFiles(t *testing.T) {
 	tmp := t.TempDir()
 	otelDir := filepath.Join(tmp, "threadify", "otel")

@@ -32,12 +32,13 @@ type ListenConfig struct {
 	Admin string `toml:"admin" json:"admin,omitempty"`
 }
 
-// ServiceConfig holds optional service-scoped stripping, ref, correlation, and advanced rules.
+// ServiceConfig holds optional service-scoped stripping, ref, correlation, exclude, and advanced rules.
 type ServiceConfig struct {
 	StripAttributes     []string                `json:"strip_attributes,omitempty"`
 	Refs                map[string]string       `json:"refs,omitempty"`
 	ThreadKeyAttributes []string                `json:"thread_key_attributes,omitempty"`
 	ThreadKeyName       string                  `json:"thread_key_name,omitempty"`
+	Exclude             []string                `json:"exclude,omitempty"`
 	Advanced            policy.AdvancedPatterns `json:"advanced,omitempty"`
 }
 
@@ -52,6 +53,7 @@ type Config struct {
 	ThreadKeyName       string                   `toml:"thread_key_name" json:"thread_key_name,omitempty"`
 	UseThreadKeyHeader  bool                     `toml:"use_thread_key_header" json:"use_thread_key_header,omitempty"`
 	StripAttributes     []string                 `toml:"strip_attributes" json:"strip_attributes,omitempty"`
+	Exclude             []string                 `toml:"exclude" json:"exclude,omitempty"`
 	Refs                map[string]string        `toml:"refs" json:"refs,omitempty"`
 	Rows                []policy.OperationRule   `toml:"rows" json:"rows,omitempty"`
 	Advanced            policy.AdvancedPatterns  `toml:"advanced" json:"advanced,omitempty"`
@@ -70,6 +72,7 @@ type rawFile struct {
 	ThreadKeyName       string                  `toml:"thread_key_name"`
 	UseThreadKeyHeader  bool                    `toml:"use_thread_key_header"`
 	StripAttributes     []string                `toml:"strip_attributes"`
+	Exclude             []string                `toml:"exclude"`
 	Refs                map[string]string       `toml:"refs"`
 	Rows                []policy.OperationRule  `toml:"rows"`
 	Advanced            policy.AdvancedPatterns `toml:"advanced"`
@@ -82,20 +85,24 @@ type cliConfigFile struct {
 
 // StarterTOML is written by `threadify-otel init`.
 const StarterTOML = `# Threadify OpenTelemetry Bridge configuration.
-# Nothing is forwarded until an operation is ticked below, matched by
-# [advanced] include, or explicitly marked on the span (threadify.step_name /
-# threadify.thread_key).
+# Nothing is forwarded until an operation matches a ticked [[rows]] entry or is
+# explicitly marked on the span (threadify.step_name / threadify.thread_key).
 #
 # Credentials default to ~/.config/threadify/cli.yaml (set by "threadify login")
 # or THREADIFY_API_URL + THREADIFY_API_KEY environment variables.
 
 # engine_url = "https://threadify.example.com"
 
+# Sidecar default: set service once here so every [[rows]] entry below inherits it
+# automatically without repeating service on each row. Omit when sharing one bridge
+# across multiple services via include = ["threadify/otel/*.toml"].
+# service = "payments"
+
 # Optional per-service TOML files (paths or globs relative to this file).
 # Run "threadify-otel init --service payments" to scaffold a file in threadify/otel/.
 include = ["threadify/otel/*.toml"]
 
-# Optional global thread correlation across all captured and unticked spans.
+# Optional thread correlation across all captured and unticked spans.
 # First non-empty attribute wins; thread_key_name normalizes the key prefix (e.g. "order:<val>").
 # thread_key_attributes = ["order.id", "app.order_id"]
 # thread_key_name = "order"
@@ -112,12 +119,16 @@ strip_attributes = [
   "db.statement",
 ]
 
+# Operation patterns to drop locally (exact, single trailing *, or regex:<expr>).
+# Overrides wildcard/regex [[rows]] and marked spans; an exact [[rows]] entry still wins.
+exclude = ["GET /health*"]
+
 [listen]
 grpc = ":4317"
 http = ":4318"
 admin = "127.0.0.1:4319"
 
-# Optional global span attribute -> Threadify ref mappings (quote dotted keys).
+# Optional span attribute -> Threadify ref mappings (quote dotted keys).
 # [refs]
 # "customer.id" = "customer_id"
 
@@ -125,16 +136,11 @@ admin = "127.0.0.1:4319"
 # to see observed (service, operation) names and available attribute keys.
 #
 # [[rows]]
-# service = "payments"
 # operation = "POST /refunds"
 # ticked = true
 # step_name = "issue_refund"
 # thread_key_attribute = "order.id"
 # rulebook = "refund_review"
-
-[advanced]
-include = []
-exclude = ["GET /health*"]
 `
 
 // ServiceStarterTOML returns a starter per-service TOML config for service.
@@ -142,7 +148,7 @@ func ServiceStarterTOML(service string) string {
 	quoted := strconv.Quote(strings.TrimSpace(service))
 	return fmt.Sprintf(`# Threadify OpenTelemetry service policy for %s.
 # Every [[rows]] entry in this file automatically inherits the service above.
-# Optional strip_attributes, [refs], and [advanced] entries in this file apply
+# Optional strip_attributes, exclude, and [refs] entries in this file apply
 # only to spans from this service (merged with global bridge settings).
 
 service = %s
@@ -154,6 +160,10 @@ service = %s
 # Optional service-scoped span attributes to strip locally before forwarding.
 # strip_attributes = ["card.last4"]
 
+# Optional service-scoped operation patterns to drop (exact, trailing *, or regex:<expr>).
+# Overrides wildcard/regex [[rows]] for this service; an exact [[rows]] entry still wins.
+# exclude = ["GET /health*"]
+
 # Optional service-scoped span attribute -> Threadify ref mappings (quote dotted keys).
 # [refs]
 # "order.id" = "order_id"
@@ -164,10 +174,6 @@ service = %s
 # step_name = "example_step"
 # thread_key_attribute = "order.id"
 # rulebook = "my_rulebook"
-
-# [advanced]
-# include = []
-# exclude = ["GET /health*"]
 `, quoted, quoted)
 }
 
@@ -534,6 +540,7 @@ func (st *scopeState) mergeThreadKeyName(name, service, source string) error {
 
 func hasScopeContent(raw rawFile) bool {
 	return len(raw.StripAttributes) > 0 ||
+		len(raw.Exclude) > 0 ||
 		len(raw.Refs) > 0 ||
 		len(raw.ThreadKeyAttributes) > 0 ||
 		strings.TrimSpace(raw.ThreadKeyName) != "" ||
@@ -557,6 +564,7 @@ func (m *merger) mergeScope(service string, raw rawFile, source string) error {
 		return err
 	}
 	st.advanced.Include = append(st.advanced.Include, raw.Advanced.Include...)
+	st.advanced.Exclude = append(st.advanced.Exclude, raw.Exclude...)
 	st.advanced.Exclude = append(st.advanced.Exclude, raw.Advanced.Exclude...)
 	return nil
 }
@@ -573,6 +581,7 @@ func (m *merger) build() Config {
 			cfg.Refs = refs
 			cfg.ThreadKeyAttributes = st.threadKeyAttrs
 			cfg.ThreadKeyName = st.threadKeyName
+			cfg.Exclude = st.advanced.Exclude
 			cfg.Advanced = st.advanced
 			continue
 		}
@@ -584,6 +593,7 @@ func (m *merger) build() Config {
 			Refs:                refs,
 			ThreadKeyAttributes: st.threadKeyAttrs,
 			ThreadKeyName:       st.threadKeyName,
+			Exclude:             st.advanced.Exclude,
 			Advanced:            st.advanced,
 		}
 	}
@@ -764,6 +774,27 @@ func normalizeThreadKeyAttrs(list []string, scopePrefix string) ([]string, error
 	return out, nil
 }
 
+func mergeExcludePatterns(primary, secondary []string) []string {
+	if len(primary) == 0 && len(secondary) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(primary)+len(secondary))
+	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	for _, list := range [][]string{primary, secondary} {
+		for _, item := range list {
+			key := strings.TrimSpace(item)
+			if key != "" {
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+			}
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 func normalizeServiceConfig(svc string, sc ServiceConfig) (ServiceConfig, error) {
 	prefix := fmt.Sprintf("service %q ", svc)
 	if err := validateRefs(sc.Refs, prefix); err != nil {
@@ -777,12 +808,15 @@ func normalizeServiceConfig(svc string, sc ServiceConfig) (ServiceConfig, error)
 	if err := validateAttrToken("thread_key_name", tkName, prefix); err != nil {
 		return ServiceConfig{}, err
 	}
-	normSvcAdv, err := policy.NormalizeAdvanced(sc.Advanced)
+	svcAdv := sc.Advanced
+	svcAdv.Exclude = mergeExcludePatterns(sc.Exclude, svcAdv.Exclude)
+	normSvcAdv, err := policy.NormalizeAdvanced(svcAdv)
 	if err != nil {
 		return ServiceConfig{}, fmt.Errorf("service %q %w", svc, err)
 	}
 	sc.ThreadKeyAttributes = tkAttrs
 	sc.ThreadKeyName = tkName
+	sc.Exclude = normSvcAdv.Exclude
 	sc.Advanced = normSvcAdv
 	return sc, nil
 }
@@ -839,7 +873,9 @@ func (c *Config) Validate() (*policy.CompiledTeamPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
-	adv, err := policy.NormalizeAdvanced(c.Advanced)
+	mergedAdv := c.Advanced
+	mergedAdv.Exclude = mergeExcludePatterns(c.Exclude, mergedAdv.Exclude)
+	adv, err := policy.NormalizeAdvanced(mergedAdv)
 	if err != nil {
 		return nil, err
 	}
@@ -850,6 +886,7 @@ func (c *Config) Validate() (*policy.CompiledTeamPolicy, error) {
 
 	c.Services = normServices
 	c.Rows = rows
+	c.Exclude = adv.Exclude
 	c.Advanced = adv
 	return policy.CompileTeamPolicy(policy.TeamConfig{
 		Rows:            c.Rows,

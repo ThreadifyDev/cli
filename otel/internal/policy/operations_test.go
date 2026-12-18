@@ -249,6 +249,26 @@ func TestRowWildcardAndRegexPatterns(t *testing.T) {
 	require.True(t, dTool.Capture)
 	require.Equal(t, "tool_call", dTool.StepName)
 
+	// Exclude overrides wildcard/regex [[rows]] and marked spans, while an exact [[rows]] still wins.
+	pExcl, err := CompileTeamPolicy(TeamConfig{
+		Rows: []OperationRule{
+			{Service: "sample-customer-agent", Operation: "execute_tool *", Ticked: true, StepName: "tool_call"},
+			{Service: "sample-customer-agent", Operation: "execute_tool health_audit", Ticked: true, StepName: "explicit_audit"},
+		},
+		ServiceAdvanced: map[string]AdvancedPatterns{
+			"sample-customer-agent": {
+				Exclude: []string{"execute_tool payment_status", "execute_tool health*"},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, pExcl.Evaluate("sample-customer-agent", "execute_tool payment_status", false).Capture)
+	require.False(t, pExcl.Evaluate("sample-customer-agent", "execute_tool payment_status", true).Capture)
+	require.True(t, pExcl.Evaluate("sample-customer-agent", "execute_tool claim_lookup", false).Capture)
+	dOptIn := pExcl.Evaluate("sample-customer-agent", "execute_tool health_audit", false)
+	require.True(t, dOptIn.Capture)
+	require.Equal(t, "explicit_audit", dOptIn.StepName)
+
 	// Regex row matches.
 	dRegex := p.Evaluate("sample-customer-agent", "generate_content gemini-2.5", false)
 	require.True(t, dRegex.Capture)

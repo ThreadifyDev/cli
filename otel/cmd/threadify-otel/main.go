@@ -205,24 +205,39 @@ func resolveRequiredConfigPath(cfgPath string) (string, error) {
 	return p, nil
 }
 
-func summarizeConfig(cfg config.Config) (int, []string) {
-	ticked := 0
+type configSummary struct {
+	ticked          int
+	services        []string
+	excludeCount    int
+	advIncludeCount int
+	stripCount      int
+}
+
+func summarizeConfig(cfg config.Config) configSummary {
+	summary := configSummary{
+		excludeCount:    len(cfg.Exclude),
+		advIncludeCount: len(cfg.Advanced.Include),
+		stripCount:      len(cfg.StripAttributes),
+	}
 	serviceSet := make(map[string]struct{})
 	for _, r := range cfg.Rows {
 		if r.Ticked {
-			ticked++
+			summary.ticked++
 		}
 		serviceSet[r.Service] = struct{}{}
 	}
-	for svc := range cfg.Services {
+	for svc, sc := range cfg.Services {
 		serviceSet[svc] = struct{}{}
+		summary.excludeCount += len(sc.Exclude)
+		summary.advIncludeCount += len(sc.Advanced.Include)
+		summary.stripCount += len(sc.StripAttributes)
 	}
-	services := make([]string, 0, len(serviceSet))
+	summary.services = make([]string, 0, len(serviceSet))
 	for svc := range serviceSet {
-		services = append(services, svc)
+		summary.services = append(summary.services, svc)
 	}
-	sort.Strings(services)
-	return ticked, services
+	sort.Strings(summary.services)
+	return summary
 }
 
 func runValidate(args []string, out io.Writer) error {
@@ -247,7 +262,7 @@ func runValidate(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ticked, services := summarizeConfig(cfg)
+	summary := summarizeConfig(cfg)
 
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -256,12 +271,13 @@ func runValidate(args []string, out io.Writer) error {
 			"valid":            true,
 			"config":           cfgPath,
 			"files":            cfg.LoadedFiles,
-			"services":         services,
+			"services":         summary.services,
 			"rows":             len(cfg.Rows),
-			"ticked_rows":      ticked,
-			"advanced_include": len(cfg.Advanced.Include),
-			"advanced_exclude": len(cfg.Advanced.Exclude),
-			"strip_attributes": len(cfg.StripAttributes),
+			"ticked_rows":      summary.ticked,
+			"exclude":          summary.excludeCount,
+			"advanced_include": summary.advIncludeCount,
+			"advanced_exclude": summary.excludeCount,
+			"strip_attributes": summary.stripCount,
 		}
 		if len(cfg.ThreadKeyAttributes) > 0 {
 			payload["thread_key_attributes"] = cfg.ThreadKeyAttributes
@@ -274,8 +290,8 @@ func runValidate(args []string, out io.Writer) error {
 		}
 		return enc.Encode(payload)
 	}
-	_, _ = fmt.Fprintf(out, "Valid (%d file(s), %d rows, %d ticked, %d service(s), %d strip_attributes)\n",
-		len(cfg.LoadedFiles), len(cfg.Rows), ticked, len(services), len(cfg.StripAttributes))
+	_, _ = fmt.Fprintf(out, "Valid (%d file(s), %d rows, %d ticked, %d exclude, %d service(s), %d strip_attributes)\n",
+		len(cfg.LoadedFiles), len(cfg.Rows), summary.ticked, summary.excludeCount, len(summary.services), summary.stripCount)
 	return nil
 }
 
