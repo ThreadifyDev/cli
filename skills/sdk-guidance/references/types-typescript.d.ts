@@ -1,4 +1,4 @@
-// Generated from @threadify/sdk v0.8.0 (threadify-sdk/index.d.ts + browser.d.ts) by scripts/sync-sdk-types.sh.
+// Generated from @threadify/sdk v0.9.0 (threadify-sdk/index.d.ts + browser.d.ts) by scripts/sync-sdk-types.sh.
 // Public surface only. Do not edit by hand.
 
 // === @threadify/sdk ===

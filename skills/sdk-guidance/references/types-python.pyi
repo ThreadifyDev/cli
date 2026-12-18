@@ -1,4 +1,4 @@
-# Generated from threadify-sdk v0.8.0 (threadify-sdk-python/threadify/) by scripts/sync-sdk-types.sh.
+# Generated from threadify-sdk v0.9.0 (threadify-sdk-python/threadify/) by scripts/sync-sdk-types.sh.
 # Public surface only. Do not edit by hand.
 from __future__ import annotations
 import logging
@@ -9,7 +9,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, Literal, TypedDict
 
-__version__: str  # "0.8.0"
+__version__: str  # "0.9.0"
 NotificationHandler = Callable[[Notification], Awaitable[None] | None]
 
 class Threadify:
