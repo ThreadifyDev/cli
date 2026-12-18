@@ -372,14 +372,14 @@ func renderConfig(w io.Writer, cfg configuration) {
 var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "copilot": "GitHub Copilot", "cursor": "Cursor"}
 
 func renderSkillInstall(w io.Writer, r skillInstallResult) {
-	fmt.Fprintf(w, "Installed the %s skill (%s scope)\n", r.Skill, r.Scope)
+	fmt.Fprintf(w, "Installed %d Threadify skills (%s scope)\n", len(r.Skills), r.Scope)
 	rows := [][]string{}
 	for _, i := range r.Installations {
 		name := agentNames[i.Agent]
 		if name == "" {
 			name = i.Agent
 		}
-		rows = append(rows, []string{"  " + name, i.Status, relPath(i.Path)})
+		rows = append(rows, []string{"  " + name, i.Skill, i.Status, relPath(i.Path)})
 	}
 	writeTable(w, nil, rows)
 }

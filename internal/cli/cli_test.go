@@ -158,7 +158,8 @@ func TestSkillInstallCommand(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
 	require.Equal(t, "user", result.Scope)
 	require.Equal(t, "installed", result.Installations[0].Status)
-	require.FileExists(t, filepath.Join(home, "custom-codex", "skills", "threadify-cli", "SKILL.md"))
+	require.FileExists(t, filepath.Join(home, "custom-codex", "skills", "cli-guidance", "SKILL.md"))
+	require.FileExists(t, filepath.Join(home, "custom-codex", "skills", "rulebook-design", "SKILL.md"))
 }
 
 func TestInstallBundledSkillForAllAgents(t *testing.T) {
@@ -168,16 +169,18 @@ func TestInstallBundledSkillForAllAgents(t *testing.T) {
 
 	result, err := installBundledSkillAt("all", false, false, home, project)
 	require.NoError(t, err)
-	require.Len(t, result.Installations, 4)
+	require.Len(t, result.Skills, 10)
+	require.Len(t, result.Installations, 4*len(result.Skills))
 	for _, installation := range result.Installations {
 		require.Equal(t, "installed", installation.Status)
 		data, readErr := os.ReadFile(filepath.Join(installation.Path, "SKILL.md"))
 		require.NoError(t, readErr)
-		require.Contains(t, string(data), "name: threadify-cli")
-		for _, ref := range []string{"instrumentation", "rulebooks", "entity-profiles", "jobs", "webhooks"} {
-			require.FileExists(t, filepath.Join(installation.Path, "references", ref+".md"))
-		}
+		require.Contains(t, string(data), "name: "+installation.Skill)
 	}
+	require.FileExists(t, filepath.Join(home, ".claude", "skills", "sdk-guidance", "references", "record-steps.md"))
+	require.FileExists(t, filepath.Join(home, ".claude", "skills", "sdk-guidance", "references", "types-python.pyi"))
+	require.FileExists(t, filepath.Join(home, ".claude", "skills", "rulebook-design", "references", "wait-for.md"))
+	require.FileExists(t, filepath.Join(home, ".claude", "skills", "cli-guidance", "references", "commands.md"))
 
 	result, err = installBundledSkillAt("all", false, false, home, project)
 	require.NoError(t, err)
@@ -185,13 +188,22 @@ func TestInstallBundledSkillForAllAgents(t *testing.T) {
 		require.Equal(t, "unchanged", installation.Status)
 	}
 
-	claudeSkill := filepath.Join(home, ".claude", "skills", "threadify-cli", "SKILL.md")
+	claudeSkill := filepath.Join(home, ".claude", "skills", "rulebook-design", "SKILL.md")
 	require.NoError(t, os.WriteFile(claudeSkill, []byte("locally edited"), 0644))
 	_, err = installBundledSkillAt("claude", false, false, home, project)
 	require.ErrorContains(t, err, "--force")
 	result, err = installBundledSkillAt("claude", false, true, home, project)
 	require.NoError(t, err)
-	require.Equal(t, "replaced", result.Installations[0].Status)
+	var replaced bool
+	for _, installation := range result.Installations {
+		if installation.Skill == "rulebook-design" {
+			require.Equal(t, "replaced", installation.Status)
+			replaced = true
+		} else {
+			require.Equal(t, "unchanged", installation.Status)
+		}
+	}
+	require.True(t, replaced)
 }
 
 func TestProjectSkillTargetsAndRootDiscovery(t *testing.T) {
@@ -202,10 +214,10 @@ func TestProjectSkillTargetsAndRootDiscovery(t *testing.T) {
 	require.Equal(t, root, findProjectRoot(nested))
 
 	expected := map[string]string{
-		"claude":  filepath.Join(root, ".claude", "skills", "threadify-cli"),
-		"codex":   filepath.Join(root, ".agents", "skills", "threadify-cli"),
-		"copilot": filepath.Join(root, ".github", "skills", "threadify-cli"),
-		"cursor":  filepath.Join(root, ".cursor", "skills", "threadify-cli"),
+		"claude":  filepath.Join(root, ".claude", "skills", "cli-guidance"),
+		"codex":   filepath.Join(root, ".agents", "skills", "cli-guidance"),
+		"copilot": filepath.Join(root, ".github", "skills", "cli-guidance"),
+		"cursor":  filepath.Join(root, ".cursor", "skills", "cli-guidance"),
 	}
 	for agent, target := range expected {
 		result, err := installBundledSkillAt(agent, true, false, t.TempDir(), root)

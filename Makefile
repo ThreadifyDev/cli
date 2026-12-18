@@ -1,4 +1,12 @@
-.PHONY: build build-otel test lint clean
+.PHONY: build build-otel test lint clean sync-skills
+
+ENGINE_SKILLS_SRC ?= ../threadify-go/skills
+
+sync-skills:
+	@test -d "$(ENGINE_SKILLS_SRC)/rulebook-design" || (echo "Missing $(ENGINE_SKILLS_SRC)" >&2; exit 1)
+	@find skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+	@for d in "$(ENGINE_SKILLS_SRC)"/*/; do name=$$(basename "$$d"); cp -R "$$d" "skills/$$name"; done
+	@echo "✓ Synced canonical skills from $(ENGINE_SKILLS_SRC)"
 
 build:
 	@mkdir -p bin

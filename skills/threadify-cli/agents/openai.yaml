@@ -1,4 +1,0 @@
-interface:
-  display_name: "Threadify"
-  short_description: "Instrument apps with Threadify SDKs/OTel and author, backtest, and sync rulebooks, profiles, jobs, and webhooks"
-  default_prompt: "Use $threadify-cli to instrument this workflow or author, backtest, and sync its Threadify rulebook, entity profile, job, or webhook."

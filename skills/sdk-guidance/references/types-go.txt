@@ -1,0 +1,676 @@
+// Generated from github.com/ThreadifyDev/go-sdk v0.8.0 by scripts/sync-sdk-types.sh.
+// Public surface only. Do not edit by hand.
+
+package threadify // import "github.com/ThreadifyDev/go-sdk"
+
+VARIABLES
+
+var ErrJobLeaseLost = errors.New("job lease lost")
+    ErrJobLeaseLost is returned by TriggeredStepContext.Step when the Engine has
+    revoked the worker's lease for the current run.
+
+var Version = strings.TrimSpace(rawVersion)
+    Version is the current version of the Threadify Go SDK.
+
+FUNCTIONS
+
+func IsDuplicateError(err error) bool
+    IsDuplicateError checks for duplicate acknowledgements, including wrapped
+    errors.
+
+func IsNonRetryableError(err error) bool
+    IsNonRetryableError reports whether err (or any error in its chain) is a
+    NonRetryableError.
+
+func NonRetryable(err error) error
+    NonRetryable wraps an existing error so the Engine fails the job run
+    immediately without retrying.
+
+func RunStep[T any](parent context.Context, thread *ThreadInstance, name string, fn func(*StepContext) (T, error)) (T, error)
+    RunStep keeps the callback's typed result local to the caller.
+
+func RunStepAs[T any](parent context.Context, step *Step, fn func(*StepContext) (T, error)) (value T, err error)
+    RunStepAs runs a prepared step, including a connection-level step,
+    and returns the callback value even if the final report fails.
+
+func StepAs[T any](jc *TriggeredStepContext, name string, fn func(context.Context) (T, error), opts ...CheckpointOptions) (T, error)
+    StepAs is a generic typed wrapper around TriggeredStepContext.Step that
+    unmarshals the checkpointed JSON result back into type T on both fresh runs
+    and replays.
+
+TYPES
+
+type AccessLevel string
+
+const (
+	ForExternal    AccessLevel = "external"
+	ForObserver    AccessLevel = "observer"
+	ForParticipant AccessLevel = "participant"
+)
+
+type ArchivedStep struct {
+	ThreadID          string
+	StepName          string
+	IdempotencyKey    string
+	Status            string
+	RetryCount        int
+	FirstSeenAt       string
+	LastUpdatedAt     string
+	LatestStepID      string
+	PreviousStep      string
+	Verified          bool
+	VerificationError string
+	LastExecution     map[string]any
+
+	// Has unexported fields.
+}
+
+func (as *ArchivedStep) History(ctx context.Context, opts *HistoryQueryOptions) ([]map[string]any, error)
+
+func (as *ArchivedStep) SubSteps(ctx context.Context) ([]map[string]any, error)
+    SubSteps retrieves sub-steps for this step.
+
+type ArchivedThread struct {
+	ID              string
+	RulebookID      string
+	RulebookName    string
+	RulebookVersion string
+	OwnerID         string
+	CompanyID       string
+	Status          string
+	LastHash        string
+	StartedAt       string
+	CompletedAt     string
+	Error           string
+	Refs            map[string]any
+
+	// Has unexported fields.
+}
+
+func (at *ArchivedThread) GetCompleteData(ctx context.Context, opts *CompleteDataOptions) (map[string]any, error)
+
+func (at *ArchivedThread) Steps(ctx context.Context, stepName, idempotencyKey, status string) ([]*ArchivedStep, error)
+
+func (at *ArchivedThread) ValidationResults(ctx context.Context, valLimit int) ([]map[string]any, error)
+
+type CanOptions struct {
+	// Context is the data the step will be reported with, so `before` rules can judge it.
+	Context map[string]any
+	// InvocationID reuses a known invocation to get the same reservation back after a crash.
+	InvocationID string
+	Timeout      time.Duration
+}
+    CanOptions configures Can.
+
+type CheckpointOptions struct {
+	Context     func(result any) (map[string]any, error)
+	Refs        func(result any) (map[string]string, error)
+	PrivateKeys []string
+}
+    CheckpointOptions configures optional context, refs, and privacy overrides
+    when checkpointing a step via TriggeredStepContext.Step.
+
+type CompleteDataOptions struct {
+	StepHistoryLimit int    `json:"stepHistoryLimit,omitempty"`
+	ValidationLimit  int    `json:"validationLimit,omitempty"`
+	StepName         string `json:"stepName,omitempty"`
+	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
+	Status           string `json:"status,omitempty"`
+}
+
+type ConnectOptions struct {
+	Debug           bool
+	Logger          Logger
+	MaxInFlight     int
+	ConnectTimeout  time.Duration
+	RequestTimeout  time.Duration
+	ServiceName     string
+	Steps           []TriggeredStep
+	StepConcurrency int
+
+	// Has unexported fields.
+}
+    ConnectOptions holds connection settings. The Engine URL is not one of them:
+    it is a parameter of Connect.
+
+type Connection struct {
+	// Has unexported fields.
+}
+
+func Connect(ctx context.Context, engineURL, apiKey string, opts ...Option) (*Connection, error)
+    Connect opens a native gRPC connection to your Threadify Engine. engineURL
+    is the Engine's base URL, such as https://threadify.example.com; the SDK
+    derives its gRPC and GraphQL paths, keeping any reverse-proxy prefix.
+
+func (c *Connection) Close() error
+    Close closes the connection. Requests already sent get up to
+    DefaultCloseTimeout to receive their replies first; use Shutdown to choose
+    the limit.
+
+func (c *Connection) GetThread(ctx context.Context, threadID string) (*ArchivedThread, error)
+
+func (c *Connection) GetThreadByRef(ctx context.Context, refs map[string]string) (*ArchivedThread, error)
+
+func (c *Connection) GetThreadChain(ctx context.Context, rootID string, maxDepth int) ([]*ArchivedThread, error)
+
+func (c *Connection) GetThreadsByRef(ctx context.Context, query any, filters ...RefQuery) ([]*ArchivedThread, error)
+
+func (c *Connection) IsConnected() bool
+
+func (c *Connection) Join(ctx context.Context, opts ...JoinOption) (*ThreadInstance, error)
+    Join attaches this connection to an existing thread. Use WithJoinToken
+    (standard across teams and external parties) or WithJoinThreadID (same-team
+    services only, optionally with WithJoinRole). Cross-team joins by plain
+    thread ID return a *RequestError with Code ErrCodeInviteRequired.
+
+func (c *Connection) Shutdown(ctx context.Context) error
+    Shutdown closes the connection after requests already sent have their
+    replies, or when ctx ends, whichever comes first. It waits for a short quiet
+    period too, so a goroutine that just got a Thread reply can send its step.
+
+func (c *Connection) Start(ctx context.Context, label string, args ...StartOption) (*ThreadInstance, error)
+    Start creates a thread using the legacy creation API.
+
+    Deprecated: use Thread with a stable application threadKey to create or
+    resume.
+
+func (c *Connection) Step(threadKey, name string) *Step
+    Step creates or resumes a thread by application key in the final report.
+    The SDK never resolves or joins the thread before the callback runs.
+
+func (c *Connection) StepByID(threadID, name string) *Step
+    StepByID targets an existing internal thread ID. It cannot create a thread.
+
+func (c *Connection) Subscribe(ctx context.Context, event, stepName string, handler NotificationHandler) error
+
+func (c *Connection) Thread(ctx context.Context, threadKey string, options ...ThreadOptions) (*ThreadInstance, error)
+    Thread atomically creates or resumes a tenant-scoped application key.
+    Omit options on later requests; terminal threads and conflicting rulebooks
+    are rejected.
+
+func (c *Connection) Unsubscribe(ctx context.Context, event, stepName string) error
+
+type DataRetriever struct {
+	// Has unexported fields.
+}
+
+func NewDataRetriever(graphqlURL, apiKey string) *DataRetriever
+
+func (d *DataRetriever) GetThread(ctx context.Context, threadID string) (*ArchivedThread, error)
+
+func (d *DataRetriever) GetThreadChain(ctx context.Context, rootID string, maxDepth int) ([]*ArchivedThread, error)
+
+func (d *DataRetriever) GetThreadsByRef(ctx context.Context, refs any, filters ...RefQuery) ([]*ArchivedThread, error)
+
+type HistoryQueryOptions struct {
+	Limit        int    `json:"limit,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
+	StartAt      string `json:"startAt,omitempty"`
+	EndAt        string `json:"endAt,omitempty"`
+	ActivityType string `json:"activityType,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+}
+
+type InviteOptions struct {
+	Role        string
+	AccessLevel AccessLevel
+	ExpiresIn   string
+}
+
+type InviteResponse struct {
+	Token       string `json:"token"`
+	ThreadID    string `json:"threadId"`
+	Role        string `json:"role"`
+	AccessLevel string `json:"accessLevel"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+type JobRunMeta struct {
+	ID      string `json:"id"`
+	Attempt int    `json:"attempt"`
+	Version string `json:"version"`
+}
+    JobRunMeta holds metadata about the current attempt of a job run.
+
+type JobSnapshotStep struct {
+	Name    string         `json:"name"`
+	Status  string         `json:"status"`
+	Context map[string]any `json:"context"`
+	Actor   string         `json:"actor"`
+	Service string         `json:"service"`
+	At      string         `json:"at"`
+	Retries int            `json:"retries"`
+}
+    JobSnapshotStep represents one recorded step in the thread snapshot supplied
+    to an app job run.
+
+type JobThreadSnapshot struct {
+	ID        string            `json:"id"`
+	Rulebook  string            `json:"rulebook"`
+	Status    string            `json:"status"`
+	StartedAt string            `json:"startedAt"`
+	ParentID  string            `json:"parentId"`
+	Refs      map[string]string `json:"refs"`
+	Tags      []string          `json:"tags"`
+	Steps     []JobSnapshotStep `json:"steps"`
+}
+    JobThreadSnapshot is the read-only thread view available inside a job run.
+
+func (s *JobThreadSnapshot) Has(name string) bool
+    Has reports whether at least one step with the given name exists on the
+    thread.
+
+func (s *JobThreadSnapshot) Step(name string) *JobSnapshotStep
+    Step returns the most recent step with the given name, or nil if absent.
+
+func (s *JobThreadSnapshot) StepsNamed(name string) []JobSnapshotStep
+    StepsNamed returns all steps with the given name in chronological order.
+
+func (s *JobThreadSnapshot) Succeeded(name string) bool
+    Succeeded reports whether the latest step with the given name succeeded.
+
+type JobTriggerInfo struct {
+	Rulebook        string `json:"rulebook"`
+	RulebookVersion int    `json:"rulebookVersion"`
+	Rule            string `json:"rule"`
+	TriggerType     string `json:"triggerType"`
+	EventID         string `json:"eventId"`
+	StepName        string `json:"stepName,omitempty"`
+}
+    JobTriggerInfo describes the rulebook event that triggered the job run.
+
+type JoinOption func(*joinConfig)
+
+func WithJoinRole(role string) JoinOption
+
+func WithJoinThreadID(threadID string) JoinOption
+    WithJoinThreadID joins an existing thread directly by thread ID. Direct
+    threadId joins are restricted to services in the same team; joining another
+    team's thread without an invite token fails with a *RequestError whose Code
+    is ErrCodeInviteRequired.
+
+func WithJoinToken(token string) JoinOption
+    WithJoinToken joins a thread using an invite token created by InviteParty.
+    This is the standard way to join a thread across teams and for external
+    parties; role and access level are determined by the token.
+
+type Logger interface {
+	Debug(msg string, args ...any)
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+	Error(msg string, args ...any)
+}
+
+type NonRetryableError struct {
+	Message string
+	Cause   error
+}
+    NonRetryableError marks a job failure that must not be retried by the
+    Engine.
+
+func NewNonRetryableError(message string) *NonRetryableError
+    NewNonRetryableError returns an error that causes the Engine to fail the job
+    run immediately without scheduling retries.
+
+func (e *NonRetryableError) Error() string
+
+func (e *NonRetryableError) Unwrap() error
+
+type Notification struct {
+	NotificationID   string
+	ThreadID         string
+	StepID           string
+	StepName         string
+	RulebookName     string
+	Status           string // "passed", "violated", "none"
+	StepStatus       string // "success", "failed", "error"
+	Severity         string // "info", "warning", "critical"
+	Message          string
+	Details          map[string]any
+	Timestamp        time.Time
+	ViolationType    string
+	OwnerID          string
+	Source           string // "execution", "validation", "thread"
+	NotificationType string
+
+	// Has unexported fields.
+}
+
+func NewNotification(data map[string]any, conn *Connection, ackToken string) *Notification
+
+func (n *Notification) Ack() error
+
+func (n *Notification) IsAcknowledged() bool
+
+func (n *Notification) IsCritical() bool
+
+func (n *Notification) IsError() bool
+
+func (n *Notification) IsFailed() bool
+
+func (n *Notification) IsInfo() bool
+
+func (n *Notification) IsPassed() bool
+
+func (n *Notification) IsSuccess() bool
+
+func (n *Notification) IsViolated() bool
+
+func (n *Notification) IsWarning() bool
+
+func (n *Notification) String() string
+
+func (n *Notification) ToMap() map[string]any
+
+type NotificationHandler func(*Notification)
+
+type Option func(*ConnectOptions)
+
+func WithConnectTimeout(d time.Duration) Option
+
+func WithDebug(debug bool) Option
+
+func WithLogger(logger Logger) Option
+
+func WithMaxInFlight(n int) Option
+
+func WithRequestTimeout(d time.Duration) Option
+    WithRequestTimeout sets the maximum duration for ordinary SDK requests.
+    A shorter deadline on the caller's context still takes precedence.
+
+func WithServiceName(name string) Option
+
+func WithStepConcurrency(n int) Option
+    WithStepConcurrency sets the maximum number of triggered step runs executed
+    concurrently by this connection (1-100, default 10).
+
+func WithSteps(steps ...TriggeredStep) Option
+    WithSteps registers triggered steps on the connection.
+
+type PermissionGrant struct {
+	WaitResult
+	// Has unexported fields.
+}
+
+func (g *PermissionGrant) Cancel(ctx context.Context) (*WaitResult, error)
+
+type RefQuery struct {
+	RefKey        string `json:"refKey"`
+	RefValue      string `json:"refValue"`
+	Status        string `json:"status,omitempty"`
+	StartedAfter  string `json:"startedAfter,omitempty"`
+	StartedBefore string `json:"startedBefore,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+	Offset        int    `json:"offset,omitempty"`
+}
+
+type ReportOptions struct {
+	WaitFor     bool
+	Timeout     time.Duration
+	ServiceName string
+	// Thread supplies creation defaults only for a step addressed by key.
+	Thread *ThreadOptions
+}
+    ReportOptions configures a scoped step's final report.
+
+type Step struct {
+	// Has unexported fields.
+}
+    Step describes work to run. Each execution gets a fresh StepContext.
+
+func (s *Step) Run(parent context.Context, fn func(*StepContext) error) error
+    Run executes fn and sends one final report. Returning an error or panicking
+    reports an error and propagates the original failure to the caller.
+
+func (s *Step) RunWithResult(parent context.Context, fn func(*StepContext) error) (result *StepResult, err error)
+    RunWithResult is Run with the Engine's acknowledgement and optional
+    validation. The report is attempted on exit, including error and panic
+    paths.
+
+func (s *Step) WithOptions(options ReportOptions) *Step
+    WithOptions configures a copy without changing the original step.
+
+type StepContext struct {
+	context.Context
+
+	// Has unexported fields.
+}
+    StepContext carries the caller's context. Its methods only update the
+    current report in memory. Finish all child work before the callback returns.
+
+func (s *StepContext) AddContext(data map[string]any)
+    AddContext merges fields for rules and metrics. Values are sent as strings.
+
+func (s *StepContext) Error(messageOrData ...any)
+    Error marks an error with explicit details, for example when importing a
+    span.
+
+func (s *StepContext) Failed(messageOrData ...any)
+    Failed marks an expected business failure without interrupting the callback.
+
+func (s *StepContext) IdempotencyKey(key string)
+    IdempotencyKey overrides the parent's automatic deduplication key.
+
+func (s *StepContext) RecordedTimes(start, end time.Time)
+    RecordedTimes preserves original timestamps when importing completed work.
+
+func (s *StepContext) Step(name string, fn func(*StepContext) error) (err error)
+    Step runs one child operation. It records a local sub-step, with its own
+    duration and outcome. A handled child error does not fail the parent.
+
+func (s *StepContext) SubStep(name string, data map[string]any, status ...string)
+    SubStep includes an already completed detail in the parent report.
+
+func (s *StepContext) SubStepAt(name string, data map[string]any, at time.Time)
+    SubStepAt includes a completed span event at its original timestamp.
+
+func (s *StepContext) Success(messageOrData ...any)
+    Success sets an optional success message or metadata map.
+
+type StepReportError struct{ Err error }
+    StepReportError distinguishes a delivery or validation failure from a
+    callback error. Use errors.As to inspect the wrapped RequestError.
+
+func (e *StepReportError) Error() string
+
+func (e *StepReportError) Unwrap() error
+
+type StepResult struct {
+	StepID         string      `json:"stepId,omitempty"`
+	Validation     *WaitResult `json:"validation,omitempty"`
+	StepName       string      `json:"stepName"`
+	ThreadID       string      `json:"threadId"`
+	ThreadKey      string      `json:"threadKey,omitempty"`
+	Status         string      `json:"status"`
+	IdempotencyKey string      `json:"idempotencyKey"`
+	Timestamp      string      `json:"timestamp"`
+	Duplicate      bool        `json:"duplicate,omitempty"`
+}
+
+type StepRetryOptions struct {
+	Attempts int
+	Backoff  time.Duration
+}
+    StepRetryOptions configures retry attempts and backoff for a triggered step.
+
+type StepStatus string
+
+const (
+	StepStatusInProgress StepStatus = "in_progress"
+	StepStatusSuccess    StepStatus = "success"
+	StepStatusFailed     StepStatus = "failed"
+	StepStatusError      StepStatus = "error"
+	StepStatusSkipped    StepStatus = "skipped"
+)
+
+type SubStepData struct {
+	Name       string         `json:"name"`
+	Status     string         `json:"status"`
+	Payload    map[string]any `json:"payload,omitempty"`
+	RecordedAt string         `json:"recordedAt"`
+}
+
+type ThreadEndResponse struct {
+	ThreadID string `json:"threadId"`
+	Status   string `json:"status"`
+	EndedAt  string `json:"endedAt"`
+	Message  string `json:"message"`
+}
+
+type ThreadInstance struct {
+	ThreadID        string
+	ThreadKey       string
+	Label           string
+	RulebookName    string
+	RulebookVersion int
+
+	RulebookID  string
+	Role        string
+	AccessLevel string
+	Refs        map[string]string
+	Tags        []string // Tags applied at thread creation (immutable)
+
+	// Has unexported fields.
+}
+
+func (t *ThreadInstance) AddRefs(ctx context.Context, refs map[string]string) error
+
+func (t *ThreadInstance) Can(ctx context.Context, stepName string, opts *CanOptions) (*PermissionGrant, error)
+    Can asks whether stepName may run next. The Engine runs the rulebook's
+    `before` rules with opts.Context. When they allow it, the step is reserved
+    for this invocation until it's reported or the grant is cancelled,
+    so two callers can't act on the same "yes". Any other answer returns
+    THREADIFY_PERMISSION_DENIED.
+
+func (t *ThreadInstance) Cancel(ctx context.Context, reason ...string) (*ThreadEndResponse, error)
+    Cancel marks the thread as cancelled (for free-form threads)
+
+func (t *ThreadInstance) Complete(ctx context.Context, reason ...string) (*ThreadEndResponse, error)
+    Complete marks the thread as completed (for free-form threads)
+
+func (t *ThreadInstance) InviteParty(ctx context.Context, opts InviteOptions) (*InviteResponse, error)
+
+func (t *ThreadInstance) LinkThread(ctx context.Context, threadID, relationship string) error
+
+func (t *ThreadInstance) Step(name string) *Step
+    Step prepares a step on an existing thread, claiming a matching Can grant
+    when Run begins.
+
+func (t *ThreadInstance) WaitFor(ctx context.Context, stepName string, opts *WaitForOptions) (*WaitResult, error)
+    WaitFor waits until stepName has happened and been judged correct:
+    it succeeded and every rule on it passed. Without opts.StepID it waits
+    on the latest report of the step from any service; with it, on that exact
+    event. It returns THREADIFY_VALIDATION_VIOLATED, THREADIFY_STEP_FAILED or
+    THREADIFY_VALIDATION_UNAVAILABLE when the step isn't correct.
+
+func (t *ThreadInstance) WaitForNotification(ctx context.Context, stepName string, opts *WaitOptions) (*Notification, error)
+
+type ThreadOptions struct {
+	Label       string
+	Rulebook    string
+	Refs        map[string]string
+	Tags        []string
+	ServiceName string
+	Role        string
+}
+    ThreadOptions are creation defaults. Existing threads retain their stored
+    rulebook version, label, refs and tags. Role is used when creating a
+    rulebook thread.
+
+type TriggeredStep struct {
+	Name        string
+	Description string
+	Version     string
+	InputSchema map[string]any
+	Timeout     time.Duration
+	Retries     *StepRetryOptions
+	Run         func(ctx *TriggeredStepContext) (any, error)
+}
+    TriggeredStep registers a named callback with WithSteps. Only an Engine
+    dispatch executes it. The callback result must be JSON serializable.
+
+type TriggeredStepContext struct {
+	RunID   string
+	Run     JobRunMeta
+	Input   map[string]any
+	Trigger JobTriggerInfo
+	Thread  *JobThreadSnapshot
+
+	// Has unexported fields.
+}
+    TriggeredStepContext is passed to a registered step and provides run
+    metadata, input, thread snapshot, lease-bound cancellation context,
+    and durable checkpointing via Step.
+
+func (jc *TriggeredStepContext) AddContext(data map[string]any)
+
+func (jc *TriggeredStepContext) Context() context.Context
+    Context returns a context.Context that is canceled when the worker loses its
+    lease for this run or begins shutting down.
+
+func (jc *TriggeredStepContext) Error(messageOrData ...any)
+
+func (jc *TriggeredStepContext) Failed(messageOrData ...any)
+
+func (jc *TriggeredStepContext) Step(name string, fn func(context.Context) (any, error), opts ...CheckpointOptions) (any, error)
+    Step runs a durable, checkpointed step within the job. If this step sequence
+    was already saved by a previous attempt, fn is skipped and the checkpointed
+    result is returned.
+
+func (jc *TriggeredStepContext) Success(messageOrData ...any)
+    These methods share the immediate step outcome and context semantics.
+
+type ValidationDetail struct {
+	Type     string `json:"type"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Field    string `json:"field"`
+	Expected string `json:"expected"`
+	Actual   string `json:"actual"`
+	Rule     string `json:"rule"`
+}
+
+type ValidationResult struct {
+	ValidationID         string             `json:"validationId"`
+	ThreadID             string             `json:"threadId"`
+	StepID               string             `json:"stepId"`
+	StepName             string             `json:"stepName"`
+	IdempotencyKey       string             `json:"idempotencyKey"`
+	Timestamp            string             `json:"timestamp"`
+	Validations          []ValidationDetail `json:"validations"`
+	OverallStatus        string             `json:"overallStatus"`
+	HasCriticalViolation bool               `json:"hasCriticalViolation"`
+	CriticalCount        int                `json:"criticalCount"`
+	WarningCount         int                `json:"warningCount"`
+	InfoCount            int                `json:"infoCount"`
+}
+
+type ValidationSeverity string
+
+const (
+	SeverityInfo     ValidationSeverity = "info"
+	SeverityWarning  ValidationSeverity = "warning"
+	SeverityCritical ValidationSeverity = "critical"
+)
+
+type WaitForOptions struct {
+	// StepID waits on this exact event instead of the latest report of the step.
+	StepID  string
+	Timeout time.Duration
+}
+    WaitForOptions configures WaitFor.
+
+type WaitOptions struct {
+	Timeout  time.Duration
+	Statuses []string
+}
+
+type WaitResult struct {
+	Decision     string           `json:"decision"`
+	ThreadID     string           `json:"threadId"`
+	StepName     string           `json:"stepName"`
+	StepID       string           `json:"stepId,omitempty"`
+	InvocationID string           `json:"invocationId,omitempty"`
+	Message      string           `json:"message,omitempty"`
+	Violations   []map[string]any `json:"violations,omitempty"`
+}

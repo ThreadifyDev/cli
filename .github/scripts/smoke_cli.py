@@ -20,13 +20,30 @@ def verify_archive(archive):
     expected = {
         binary,
         "CLI.md",
-        "skills/threadify-cli/SKILL.md",
-        "skills/threadify-cli/agents/openai.yaml",
-        "skills/threadify-cli/references/rulebooks.md",
-        "skills/threadify-cli/references/entity-profiles.md",
-        "skills/threadify-cli/references/instrumentation.md",
-        "skills/threadify-cli/references/webhooks.md",
-        "skills/threadify-cli/references/jobs.md",
+        "skills/cli-guidance/SKILL.md",
+        "skills/cli-guidance/references/commands.md",
+        "skills/connector-guidance/SKILL.md",
+        "skills/job-design/SKILL.md",
+        "skills/otel-guidance/SKILL.md",
+        "skills/otel-guidance/references/attributes.md",
+        "skills/process-audit/SKILL.md",
+        "skills/process-design/SKILL.md",
+        "skills/profile-design/SKILL.md",
+        "skills/rulebook-design/SKILL.md",
+        "skills/rulebook-design/references/graphql.md",
+        "skills/rulebook-design/references/wait-for.md",
+        "skills/sdk-guidance/SKILL.md",
+        "skills/sdk-guidance/references/browser.md",
+        "skills/sdk-guidance/references/connect.md",
+        "skills/sdk-guidance/references/gates-and-waits.md",
+        "skills/sdk-guidance/references/record-steps.md",
+        "skills/sdk-guidance/references/threads-and-refs.md",
+        "skills/sdk-guidance/references/triggered-steps.md",
+        "skills/sdk-guidance/references/types-go.txt",
+        "skills/sdk-guidance/references/types-python.pyi",
+        "skills/sdk-guidance/references/types-typescript.d.ts",
+        "skills/thread-analysis/SKILL.md",
+        "skills/thread-analysis/references/graphql.md",
     }
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
@@ -75,15 +92,17 @@ def main():
         installed = json.loads(run("skills", "install", "--agent", "all", "--json"))
         assert {item["agent"] for item in installed["installations"]} == {"claude", "codex", "copilot", "cursor"}
         assert all(item["status"] == "installed" for item in installed["installations"])
-        assert (home / ".claude/skills/threadify-cli/SKILL.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/rulebooks.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/entity-profiles.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/instrumentation.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/webhooks.md").is_file()
-        assert (home / ".claude/skills/threadify-cli/references/jobs.md").is_file()
-        assert (home / ".copilot/skills/threadify-cli/SKILL.md").is_file()
-        assert (home / ".cursor/skills/threadify-cli/SKILL.md").is_file()
-        assert (codex_home / "skills/threadify-cli/SKILL.md").is_file()
+        assert (home / ".claude/skills/cli-guidance/SKILL.md").is_file()
+        assert (home / ".claude/skills/cli-guidance/references/commands.md").is_file()
+        assert (home / ".claude/skills/rulebook-design/SKILL.md").is_file()
+        assert (home / ".claude/skills/profile-design/SKILL.md").is_file()
+        assert (home / ".claude/skills/sdk-guidance/references/record-steps.md").is_file()
+        assert (home / ".claude/skills/sdk-guidance/references/types-python.pyi").is_file()
+        assert (home / ".claude/skills/job-design/SKILL.md").is_file()
+        assert (home / ".claude/skills/connector-guidance/SKILL.md").is_file()
+        assert (home / ".copilot/skills/cli-guidance/SKILL.md").is_file()
+        assert (home / ".cursor/skills/cli-guidance/SKILL.md").is_file()
+        assert (codex_home / "skills/cli-guidance/SKILL.md").is_file()
         repeated = json.loads(run("skills", "install", "--agent", "all", "--json"))
         assert all(item["status"] == "unchanged" for item in repeated["installations"])
         run("config", "set", "api-url", "https://engine.example.test/prefix")
