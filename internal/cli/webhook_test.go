@@ -196,3 +196,42 @@ func TestWebhookFindFilesDotRoot(t *testing.T) {
 		t.Fatalf("webhookFindFiles(\".\") = %v, want %v", files, want)
 	}
 }
+
+func TestWebhookTestSummaryRulebookWarningAndSkip(t *testing.T) {
+	render := func(raw string) string {
+		t.Helper()
+		var parsed webhookTestRespDTO
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		webhookPrintTestSummary(parsed, &out)
+		return out.String()
+	}
+	const warning = "starts a thread with no rulebook"
+
+	// Joining a thread today doesn't rule out the event arriving first tomorrow.
+	joined := render(`{"output":{"step":"sso_configured","thread":{"refKey":"threadify.thread_key","value":"workspace:globex"}},
+		"threadResolution":{"action":"join_existing","threadId":"b2f1aef8","label":"Onboard globex"}}`)
+	for _, want := range []string{"joins existing thread b2f1aef8 (no rulebook, label: Onboard globex)", warning, "opens workspace:globex with a rulebook would be refused"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+	byRef := render(`{"output":{"step":"s","thread":{"refKey":"order_id","value":"1"}},"threadResolution":{"action":"start_new"}}`)
+	if !strings.Contains(byRef, warning) || strings.Contains(byRef, "refused") {
+		t.Errorf("a ref match should warn without the thread key conflict:\n%s", byRef)
+	}
+	for name, raw := range map[string]string{
+		"rulebook named": `{"output":{"step":"s","thread":{"refKey":"order_id","value":"1","rulebook":"orders"}}}`,
+		"no correlation": `{"output":{"step":"s","thread":{}}}`,
+	} {
+		if got := render(raw); strings.Contains(got, "Warning") {
+			t.Errorf("%s: unexpected warning:\n%s", name, got)
+		}
+	}
+	skipped := render(`{"handler":{"name":"okta-sso"},"event":"okta.user.activated","output":{"skip":"not an admin"}}`)
+	if !strings.Contains(skipped, "okta.user.activated would be skipped") || !strings.Contains(skipped, "not an admin") || strings.Contains(skipped, "record step") {
+		t.Errorf("unexpected skip summary:\n%s", skipped)
+	}
+}

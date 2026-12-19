@@ -147,6 +147,12 @@ func (c *Connection) Close() error
     DefaultCloseTimeout to receive their replies first; use Shutdown to choose
     the limit.
 
+func (c *Connection) GetProfile(ctx context.Context, slug, refValue string, opts ...ProfileDataOptions) (*ProfileDataResponse, error)
+    GetProfile fetches evaluated sectioned profile data for an entity.
+
+func (c *Connection) GetProfileSection(ctx context.Context, slug, refValue, section string, opts ...ProfileDataOptions) (*ProfileSectionResponse, error)
+    GetProfileSection fetches one named section of an entity's profile data.
+
 func (c *Connection) GetThread(ctx context.Context, threadID string) (*ArchivedThread, error)
 
 func (c *Connection) GetThreadByRef(ctx context.Context, refs map[string]string) (*ArchivedThread, error)
@@ -162,6 +168,10 @@ func (c *Connection) Join(ctx context.Context, opts ...JoinOption) (*ThreadInsta
     (standard across teams and external parties) or WithJoinThreadID (same-team
     services only, optionally with WithJoinRole). Cross-team joins by plain
     thread ID return a *RequestError with Code ErrCodeInviteRequired.
+
+func (c *Connection) ListProfileEntities(ctx context.Context, slug string, opts ...ProfileEntitiesOptions) (*ProfileEntitiesResponse, error)
+    ListProfileEntities lists or incrementally exports entity profiles with
+    sectioned data.
 
 func (c *Connection) Shutdown(ctx context.Context) error
     Shutdown closes the connection after requests already sent have their
@@ -196,11 +206,21 @@ type DataRetriever struct {
 
 func NewDataRetriever(graphqlURL, apiKey string) *DataRetriever
 
+func (dr *DataRetriever) GetProfile(ctx context.Context, slug, refValue string, opts ...ProfileDataOptions) (*ProfileDataResponse, error)
+    GetProfile fetches evaluated sectioned profile data for an entity.
+
+func (dr *DataRetriever) GetProfileSection(ctx context.Context, slug, refValue, section string, opts ...ProfileDataOptions) (*ProfileSectionResponse, error)
+    GetProfileSection fetches one named section of an entity's profile data.
+
 func (d *DataRetriever) GetThread(ctx context.Context, threadID string) (*ArchivedThread, error)
 
 func (d *DataRetriever) GetThreadChain(ctx context.Context, rootID string, maxDepth int) ([]*ArchivedThread, error)
 
 func (d *DataRetriever) GetThreadsByRef(ctx context.Context, refs any, filters ...RefQuery) ([]*ArchivedThread, error)
+
+func (dr *DataRetriever) ListProfileEntities(ctx context.Context, slug string, opts ...ProfileEntitiesOptions) (*ProfileEntitiesResponse, error)
+    ListProfileEntities lists or incrementally exports entity profiles with
+    sectioned data.
 
 type HistoryQueryOptions struct {
 	Limit        int    `json:"limit,omitempty"`
@@ -393,6 +413,88 @@ type PermissionGrant struct {
 }
 
 func (g *PermissionGrant) Cancel(ctx context.Context) (*WaitResult, error)
+
+type ProfileDataEntityMeta struct {
+	ID           string `json:"id,omitempty"`
+	Ref          string `json:"ref"`
+	Name         string `json:"name,omitempty"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	LastActiveAt string `json:"lastActiveAt,omitempty"`
+}
+    ProfileDataEntityMeta identifies one entity record.
+
+type ProfileDataMeta struct {
+	Slug    string   `json:"slug"`
+	Name    string   `json:"name"`
+	Version int      `json:"version"`
+	Refs    []string `json:"refs"`
+}
+    ProfileDataMeta identifies the profile definition version that produced a
+    response.
+
+type ProfileDataOptions struct {
+	Sections []string
+	Range    string
+	Version  int
+}
+    ProfileDataOptions configures a profile data read.
+
+type ProfileDataResponse struct {
+	Profile     ProfileDataMeta               `json:"profile"`
+	Entity      ProfileDataEntityMeta         `json:"entity"`
+	Range       string                        `json:"range"`
+	EvaluatedAt string                        `json:"evaluatedAt"`
+	Sections    map[string]ProfileSectionData `json:"sections"`
+	Data        map[string]map[string]any     `json:"data"`
+}
+    ProfileDataResponse is returned by GetProfile.
+
+type ProfileEntitiesOptions struct {
+	Sections     []string
+	Range        string
+	Version      int
+	UpdatedSince string
+	Limit        int
+	Offset       int
+	ExcludeData  bool
+}
+    ProfileEntitiesOptions configures a paginated/incremental entity profile
+    export.
+
+type ProfileEntitiesResponse struct {
+	Profile     ProfileDataMeta           `json:"profile"`
+	Range       string                    `json:"range"`
+	EvaluatedAt string                    `json:"evaluatedAt"`
+	TotalCount  int                       `json:"totalCount"`
+	Limit       int                       `json:"limit"`
+	Offset      int                       `json:"offset"`
+	Items       []ProfileEntityExportItem `json:"items"`
+}
+    ProfileEntitiesResponse is returned by ListProfileEntities.
+
+type ProfileEntityExportItem struct {
+	Entity   ProfileDataEntityMeta         `json:"entity"`
+	Sections map[string]ProfileSectionData `json:"sections,omitempty"`
+	Data     map[string]map[string]any     `json:"data,omitempty"`
+}
+    ProfileEntityExportItem pairs an entity with its evaluated sections.
+
+type ProfileSectionData struct {
+	Key         string         `json:"key"`
+	Label       string         `json:"label"`
+	Description string         `json:"description,omitempty"`
+	Data        map[string]any `json:"data"`
+}
+    ProfileSectionData holds one section's metadata and evaluated field values.
+
+type ProfileSectionResponse struct {
+	Profile     ProfileDataMeta       `json:"profile"`
+	Entity      ProfileDataEntityMeta `json:"entity"`
+	Range       string                `json:"range"`
+	EvaluatedAt string                `json:"evaluatedAt"`
+	Section     ProfileSectionData    `json:"section"`
+}
+    ProfileSectionResponse is returned by GetProfileSection.
 
 type RefQuery struct {
 	RefKey        string `json:"refKey"`

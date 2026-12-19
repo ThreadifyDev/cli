@@ -1877,8 +1877,23 @@ func compiledRulebookMeta(compiled compiledRulebook, fallbackName string) (strin
 	return rbName, rules
 }
 
-func backtestSkippedResult(rbName string, rules []string, reason string) map[string]any {
-	return map[string]any{
+func mergeUniqueWarnings(groups ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, group := range groups {
+		for _, w := range group {
+			if w == "" || seen[w] {
+				continue
+			}
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func backtestSkippedResult(rbName string, rules, warnings []string, reason string) map[string]any {
+	res := map[string]any{
 		"ok":               true,
 		"compiled":         true,
 		"rulebook":         rbName,
@@ -1886,6 +1901,10 @@ func backtestSkippedResult(rbName string, rules []string, reason string) map[str
 		"backtest_skipped": true,
 		"reason":           reason,
 	}
+	if len(warnings) > 0 {
+		res["warnings"] = warnings
+	}
+	return res
 }
 
 func formatDraftTestSummary(rbFile string, resp backtestRespDTO) string {
@@ -2004,7 +2023,7 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 
 	if s.client == nil {
 		ui.PrintLocalTool("test", rbFile+" (compiled, backtest skipped)", true)
-		return backtestSkippedResult(rbName, rules, "no Engine client configured")
+		return backtestSkippedResult(rbName, rules, compiled.Warnings, "no Engine client configured")
 	}
 
 	selectors, err := draftBacktestSelectors(args, rbName, since)
@@ -2022,9 +2041,10 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 	resp, err := s.client.rulebookTest(ctx, s.buildBacktestInput(compiled, selectors))
 	if err != nil {
 		ui.PrintLocalTool("test", rbFile+" (compiled, backtest skipped)", true)
-		return backtestSkippedResult(rbName, rules, redact(err.Error(), s.client.key))
+		return backtestSkippedResult(rbName, rules, compiled.Warnings, redact(err.Error(), s.client.key))
 	}
 
+	resp.Warnings = mergeUniqueWarnings(resp.Warnings, compiled.Warnings)
 	ui.PrintLocalTool("test", formatDraftTestSummary(rbFile, resp), true)
 	result := buildDraftTestResult(rbName, rules, resp)
 	result["selectors"] = selectors

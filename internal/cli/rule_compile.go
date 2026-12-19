@@ -18,6 +18,7 @@ type compiledRulebook struct {
 	Compiled string
 	Rules    []string
 	Imports  []rulebookImportSpec
+	Warnings []string
 }
 
 // compileRulebookFile reads and compiles a TypeScript .rulebook.ts file into
@@ -49,5 +50,6 @@ func compileRulebookSource(source, filePath string) (compiledRulebook, error) {
 		Compiled: compiled,
 		Rules:    meta.rules,
 		Imports:  meta.imports,
+		Warnings: meta.warnings,
 	}, nil
 }

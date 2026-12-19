@@ -82,8 +82,8 @@ threadify threads get --id THREAD_ID
 threadify threads resolve --key KEY
 threadify threads delete --id THREAD_ID --yes
 threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name "Jane Doe"
-threadify profiles list --type Customers
-threadify profiles get --type Customers --ref-value CUST-001
+threadify profiles list --type customers
+threadify profiles get --type customers --ref-value CUST-001
 threadify profiles history --id PROFILE_ID
 threadify skills install --agent all [--project]
 threadify ai

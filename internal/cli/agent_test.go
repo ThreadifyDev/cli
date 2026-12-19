@@ -1690,5 +1690,124 @@ func TestToolSearchLiteralRegexHint(t *testing.T) {
 	require.NotContains(t, resRegex, "hint")
 }
 
+func TestDraftTestWarnsWhenRuleWaitsOnFailedOnly(t *testing.T) {
+	t.Run("after status failed warns even with zero threads", func(t *testing.T) {
+		src := `import { rulebook, buildRule } from "@threadify/rules";
+export default rulebook("orders", [
+  buildRule("Follow up after failed shipment", {
+    after: { step: "ship_order", status: "failed", wait: "5m" },
+    check({ thread, violate }) {
+      if (!thread.succeeded("notify_customer")) violate("Customer not notified");
+    },
+  }),
+]);`
+		_, res := runDraftBacktest(t, map[string]any{"name": "orders", "source": src}, 0)
+		require.Equal(t, true, res["ok"])
+		warnings, _ := res["warnings"].([]string)
+		require.Len(t, warnings, 1)
+		require.Contains(t, warnings[0], `status "failed" only`)
+		require.Contains(t, warnings[0], `"error"`)
+	})
+
+	t.Run("on rule checking step.status === failed only warns, while checking error or job status does not", func(t *testing.T) {
+		failedOnlySrc := `import { rulebook, buildRule } from "@threadify/rules";
+export default rulebook("orders", [
+  buildRule("Alert on failed ship", {
+    on: "ship_order",
+    check({ step, violate }) {
+      if (step?.status === "failed") violate("Ship failed");
+    },
+  }),
+]);`
+		_, res := runDraftBacktest(t, map[string]any{"name": "orders", "source": failedOnlySrc}, 0)
+		warnings, _ := res["warnings"].([]string)
+		require.Len(t, warnings, 1)
+		require.Contains(t, warnings[0], `"error"`)
+
+		bothStatusesSrc := `import { rulebook, buildRule } from "@threadify/rules";
+export default rulebook("orders", [
+  buildRule("Alert on ship failure or error", {
+    on: "ship_order",
+    check({ step, violate }) {
+      if (step?.status === "failed" || step?.status === "error") violate("Ship failed");
+    },
+  }),
+  buildRule("Escalate job failure", {
+    on: "$job.failed",
+    check({ job, violate }) {
+      if (job?.status === "failed") violate("Job failed");
+    },
+  }),
+]);`
+		_, cleanRes := runDraftBacktest(t, map[string]any{"name": "orders", "source": bothStatusesSrc}, 0)
+		require.NotContains(t, cleanRes, "warnings")
+	})
+}
+
+func TestAgentExpiredQuestionErrorAndRetry(t *testing.T) {
+	repo := t.TempDir()
+
+	t.Run("--once returns clear expired question error instead of blaming Engine setup", func(t *testing.T) {
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-exp-once"})
+			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-exp-once":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"requires_action\",\"requiredAction\":{\"type\":\"client_tool\",\"id\":\"q-late\",\"name\":\"ask_question\",\"arguments\":{\"question\":\"Which service?\"}}}\n\n")
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/client-tools/q-late":
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "Client tool request not found"})
+			}
+		})
+
+		var out, errOut bytes.Buffer
+		err := Run(context.Background(), []string{"agent", "help", "--once", "--dir", repo}, strings.NewReader("checkout\n"), &out, &errOut)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "That question expired")
+		require.Contains(t, err.Error(), "Ask again")
+		require.NotContains(t, err.Error(), "--with-agent")
+	})
+
+	t.Run("interactive mode prints expired message and offers to ask again", func(t *testing.T) {
+		var mu sync.Mutex
+		turnNum := 0
+		setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-exp-repl"})
+			case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-exp-repl":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+				mu.Lock()
+				turnNum++
+				n := turnNum
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/event-stream")
+				if n == 1 {
+					fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"requires_action\",\"requiredAction\":{\"type\":\"client_tool\",\"id\":\"q-1\",\"name\":\"ask_question\",\"arguments\":{\"question\":\"Which service?\"}}}\n\n")
+				} else {
+					fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"completed\",\"outputText\":\"Retried successfully.\"}\n\n")
+				}
+			case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/client-tools/q-1":
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "Client tool request not found"})
+			}
+		})
+
+		var out, errOut bytes.Buffer
+		// 1st line: late answer to ask_question, 2nd line: "y" to "Ask again? [y/N]:", then EOF exits REPL cleanly.
+		err := Run(context.Background(), []string{"agent", "help", "--dir", repo}, strings.NewReader("checkout\ny\n"), &out, &errOut)
+		require.NoError(t, err)
+		require.Contains(t, errOut.String(), "That question expired")
+		require.Contains(t, out.String(), "Ask again? [y/N]:")
+		require.Contains(t, out.String(), "Retried successfully.")
+		require.NotContains(t, errOut.String(), "--with-agent")
+	})
+}
+
+
 
 

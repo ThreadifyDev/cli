@@ -473,6 +473,8 @@ func (m *Mapper) resolveThreadKey(it spanItem, threadToken, threadID string, sin
 	return "trace:" + it.traceID, true
 }
 
+// spanStatus records a span error as "error", as the SDKs do for exceptions.
+// "failed" is reserved for outcomes the application reports as a business failure.
 func spanStatus(span *tracepb.Span, ctxMap map[string]string) string {
 	if span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR {
 		return "success"
@@ -480,7 +482,7 @@ func spanStatus(span *tracepb.Span, ctxMap map[string]string) string {
 	if msg := strings.TrimSpace(span.GetStatus().GetMessage()); msg != "" {
 		ctxMap["error"] = msg
 	}
-	return "failed"
+	return "error"
 }
 
 func shouldCompleteThread(it spanItem, isDefaultTrace bool, rulebook string) bool {

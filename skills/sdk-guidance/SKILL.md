@@ -25,7 +25,7 @@ Load only the capability guide(s) you need — each covers **JavaScript/TypeScri
 - [Trigger-only steps](references/triggered-steps.md) — rule-triggered service functions registered on `connect`
 - [Browser instrumentation](references/browser.md) — `@threadify/sdk/browser`, short-lived grants, `autoCapture` (JS/TS only)
 
-For exact option fields or methods not shown in the capability recipes (subscriptions, archived reads, `StepRetryOptions`, invite tokens), search or read the generated public SDK type stub for the target language:
+For exact option fields or methods not shown in the capability recipes (subscriptions, archived reads, entity profile reads `getProfile`/`getProfileSection`/`listProfileEntities`, `StepRetryOptions`, invite tokens), search or read the generated public SDK type stub for the target language:
 
 - [TypeScript SDK types](references/types-typescript.d.ts)
 - [Python SDK types](references/types-python.pyi)
@@ -42,7 +42,7 @@ For exact option fields or methods not shown in the capability recipes (subscrip
 
 ## Core rules
 
-- **Use the SDK directly — do not wrap or rebuild it.** Never invent a `ThreadifyClient`, `ThreadifyService`, `WorkflowTracker`, or custom `recordStep()` abstraction. At most keep one tiny connection helper module. Call `conn.step`, `conn.thread`, `thread.step`, `thread.can`, and `thread.complete` directly so return values and exceptions stay intact.
+- **Use the SDK directly — do not wrap or rebuild it.** Never invent a `ThreadifyClient`, `ThreadifyService`, `WorkflowTracker`, or custom `recordStep()` abstraction. At most keep one tiny connection helper module. Call `conn.step`, `conn.thread`, `thread.step`, `thread.can`, and `thread.complete` directly so return values and exceptions stay intact. In Go, whenever the wrapped call returns a value, use `threadify.RunStep(ctx, thread, name, fn)` or `threadify.RunStepAs(ctx, conn.Step(...), fn)` so the typed `(T, error)` result is returned directly—never write a custom wrapper or rely on mutating an outer variable inside `.Run(...)` (where `:=` shadowing silently leaves zero values).
 - **Keep keys, refs, and context distinct:**
   - **Thread key** (`order:123`): identifies one run (team-scoped; use a signed invite token across teams).
   - **Refs** (`refs` / `addRefs`, string values only): links threads to entity IDs for lookup and entity profiles.
@@ -52,4 +52,6 @@ For exact option fields or methods not shown in the capability recipes (subscrip
 
 ## Verify instrumentation
 
-Run the workflow with two different keys. Use `threadify threads list --limit 10` and `threadify threads get --id <THREAD_ID>` (or `search_threads` / `get_thread`) to confirm each run has its own thread, related actions land on the same thread, each action reports once with the expected status, and context/refs hold no secrets.
+1. **Re-read your diff** before finishing or proposing edits: verify every wrapped call still returns the same values, IDs, and errors as before (check for shadowed variables, dropped return values, or swallowed errors).
+2. **Run the repository's tests**, not just a build (`go test ./...`, `pytest`, `npm test`, etc.)—a passing build does not prove behavior. If the repository has no tests, run the build/typecheck and report **"builds, not tested"** rather than claiming the change is tested.
+3. **Verify live runs** with two different keys. Use `threadify threads list --limit 10` and `threadify threads get --id <THREAD_ID>` (or `search_threads` / `get_thread`) to confirm each run has its own thread, related actions land on the same thread, each action reports once with the expected status, and context/refs hold no secrets.

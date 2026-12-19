@@ -525,6 +525,7 @@ type webhookTestRespDTO struct {
 	} `json:"handler"`
 	Event  string `json:"event"`
 	Output struct {
+		Skip   string `json:"skip"`
 		Step   string `json:"step"`
 		Status string `json:"status"`
 		Thread struct {
@@ -593,12 +594,33 @@ func webhookParseTestPayload(payloadArg string) (map[string]any, error) {
 }
 
 func webhookPrintTestSummary(parsed webhookTestRespDTO, out io.Writer) {
+	if parsed.Output.Skip != "" {
+		fmt.Fprintf(out, "%s: %s would be skipped (%dms, nothing was sent)\n",
+			parsed.Handler.Name, parsed.Event, parsed.Output.DurationMs)
+		fmt.Fprintf(out, "  Reason    %s\n", parsed.Output.Skip)
+		return
+	}
 	fmt.Fprintf(out, "%s: %s would record step %s (%s, %dms, nothing was sent)\n",
 		parsed.Handler.Name, parsed.Event, parsed.Output.Step, parsed.Output.Status, parsed.Output.DurationMs)
 	webhookPrintTestThread(parsed, out)
 	webhookPrintTestResolution(parsed.ThreadResolution, out)
 	webhookPrintTestMap("Context", parsed.Output.Context, out)
 	webhookPrintTestMap("Refs", parsed.Output.Refs, out)
+	webhookPrintRulebookWarning(parsed, out)
+}
+
+// webhookPrintRulebookWarning points out that an event arriving first would start
+// its thread with no rulebook, even when today's lookup joins an existing thread.
+func webhookPrintRulebookWarning(parsed webhookTestRespDTO, out io.Writer) {
+	thread := parsed.Output.Thread
+	if thread.Value == "" || thread.Rulebook != "" {
+		return
+	}
+	fmt.Fprintln(out, "  Warning   if this event arrives first, it starts a thread with no rulebook, so no rules check it")
+	if thread.RefKey == "threadify.thread_key" {
+		fmt.Fprintf(out, "            code that later opens %s with a rulebook would be refused\n", thread.Value)
+	}
+	fmt.Fprintln(out, "            set thread.rulebook in the handler if this process has one")
 }
 
 func webhookPrintTestThread(parsed webhookTestRespDTO, out io.Writer) {
@@ -625,13 +647,13 @@ func webhookPrintTestResolution(res *webhookTestThreadResolutionDTO, out io.Writ
 		if res.Rulebook != "" {
 			fmt.Fprintf(out, "  Lookup    no match, starts a new thread under %s\n", res.Rulebook)
 		} else {
-			fmt.Fprintln(out, "  Lookup    no match, starts a new thread")
+			fmt.Fprintln(out, "  Lookup    no match, starts a new thread with no rulebook")
 		}
 	}
 }
 
 func webhookFormatThreadDesc(rulebook, label string) string {
-	desc := "general thread"
+	desc := "no rulebook"
 	if rulebook != "" {
 		desc = "rulebook: " + rulebook
 	}

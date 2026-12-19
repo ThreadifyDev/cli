@@ -5,8 +5,8 @@ package cli
 const embeddedWebhooksDTS = `// TypeScript definitions for @threadify/webhooks.
 //
 // Author inbound provider webhook handlers in TypeScript under ` + "`threadify/webhooks/*.webhook.ts`" + `.
-// Connected providers filter events server-side to the exact ` + "`on`" + ` list — every delivered event must return
-// a thread step contribution (client-side event dropping is not permitted).
+// Connected providers filter events server-side to the exact ` + "`on`" + ` list; each delivered event either
+// records a step or is skipped with a reason. Returning nothing is an error, so events are never lost silently.
 
 declare module "@threadify/webhooks" {
   export interface WebhookEvents {}
@@ -49,12 +49,21 @@ declare module "@threadify/webhooks" {
   }
 
   export interface WebhookStepResult {
+    skip?: never;
     step: string;
     status?: WebhookStepStatus;
     thread?: WebhookThreadMatch;
     context?: Record<string, unknown>;
     refs?: Record<string, string>;
   }
+
+  /** Ignores the event on purpose, with a reason. No thread or step is recorded, and it is not retried. */
+  export interface WebhookSkipResult {
+    skip: string;
+    step?: never;
+  }
+
+  export type WebhookResult = WebhookStepResult | WebhookSkipResult;
 
   type EventUnion<On> = On extends readonly (infer Item)[]
     ? Extract<Item, string>
@@ -67,7 +76,7 @@ declare module "@threadify/webhooks" {
   > {
     description?: string;
     on: On;
-    handle(event: DistributedWebhookEvent<EventUnion<On>>): WebhookStepResult;
+    handle(event: DistributedWebhookEvent<EventUnion<On>>): WebhookResult;
   }
 
   export interface WebhookDefinition {

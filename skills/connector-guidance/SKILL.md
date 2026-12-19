@@ -5,176 +5,126 @@ description: Connect external systems via Fused, Nango, or direct HTTP in Thread
 
 # Connector guidance
 
-Connect external systems via Fused, Nango, or direct HTTP — covering outbound connector calls from hosted jobs and connector-backed inbound webhooks.
+| Need | Use |
+| --- | --- |
+| Call an operation on a connected Fused App | `ctx.fused` in a hosted job |
+| Call a Nango action on a connected integration | `ctx.nango` in a hosted job |
+| Call any other HTTP endpoint | `ctx.http` + `ctx.secret` in a hosted job |
+| Turn provider events from Fused or Nango into thread steps | `@threadify/webhooks` handler |
 
-Threadify's **Connectors** (`/u/connectors`) handle both sides of external system integration: **outbound** calls from hosted `@threadify/jobs` and **inbound** provider webhooks routed through `@threadify/webhooks`. Credentials stay encrypted at rest on the Engine and are never exposed to job or webhook JavaScript.
-
-## Choose the right connector pattern
-
-| Need | Use | Where it runs |
-| --- | --- | --- |
-| Call an operation on a connected Fused App | `ctx.fused` in `@threadify/jobs` | Hosted job (inside `ctx.step`) |
-| Call a Nango action / tool on a connected integration | `ctx.nango` in `@threadify/jobs` | Hosted job (inside `ctx.step`) |
-| Call an arbitrary HTTP endpoint or custom webhook URL | `ctx.http` + `ctx.secret` in `@threadify/jobs` | Hosted job (inside `ctx.step`) |
-| Turn external provider events (Fused or Nango) into thread steps | `@threadify/webhooks` (`threadify/webhooks/*.webhook.ts`) | Engine webhook sandbox |
-
-Core boundaries:
-- **Outbound calls always go inside `ctx.step(...)`** so retries replay checkpointed results instead of repeating external side effects. Load `job-design` for rulebook wiring (`triggerStep`, `$job.completed`/`$job.failed`) and retry/idempotency design.
-- **Hosted jobs run in Threadify's sandbox and cannot reach private databases or internal networks.** For corrective work that needs your service's own code, database, or private network, use a **trigger-only SDK step** (`job-design` + `sdk-guidance`), not a hosted job.
-- **Inbound webhooks never trigger jobs directly.** They map provider deliveries onto thread steps; `@threadify/rules` evaluates those steps and decides whether to violate, close, or call `ctx.triggerStep(...)`.
-- For OpenTelemetry trace ingestion, load `otel-guidance` instead.
+- **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, retries and idempotency.
+- **Hosted jobs can't reach private databases or networks.** Use a trigger-only SDK step for that (`job-design` + `sdk-guidance`).
+- **Webhooks never trigger jobs directly.** They record steps; rules decide whether to call `ctx.triggerStep(...)`.
+- Teams connect providers on `/u/connectors/providers/fused` and `/u/connectors/providers/nango`. Credentials never reach job or webhook code.
+- For OpenTelemetry, load `otel-guidance`.
 
 ## Outbound calls via Fused (`ctx.fused`)
 
-Connect a Fused Engine App per team on **Connectors → Providers → Fused** (`/u/connectors/providers/fused`) using **Fused OAuth** (PKCE, recommended) or an **App ID + execution token**.
-
-Run `threadify job init [name] --provider fused` to scaffold a Fused job and generate `.threadify/types/fused-operations.d.ts` from the connected App's cached OpenAPI 3.1 spec (omit `<name>` to refresh types in place).
+`ctx.fused(operation, input?, options?)` calls an operation on the team's Fused App. `threadify job init [name] --provider fused` scaffolds a job and generates operation types (omit the name to refresh types only).
 
 ```ts
 import { job } from "@threadify/jobs";
 
 export default job("open_incident", {
-  description: "Open a Jira issue via Fused and attach its key to the thread",
+  description: "Open a Jira issue and attach its key to the thread",
   async run(ctx) {
     await ctx.step(
       "incident_opened",
       async () => {
         const res = await ctx.fused(
           "createIssue",
-          {
-            project: "OPS",
-            summary: `Workspace ${String(ctx.input.workspaceId)} failed to provision`,
-          },
-          {
-            selector: { endUserRef: String(ctx.input.accountId), authType: "oauth" },
-          },
+          { project: "OPS", summary: `Workspace ${String(ctx.input.workspaceId)} failed to provision` },
+          { selector: { endUserRef: String(ctx.input.accountId), authType: "oauth" } },
         );
-        if (!res.ok) throw new Error(`Fused createIssue failed (${res.status})`);
+        if (!res.ok) throw new Error(`createIssue failed (${res.status})`);
         return { issueKey: String((res.data as { key?: string })?.key ?? "") };
       },
+      // A later webhook can rejoin this thread with { ref: "jira_issue", value: ... }.
       { refs: (res) => ({ jira_issue: res.issueKey }) },
     );
   },
 });
 ```
 
-- `ctx.fused(operation, input?, options?)` returns `{ ok, status, data }` and sends a deterministic per-run, per-step `Idempotency-Key` by default.
-- Supported `options`: `selector` (`endUserRef`, `authType`, `authName`, `resourceId`, `environment`), `bucketId`, `pagination` (`{ maxPages }`), `targets` / `selectors` / `targetPagination` (for Fused Unified Operations), `timeoutMs`, and `idempotencyKey`.
-- Test locally with mocked responses by default:
-
-```sh
-threadify job test threadify/jobs/open_incident.job.ts \
-  --input '{"workspaceId":"ws_1","accountId":"acct_1"}' \
-  --mock-fused '{"createIssue":{"status":200,"data":{"key":"OPS-42"}}}'
-```
-
-Pass `--live-fused` only when the user explicitly asks to make live Fused calls.
+- Returns `{ ok, status, data }` and sends a stable `Idempotency-Key` per run and step.
+- Options: `selector` (`endUserRef`, `authType`, `authName`, `resourceId`, `environment`), `bucketId`, `pagination` (`{ maxPages }`), `timeoutMs`, `idempotencyKey`, and `targets` / `selectors` / `targetPagination` for Unified Operations.
 
 ## Outbound calls via Nango (`ctx.nango`)
 
-Connect a Nango environment per team on **Connectors → Providers → Nango** (`/u/connectors/providers/nango`) with:
-- **Base URL:** `https://api.nango.dev` or your self-hosted Nango URL.
-- **Environment API secret key:** needs `environment:integrations:list` (connection test) and `environment:tools:call` (job actions).
-- **Webhook signing key:** required only when enabling Nango inbound webhooks.
-
-Scaffold a starter job with `threadify job init <name> --provider nango`. Call `ctx.nango(action, input, { providerConfigKey, connectionId, timeoutMs? })` inside `ctx.step(...)`:
+`threadify job init <name> --provider nango` scaffolds a job. Returns `{ ok, status, data }`, as `ctx.fused` does.
 
 ```ts
-import { job, NonRetryableError } from "@threadify/jobs";
-
-export default job("alert_on_call", {
-  async run(ctx) {
-    const connectionId = String(ctx.input.connectionId ?? "");
-    if (!connectionId) throw new NonRetryableError("Missing connectionId");
-
-    await ctx.step("on_call_alerted", async () => {
-      const res = await ctx.nango(
-        "send-message",
-        {
-          channel: "#on-call",
-          text: `Workspace ${String(ctx.input.workspaceId)} needs attention`,
-          dedupKey: `alert-${String(ctx.input.workspaceId)}`,
-        },
-        { providerConfigKey: "slack", connectionId },
-      );
-      if (!res.ok) throw new Error(`Nango action failed (${res.status})`);
-      return res.data;
-    });
-  },
-});
+const res = await ctx.nango("send-message", { channel: "#on-call", text, dedupKey }, { providerConfigKey: "slack", connectionId });
 ```
 
-- Responses return `{ ok, status, data }`. Calls have a 20-second default timeout, a 60-second cap, respect the job deadline, and refuse HTTP redirects.
-- **Idempotency caveat:** finished steps replay without re-calling Nango, but a crash after the remote action succeeds and before the step checkpoints can repeat the call. Include an application-level deduplication key in action input for non-idempotent writes.
-- `threadify job test` simulates `ctx.nango` calls by default. For custom mocks or live Nango test runs, `POST /v1/jobs/test` accepts `mockNango` (keyed by `integration/action` or action name) or `liveNango: true`.
+- Throw `NonRetryableError` when `connectionId` is missing.
+- Nango gets no automatic idempotency key. A crash after the call but before the step is saved can repeat it, so put a deduplication key in the input of any write.
+- The default timeout is 20 seconds and the maximum is 60.
 
 ## Direct outbound HTTP (`ctx.http` and `ctx.secret`)
 
-When calling an endpoint or outgoing webhook URL that is not backed by Fused or Nango, use `ctx.http(url, options?)` inside `ctx.step(...)` and read team-scoped secrets with `ctx.secret("NAME")`.
+- Read secrets with `ctx.secret("NAME")`. The team's egress policy must allow the URL.
+- Send an `Idempotency-Key` built from a business ID where the target supports one, never a random one.
 
-- Only `http://` and `https://` URLs allowed by the team's egress policy can be called.
-- Pass a business-keyed `Idempotency-Key` header when the target supports it (never generate a random key inside the job).
-- Dry runs simulate HTTP calls by default; supply `--mock-http '<json>'` for custom mock responses and use `--live-http` only when the user explicitly requests live calls.
+## Test jobs
+
+Dry runs simulate every outbound call. Supply responses with `--mock-fused` or `--mock-http`; use `--live-fused` or `--live-http` only when the user asks for live calls. For Nango, `POST /v1/jobs/test` accepts `mockNango` or `liveNango: true`.
+
+```sh
+threadify job test threadify/jobs/open_incident.job.ts --input '{"workspaceId":"ws_1","accountId":"acct_1"}' \
+  --mock-fused '{"createIssue":{"status":200,"data":{"key":"OPS-42"}}}'
+```
 
 ## Inbound connector webhooks (`@threadify/webhooks`)
 
-Inbound provider webhooks in Threadify are connector-powered (delivered via Fused or Nango, not unauthenticated raw endpoints). Small, synchronous TypeScript handlers under `threadify/webhooks/*.webhook.ts` translate delivered events into structured thread steps.
+Handlers are small, synchronous files under `threadify/webhooks/*.webhook.ts`.
 
 ### Fused and Nango inbound delivery
 
-- **Fused:** streams subscribed `<service>.<event>` events (via gRPC `SubscribeWebhooks` or signed HTTP ingress using the one-time signing secret on `/u/connectors/providers/fused`). OpenAPI 3.1 `webhooks` schemas automatically populate typed `event.body` interfaces.
-- **Nango:** enable inbound webhooks and save the signing key on `/u/connectors/providers/nango`, then add `/v1/webhooks/nango/<team-slug>` to Nango's **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256` (rejecting unsigned or `unverified` deliveries), deduplicates identical signed bodies per team for 5 minutes, and enforces a 4 MiB / 18s limit. The shared catalog exposes `nango.auth`, `nango.sync`, `nango.forward`, and `nango.async_action` (`event.body` holds `providerConfigKey`, `connectionId`, and the forwarded provider event under `payload`).
+- **Fused** streams subscribed events over gRPC or signed HTTP, with typed `event.body` from the App's OpenAPI webhooks.
+- **Nango** needs its webhook signing key saved in Threadify, and `/v1/webhooks/nango/<team-slug>` added to its **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256`. `event.body` holds `providerConfigKey`, `connectionId` and, for forwarded events, the provider's `payload`.
 
 ### Authoring and thread resolution
-
-- `on` must list one or more exact `<service>.<event>` paths (wildcards like `*` are rejected; filtering is server-side).
-- `handle(event)` must always return `{ thread?, step, status, context, refs? }` — returning `null` or `undefined` throws.
-- Return shaped `context` fields only (never dump raw payloads onto the ledger). Reserved ref prefixes (`threadify.` and `linkedThread:`) are rejected in `refs`.
-- Attaching a ref in an outbound job (`refs: (res) => ({ jira_issue: res.issueKey })`) lets a later inbound webhook rejoin the exact same thread via `{ ref: "jira_issue", value: ... }`.
 
 ```ts
 import { webhook } from "@threadify/webhooks";
 
 export default webhook("nango-hubspot", {
-  description: "Record HubSpot CRM updates from Nango onto the account thread",
+  description: "Record HubSpot updates on the account's thread",
   on: ["nango.forward"],
   handle(event) {
     const payload = event.body.payload as Record<string, unknown>;
+    if (event.body.providerConfigKey !== "hubspot") return { skip: "not a HubSpot event" };
+    if (!payload.objectId) return { skip: "no objectId" };
     return {
-      thread: { ref: "crm_account_id", value: String(payload.objectId ?? "") },
+      thread: { ref: "crm_account_id", value: String(payload.objectId), rulebook: "account-sync" },
       step: "crm_account_updated",
-      status: "success",
-      context: {
-        integration: event.body.providerConfigKey,
-        connectionId: event.body.connectionId ?? "",
-      },
+      context: { connectionId: event.body.connectionId ?? "" },
     };
   },
 });
 ```
 
-Thread resolution returned in `handle(event)`:
+- **`on`:** exact `<service>.<event>` names, no wildcards. Nango sends `nango.auth`, `nango.sync`, `nango.async_action`, and `nango.forward` for every integration's forwarded events.
+- **Return a step, or `{ skip: "why" }`** for an event that isn't relevant. A skip is logged and not retried. Returning nothing, or throwing, fails the delivery.
+- **Missing ID:** an empty `thread.value` throws. Ask the user whether to skip the event or record a `failed` step on its own thread.
+- **Rulebook:** find where the code opens this thread and name the same `rulebook`, even if the dry run joins an existing thread. If the event arrives first without one, no rules check the thread, and code opening the same key with a rulebook is refused.
+- **`context`:** chosen fields only, never the raw payload. Refs can't start with `threadify.` or `linkedThread:`.
 
-| `thread` shape | Behavior |
-| --- | --- |
-| `{ ref: "workspace_id", value: "acme", rulebook?, label? }` | Joins the latest **active** thread in the team matching `ref == value`, or starts a new thread (governed by `rulebook` if given). |
-| `{ key: "workspace:acme", rulebook?, label? }` | Joins or starts by `threadify.thread_key` (matches SDK `thread(key)` and OTel correlation). |
-| Omitted (or empty `value`) | Starts a new thread per delivery. |
+| `thread` | Joins | Otherwise |
+| --- | --- | --- |
+| `{ ref, value, rulebook?, label? }` | Latest active thread with that ref | Starts a thread |
+| `{ key, rulebook?, label? }` | Active thread with that key, as SDK `thread(key)` uses | Starts a thread |
+| No `ref` or `key` | Never | Starts a thread per event |
 
 ### Test, sync, and pause webhook handlers
 
 ```sh
-threadify webhook init okta-sso                         # Scaffolds handler & refreshes .threadify/webhooks.d.ts + webhook-events.d.ts
-threadify webhook test threadify/webhooks/okta-sso.webhook.ts \
-  --event okta.user.activated \
-  --payload '{"id":"00u1","profile":{"workspaceId":"acme"}}'
-threadify webhook diff threadify/webhooks/okta-sso.webhook.ts
-threadify webhook sync threadify/webhooks/okta-sso.webhook.ts    # Uploads Draft (add --publish only when asked)
-threadify webhook publish okta-sso --version 1
-threadify webhook pull [name]
-threadify webhook list [--team <slug>]
+threadify webhook init okta-sso    # scaffold, and refresh event types
+threadify webhook test threadify/webhooks/okta-sso.webhook.ts --event okta.user.activated --payload @sample.json
+threadify webhook sync threadify/webhooks/okta-sso.webhook.ts    # draft; add --publish only when asked
 ```
 
-- `threadify webhook test` runs `handle(event)` in the Engine sandbox with a **read-only active-thread lookup**, showing whether the payload would join an existing thread or start a new one without mutating state.
-- View all synced handlers and pause or resume any live handler in one click without redeploying on **Connectors → Inbound webhooks** (`/u/connectors/webhooks`).
-- Never claim a connector job or webhook was tested, synced, or published without a confirming command or tool result.
+`webhook test` changes nothing and shows which thread the event would join. "No rulebook" there describes the matched thread, not a failed match. Resolve any `Warning` before finishing. Live handlers can be paused on `/u/connectors/webhooks`.
+
+Never claim a job or webhook was tested, synced or published without a command or tool result that confirms it.

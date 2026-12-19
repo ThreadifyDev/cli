@@ -106,28 +106,31 @@ async def process_order(conn: Connection, order) -> dict:
 
 ## Go
 
+Use `threadify.RunStep(ctx, thread, name, fn)` (Way 2) or `threadify.RunStepAs(ctx, conn.Step(...), fn)` (Way 1) whenever the wrapped call returns a value; only use `.Run(...)` when the call returns `error` alone.
+
 ```go
-// Way 1 (default): independent handler/RPC — business key creates or resumes the thread on exit.
-func refundOrder(ctx context.Context, conn *threadify.Connection, orderID, customerID string, amountCents int, reason string) error {
+// Way 1 (default): independent handler/RPC returning a value — use threadify.RunStepAs
+// so the typed result is returned directly without mutating outer variables.
+func chargeOrder(ctx context.Context, conn *threadify.Connection, orderID, customerID string, amountCents int) (Receipt, error) {
     defaults := threadify.ThreadOptions{
         Label: "Order " + orderID,
         Refs:  map[string]string{"order_id": orderID, "customer_id": customerID}, // Creation defaults only
         Tags:  []string{"billing"},
     }
-    return conn.Step("order:"+orderID, "refund_order").
-        WithOptions(threadify.ReportOptions{Thread: &defaults}).
-        Run(ctx, func(step *threadify.StepContext) error {
-            step.AddContext(map[string]any{"amount_cents": amountCents, "reason": reason})
-            step.IdempotencyKey("refund:" + orderID) // Optional dedup key for retries
-            if amountCents > 50_000 {
-                step.Failed("Refund over $500 requires manager approval") // Business rejection -> status="failed"
-                return nil                                               // Return nil so it isn't recorded as "error"
-            }
-            return issueRefund(step, orderID, amountCents)
-        })
+    step := conn.Step("order:"+orderID, "charge_order").
+        WithOptions(threadify.ReportOptions{Thread: &defaults})
+    return threadify.RunStepAs(ctx, step, func(sc *threadify.StepContext) (Receipt, error) {
+        sc.AddContext(map[string]any{"amount_cents": amountCents})
+        sc.IdempotencyKey("charge:" + orderID) // Optional dedup key for retries
+        if amountCents > 50_000 {
+            sc.Failed("Charge over $500 requires manager approval") // Business rejection -> status="failed"
+            return Receipt{Status: "rejected"}, nil                 // Return nil so it isn't recorded as "error"
+        }
+        return gateway.Charge(sc, orderID, amountCents)             // Returned error -> status="error"
+    })
 }
 
-// Way 1 by existing Threadify ID (use threadify.RunStepAs to return a typed value):
+// Way 1 (error-only) by existing Threadify ID:
 func sendReceipt(ctx context.Context, conn *threadify.Connection, threadID, orderID string) error {
     return conn.StepByID(threadID, "send_receipt").Run(ctx, func(step *threadify.StepContext) error {
         if err := step.Step("render_pdf", func(child *threadify.StepContext) error {

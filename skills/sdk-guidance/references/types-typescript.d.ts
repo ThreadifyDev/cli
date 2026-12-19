@@ -292,6 +292,86 @@ export interface ThreadEndResult {
   message?: string;
 }
 
+export type ProfileDataRange = '7d' | '30d' | '90d' | 'all';
+
+export interface ProfileDataOptions {
+  /** Optional list of section keys to evaluate; omit to fetch all sections. */
+  sections?: string[];
+  /** Time window to evaluate: '7d', '30d', '90d', or 'all'. */
+  range?: ProfileDataRange;
+  /** Optional pinned profile definition version; defaults to the live version. */
+  version?: number;
+}
+
+export interface ProfileSectionOptions {
+  range?: ProfileDataRange;
+  version?: number;
+}
+
+export interface ProfileEntitiesListOptions extends ProfileDataOptions {
+  /** Only return entities active at or after this RFC3339 timestamp or Date (for incremental ETL syncs). */
+  updatedSince?: string | Date;
+  limit?: number;
+  offset?: number;
+  /** Set false to return entity metadata without evaluating section queries (default true). */
+  includeData?: boolean;
+}
+
+export interface ProfileDataMeta {
+  slug: string;
+  name: string;
+  version: number;
+  refs: string[];
+}
+
+export interface ProfileDataEntityMeta {
+  id?: string;
+  ref: string;
+  name?: string;
+  createdAt?: string;
+  lastActiveAt?: string;
+}
+
+export interface ProfileSectionData {
+  key: string;
+  label: string;
+  description?: string;
+  data: Record<string, any>;
+}
+
+export interface ProfileDataResponse {
+  profile: ProfileDataMeta;
+  entity: ProfileDataEntityMeta;
+  range: string;
+  evaluatedAt: string;
+  sections: Record<string, ProfileSectionData>;
+  data: Record<string, Record<string, any>>;
+}
+
+export interface ProfileSectionResponse {
+  profile: ProfileDataMeta;
+  entity: ProfileDataEntityMeta;
+  range: string;
+  evaluatedAt: string;
+  section: ProfileSectionData;
+}
+
+export interface ProfileEntityExportItem {
+  entity: ProfileDataEntityMeta;
+  sections?: Record<string, ProfileSectionData>;
+  data?: Record<string, Record<string, any>>;
+}
+
+export interface ProfileEntitiesExportResponse {
+  profile: ProfileDataMeta;
+  range: string;
+  evaluatedAt: string;
+  totalCount: number;
+  limit: number;
+  offset: number;
+  items: ProfileEntityExportItem[];
+}
+
 export class ThreadInstance {
   /** Thread ID */
   readonly threadId: string;
@@ -444,6 +524,21 @@ export class Connection {
    * Get validation results for a thread, optionally for one step
    */
   getValidationResults(threadId: string, stepName?: string): Promise<ValidationResult[]>;
+
+  /**
+   * Fetch evaluated sectioned profile data for an entity (full profile or selected sections).
+   */
+  getProfile(slug: string, refValue: string, options?: ProfileDataOptions): Promise<ProfileDataResponse>;
+
+  /**
+   * Fetch a single named section of an entity's profile data.
+   */
+  getProfileSection(slug: string, refValue: string, section: string, options?: ProfileSectionOptions): Promise<ProfileSectionResponse>;
+
+  /**
+   * List or incrementally export entity profiles with sectioned data (for ETL pipelines).
+   */
+  listProfileEntities(slug: string, options?: ProfileEntitiesListOptions): Promise<ProfileEntitiesExportResponse>;
 
   /**
    * Subscribe to notification events for a specific step

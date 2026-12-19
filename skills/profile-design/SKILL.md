@@ -1,63 +1,62 @@
 ---
 name: profile-design
-description: Design, review, or explain Threadify TypeScript entity profiles (@threadify/profiles), custom metric queries, and Overview layouts using observed thread and entity data.
+description: Design, review, or explain API-first Threadify TypeScript entity profiles (@threadify/profiles) with sectioned execution data (metrics and extracted facts), optional Overview layouts, and REST/GraphQL/SDK reads.
 ---
 
 # Threadify entity profile design
 
-Author, backtest, and sync TypeScript entity profiles (`@threadify/profiles`) with custom metric queries and overview layouts.
+A profile gathers what happened to one entity (a customer, vendor, account or agent) across every thread that references it. Apps, rulebooks and exports read it through an API. The dashboard Overview is optional.
 
-Entity profile definitions are TypeScript files kept in the user's repository,
-for example `threadify/profiles/customers.profile.ts`. They are authored with
-`@threadify/profiles`, compiled locally by `threadify profile sync` (embedded
-`esbuild`, no Node.js required), and executed safely by the Engine. YAML profile
-configs (`threadify profile-types`) and dashboard create/edit forms no longer
-exist.
+Profiles are TypeScript files in the user's repo, such as `threadify/profiles/customers.profile.ts`. YAML configs and dashboard forms no longer exist.
 
 ## Gathering evidence
 
-1. Inspect existing workspace profile types and real entities or threads
-   (via `get_entity_profile`, `search_threads`, `get_thread`, or `threadify profiles list`)
-   before proposing a new slug or reference keys, to confirm actual `ref` keys,
-   step names, and `step.context` fields.
-2. Ask focused questions when identity keys, metric definitions, or team
-   ownership are ambiguous; do not invent step names or context keys that were
-   not observed or requested.
+1. Check existing profile types and real threads first, to confirm the actual ref keys, step names and context fields.
+2. Ask when the identity key, sections, fields or owning team are unclear. Never invent step names or context keys.
 
-## Authoring code entity profiles (`@threadify/profiles`)
+## Authoring sectioned entity profiles (`@threadify/profiles`)
 
 ```ts
-import { profile, query, agg, col, and, expr, view } from "@threadify/profiles";
+import { profile, section, query, agg, col, and, view } from "@threadify/profiles";
 
-const dailyRefundVolume = query
+const refundCount = query.steps("issue_refund").where(col.status.eq("success")).select({ count: agg.count() });
+
+const dailyRefunds = query
   .steps("issue_refund")
   .where(and(col.status.eq("success"), col.context("currency").eq("USD")))
-  .select({
-    period: col.thread.createdAt.bucket("day"),
-    value: agg.sum(col.contextNumber("amount")),
-  })
+  .select({ period: col.thread.createdAt.bucket("day"), value: agg.sum(col.contextNumber("amount")) })
   .groupBy("period")
   .orderBy("period", "asc");
 
+// A fact rather than a metric: the latest plan.
+const latestPlan = query
+  .steps("subscription_updated")
+  .where(col.status.eq("success"))
+  .select({ plan: col.context("plan"), updatedAt: col.finishedAt })
+  .orderBy("updatedAt", "desc")
+  .limit(1);
+
 export default profile("customers", {
   name: "Customers",
-  description: "Customer delivery and refund health",
-  refs: ["customer_id", "crm_contact_id"],
-  metrics: {
-    daily_refund_volume: {
-      label: "Daily refund volume (USD)",
-      unit: "USD",
-      query: dailyRefundVolume,
-    },
+  refs: ["customer_id"],
+  sections: {
+    billing: section({
+      label: "Billing",
+      fields: {
+        refund_count: { label: "Refunds", query: refundCount },
+        daily_refunds: { label: "Daily refunds", unit: "USD", query: dailyRefunds },
+        latest_plan: { label: "Current plan", query: latestPlan },
+      },
+    }),
   },
+  // Optional. Fields left out are still served by the API.
   overview: view({
-    title: "Customer Overview",
+    title: "Customer overview",
     range: "30d",
     columns: 2,
     blocks: [
-      { source: "totalDeliveries", title: "Total deliveries" },
-      { metric: "daily_refund_volume", display: "line" },
-      { source: "details", title: "Profile details" },
+      { field: "refund_count", display: "stat" },
+      { field: "daily_refunds", display: "line" },
     ],
   }),
 });
@@ -65,75 +64,54 @@ export default profile("customers", {
 
 ### Key rules & API summary
 
-- **Identity**: `slug` is lowercase `[a-z0-9_-]+`; `refs` takes 1–5 unique,
-  durable thread reference keys (avoid mutable fields like display names).
-- **Imports**: Only `@threadify/profiles` may be imported (no `@threadify/sdk`
-  or `@threadify/rules`). Connected CLI commands auto-install
-  `.threadify/profiles.d.ts` and `threadify/profiles/tsconfig.json`;
-  `profile setup`, `profile sync`, and `profile publish` also refresh
-  `.threadify/types/rulebook-profiles.d.ts` so rulebook `before` checks can
-  read scalar step-count (`count` / `countDistinct`) metrics via
-  `ctx.profiles.<slug>.<metric>.within("24h" | "45d")` and `.allTime()`.
-  `threadify profile pull` requires a synced code version (legacy UI synthesis
-  was removed).
-- **Query roots**: `query.threads()`, `query.steps(stepName?)`,
-  `query.violations()`, `query.substeps(substepName?, stepName?)`.
-- **Clauses**: `.where(...)`, `.select({ alias: expr })`, `.groupBy(...)`,
-  `.having(...)`, `.orderBy(field, "asc" | "desc")`, `.limit(n)` (`1..1000`).
-- **Columns (`col`)**:
-  - `threads`: `id`, `rulebook`, `rulebookVersion`, `status`, `owner`,
-    `createdAt`, `completedAt`, `durationMs`
-  - `steps`: `id`, `threadId`, `stepName`, `status`, `retries`, `actor`,
-    `service`, `startedAt`, `finishedAt`, `durationMs`, `firstSeenAt`,
-    `lastUpdatedAt`, plus `col.thread.*`
-  - `violations`: `id`, `threadId`, `stepId`, `stepName`, `severity`,
-    `violationType`, `rule`, `rulebook`, `timestamp`, plus `col.thread.*`
-  - `substeps`: `id`, `threadId`, `stepId`, `name`, `status`, `recordedAt`, plus
-    `col.step.*` and `col.thread.*`
-  - JSONB: `col.context(path)` / `col.contextNumber(path)` /
-    `col.contextBool(path)` (on `steps`/`substeps`); `col.payload(path)` /
-    `col.payloadNumber(path)` / `col.payloadBool(path)` (on `substeps`).
-  - Helpers: `.bucket("hour" | "day" | "week" | "month")` on timestamps,
-    `col.field(alias)`.
-- **Predicates**: `.eq`, `.neq`, `.in`, `.gt`, `.gte`, `.lt`, `.lte`,
-  `.isNull()`, `.isNotNull()`, `.contains(substr)`; combinators `and`, `or`,
-  `not`; thread predicates `hasTag(tag)`, `hasStep(step, status?)`,
-  `hasViolation(severity?)`.
-- **Aggregations (`agg`) & arithmetic (`expr`)**: `agg.count(expr?)`,
-  `agg.countDistinct(expr)`, `agg.sum`, `agg.avg`, `agg.min`, `agg.max`,
-  `agg.rate(predicate)`, `agg.percentile(p, expr)` (`0 < p < 1`);
-  `expr.lit`, `expr.add`, `expr.sub`, `expr.mul`, `expr.div`, `expr.round`.
-- **Safety bounds**: Engine always injects entity ref, team, and time-window
-  scoping with parameterized args; max AST depth 8, max predicates 32, max
-  select fields 10, max JSONB path depth 6.
-- **Overview (`view(...)`)**: `range` is `"7d" | "30d" | "90d"`, optional
-  `columns: 1 | 2`, and `blocks` combining built-in sources
-  (`totalDeliveries`, `completedSuccessfully`, `validationViolations`,
-  `averageDeliveryTimeMs`, `deliveryHealthScore`, `details`, `computedMetrics`,
-  `deliveryHealth`, `deliveryTrendChart`, `deliveryHealthChart`) and custom
-  metric blocks `{ metric: "<key>", display: "card" | "table" | "line" | "bar" }`.
+- **Identity:** 1–5 durable ref keys, never something that changes, such as a display name.
+- **Names:** the slug and section keys use `[a-z0-9_-]`. Field keys must be unique across the whole profile.
+- **Limits:** 25 sections, 50 fields each, 100 in total; 10 selected columns per query.
+- **Old profiles** may use flat `metrics`. It still works, but write `sections`.
+- **Result shape:** one row gives a single value, or an object if it selects several columns, or `null`. A grouped query or a list gives an array.
+- **Rulebooks** can read a field only when it is a single `agg.count()` or `agg.countDistinct(...)` over `query.steps(...)`.
+
+| Query | Columns (`col.*`) |
+| --- | --- |
+| `query.threads()` | `id`, `rulebook`, `rulebookVersion`, `status`, `owner`, `createdAt`, `completedAt`, `durationMs` |
+| `query.steps(name?)` | `id`, `threadId`, `stepName`, `status`, `retries`, `actor`, `service`, `startedAt`, `finishedAt`, `durationMs`, `firstSeenAt`, `lastUpdatedAt` |
+| `query.violations()` | `id`, `threadId`, `stepId`, `stepName`, `severity`, `violationType`, `rule`, `rulebook`, `timestamp` |
+| `query.substeps(name?, step?)` | `id`, `threadId`, `stepId`, `name`, `status`, `recordedAt`, and `col.step.*` |
+
+- Every query except `threads` also has `col.thread.*`.
+- **Context:** `col.context(path)`, `contextNumber`, `contextBool`. Sub-steps also have `payload`, `payloadNumber`, `payloadBool`.
+- **Clauses:** `.where`, `.select`, `.groupBy`, `.having`, `.orderBy`, `.limit(1–1000)`.
+- **Conditions:** `.eq`, `.neq`, `.in`, `.gt`, `.gte`, `.lt`, `.lte`, `.isNull()`, `.isNotNull()`, `.contains()`, combined with `and`, `or`, `not`. For threads: `hasTag(tag)`, `hasStep(step, status?)`, `hasViolation(severity?)`.
+- **Maths:** `agg.count`, `countDistinct`, `sum`, `avg`, `min`, `max`, `rate(condition)`, `percentile(p, expr)`; `expr.add`, `sub`, `mul`, `div`, `round`, `lit`. Group times with `.bucket("hour" | "day" | "week" | "month")`.
+- **Overview:** `range` is `"7d"`, `"30d"` or `"90d"`. `display` is `stat`, `card`, `gauge`, `line`, `bar`, `donut`, `ranking` or `table`.
+
+## Consuming profile data via REST, GraphQL, and SDKs
+
+Reads need the `entity_profile_type.read` permission.
+
+```text
+GET /v1/profiles/:slug/entities/:refValue?sections=billing&range=30d
+GET /v1/profiles/:slug/entities/:refValue/sections/:section?range=30d
+GET /v1/profiles/:slug/entities?sections=billing&updated_since=2026-01-01T00:00:00Z&limit=50&offset=0
+```
+
+| Read | TypeScript | Python | Go |
+| --- | --- | --- | --- |
+| One entity | `conn.getProfile(slug, ref, { sections, range })` | `conn.get_profile(slug, ref, sections=, range=)` | `conn.GetProfile(ctx, slug, ref, threadify.ProfileDataOptions{...})` |
+| One section | `conn.getProfileSection(slug, ref, section)` | `conn.get_profile_section(...)` | `conn.GetProfileSection(...)` |
+| Many entities | `conn.listProfileEntities(slug, { updatedSince, limit })` | `conn.list_profile_entities(...)` | `conn.ListProfileEntities(...)` |
+
+GraphQL: `profileData(slug, refValue, sections, range) { slug version refValue range evaluatedAt sections { key label data } data }`.
 
 ## Delivering, backtesting, and syncing the profile
 
-Write the definition to `threadify/profiles/<slug>.profile.ts` (use
-`threadify profile init <slug>` for a starter scaffold). The CLI workflow to
-backtest, diff, and upload it is:
-
 ```sh
+threadify profile init <slug>     # scaffold; editor types install when connected
 threadify profile test threadify/profiles/<slug>.profile.ts --range 30d --show-sql
 threadify profile diff threadify/profiles/<slug>.profile.ts
-threadify profile sync threadify/profiles/<slug>.profile.ts          # uploads Draft (safe default)
-threadify profile publish <slug> --version 1                         # promotes Live when asked
+threadify profile sync threadify/profiles/<slug>.profile.ts    # draft
+threadify profile publish <slug> --version 1                   # only when asked
+threadify profiles get --type <slug> --ref-value CUST-001      # read one entity
 ```
 
-To upsert or inspect explicit entity profiles after a live definition exists:
-
-```sh
-threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name 'Jane Doe'
-threadify profiles list --type Customers
-threadify profiles get --type Customers --ref-value CUST-001
-threadify profiles history --id PROFILE_ID
-```
-
-Never claim a profile was compiled, backtested, synced, or published without a
-confirming command or tool result.
+Never claim a profile was compiled, tested, synced or published without a command or tool result that confirms it.

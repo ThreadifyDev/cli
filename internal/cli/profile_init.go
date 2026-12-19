@@ -27,37 +27,33 @@ func profileInit(slug, dir string, jsonOut bool, out io.Writer) error {
 	}
 	displayName := titleFromSlug(slug)
 	defaultRef := defaultRefFromSlug(slug)
-	source := fmt.Sprintf(`import { profile, query, agg, col, and, view } from "@threadify/profiles";
+	source := fmt.Sprintf(`import { profile, section, query, agg, col, view } from "@threadify/profiles";
 
-// Example metric query (uncomment and adapt to your steps & context fields):
-// const dailyVolume = query
-//   .steps("issue_refund")
-//   .where(and(col.status.eq("success"), col.context("currency").eq("USD")))
-//   .select({
-//     period: col.thread.createdAt.bucket("day"),
-//     value: agg.sum(col.contextNumber("amount")),
-//   })
-//   .groupBy("period")
-//   .orderBy("period", "asc");
+const totalThreads = query
+  .threads()
+  .select({ value: agg.count() });
 
 export default profile(%q, {
   name: %q,
   description: "%s entity profile",
   refs: [%q],
-  metrics: {
-    // daily_volume: {
-    //   label: "Daily volume (USD)",
-    //   unit: "USD",
-    //   query: dailyVolume,
-    // },
+  sections: {
+    summary: section({
+      label: "Summary",
+      fields: {
+        total_threads: {
+          label: "Total threads",
+          query: totalThreads,
+        },
+      },
+    }),
   },
   overview: view({
     title: "%s Overview",
     range: "30d",
     columns: 2,
     blocks: [
-      { source: "totalDeliveries", title: "Total deliveries" },
-      // { metric: "daily_volume", display: "line" },
+      { field: "total_threads", display: "stat" },
       { source: "details", title: "Profile details" },
     ],
   }),

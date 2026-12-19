@@ -121,7 +121,8 @@ func webhookInit(name, dir string, jsonOut bool, out io.Writer) error {
 	source := fmt.Sprintf(`import { webhook } from "@threadify/webhooks";
 
 // Route one or more provider "<service>.<event>" webhook paths through a single action function.
-// Connected providers filter server-side to these exact events; every delivered event contributes a step onto a thread.
+// Return a step to record the event, or { skip: "why" } to ignore one that isn't relevant.
+// If this event can start a thread, name its rulebook in thread.rulebook.
 export default webhook(%q, {
   description: "%s inbound webhook handler",
   on: ["stripe.charge.disputed", "stripe.charge.succeeded"],

@@ -41,16 +41,7 @@ func TestProfileInitWorksOfflineAndProducesCompilableScaffold(t *testing.T) {
 	require.Equal(t, "customers", comp.Slug)
 	require.Equal(t, []string{"customer_id"}, comp.Refs)
 	require.Contains(t, comp.Compiled, `require("@threadify/profiles")`)
-
-	// Uncommenting the sample query-builder metric produces a compilable metric.
-	uncommented := strings.ReplaceAll(comp.Source, "// const dailyVolume", "const dailyVolume")
-	uncommented = strings.ReplaceAll(uncommented, "//   ", "  ")
-	uncommented = strings.ReplaceAll(uncommented, "// daily_volume:", "daily_volume:")
-	uncommented = strings.ReplaceAll(uncommented, "// },", "},")
-	uncommented = strings.ReplaceAll(uncommented, "// { metric:", "{ metric:")
-	compWithMetric, err := compileProfileSource(uncommented, result.File)
-	require.NoError(t, err)
-	require.Equal(t, []string{"daily_volume"}, compWithMetric.MetricKeys)
+	require.Equal(t, []string{"total_threads"}, comp.MetricKeys)
 
 	_, err = os.Stat(profileLockPath)
 	require.True(t, os.IsNotExist(err), "local scaffolding must not create a sync lockfile")

@@ -463,3 +463,16 @@ func TestMapperHeaderThreadKeyPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestSpanStatusMatchesSDKStatuses(t *testing.T) {
+	ctx := map[string]string{}
+	failed := &tracepb.Span{Status: &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR, Message: "carrier timeout"}}
+	if got := spanStatus(failed, ctx); got != "error" || ctx["error"] != "carrier timeout" {
+		t.Fatalf("span error: got status %q, context %v", got, ctx)
+	}
+	for _, code := range []tracepb.Status_StatusCode{tracepb.Status_STATUS_CODE_UNSET, tracepb.Status_STATUS_CODE_OK} {
+		if got := spanStatus(&tracepb.Span{Status: &tracepb.Status{Code: code}}, ctx); got != "success" {
+			t.Fatalf("%v: got %q", code, got)
+		}
+	}
+}

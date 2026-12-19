@@ -428,10 +428,40 @@ func (r *agentREPL) executeTurn(ctx context.Context, prompt string) error {
 		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			return r.recoverInterruptedTurn(ctx, turn)
 		}
+		var expired *expiredClientToolError
+		if errors.As(err, &expired) {
+			return r.recoverExpiredClientTool(ctx, prompt, expired)
+		}
 		return err
 	}
 	r.lastThoughts = turn.ThinkingBlocks
 	return nil
+}
+
+func (r *agentREPL) recoverExpiredClientTool(ctx context.Context, prompt string, expired *expiredClientToolError) error {
+	r.ui.StopSpinner()
+	if r.jsonOut {
+		return expired
+	}
+	r.ui.PrintWarning(expired.headline())
+	if r.confirmAskAgain(ctx) {
+		return r.executeTurn(ctx, prompt)
+	}
+	r.ui.PrintStatusNote("Type your next message when you're ready.")
+	return nil
+}
+
+func (r *agentREPL) confirmAskAgain(ctx context.Context) bool {
+	if r.out == nil || r.sandbox == nil {
+		return false
+	}
+	r.ui.PrintConfirmPrompt(r.out, "Ask", "again", false)
+	raw, err := r.sandbox.readQuestionAnswer(ctx)
+	if err != nil {
+		return false
+	}
+	ans := strings.ToLower(strings.TrimSpace(raw))
+	return ans == "y" || ans == "yes"
 }
 
 func (r *agentREPL) recoverInterruptedTurn(ctx context.Context, turn *agentTurnResult) error {
@@ -778,30 +808,60 @@ func (hc *harnestClient) newRequest(ctx context.Context, method, subPath, accept
 	return req, nil
 }
 
+type expiredClientToolError struct {
+	toolName string
+	detail   string
+}
+
+func (e *expiredClientToolError) headline() string {
+	if e.toolName == "ask_question" {
+		return "That question expired before your answer was sent."
+	}
+	return "That prompt expired before your response was sent."
+}
+
+func (e *expiredClientToolError) Error() string {
+	return e.headline() + " Ask again to continue."
+}
+
+func isClientToolExpiredDetail(detail string) bool {
+	lower := strings.ToLower(detail)
+	return strings.Contains(lower, "client tool") || strings.Contains(lower, "expired")
+}
+
+func (hc *harnestClient) formatClientToolHTTPError(toolName string, status int, body []byte) error {
+	detail := extractAgentErrorDetail(body, hc.c.key)
+	if status == http.StatusNotFound || (status == http.StatusConflict && isClientToolExpiredDetail(detail)) {
+		return &expiredClientToolError{toolName: toolName, detail: detail}
+	}
+	return hc.formatHTTPError(status, body)
+}
+
 func (hc *harnestClient) formatHTTPError(status int, body []byte) error {
 	detail := extractAgentErrorDetail(body, hc.c.key)
 	if status >= 300 && status < 400 {
 		return fmt.Errorf("Engine returned HTTP %d redirect; redirects are not allowed", status)
 	}
+	if status == http.StatusNotFound && isClientToolExpiredDetail(detail) {
+		return &expiredClientToolError{detail: detail}
+	}
 	switch status {
 	case http.StatusUnauthorized:
-		if detail != "" {
-			return fmt.Errorf("authentication failed (HTTP 401): %s — run `threadify login` or check THREADIFY_API_KEY", detail)
-		}
-		return fmt.Errorf("authentication failed (HTTP 401) — run `threadify login` or check THREADIFY_API_KEY")
+		return formatAgentDetailError("authentication failed (HTTP 401)", detail, "run `threadify login` or check THREADIFY_API_KEY")
 	case http.StatusForbidden:
-		if detail != "" {
-			return fmt.Errorf("permission denied (HTTP 403): %s — ensure your API key has agent access", detail)
-		}
-		return fmt.Errorf("permission denied (HTTP 403) — ensure your API key has agent access")
+		return formatAgentDetailError("permission denied (HTTP 403)", detail, "ensure your API key has agent access")
 	case http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable:
-		if detail != "" {
-			return fmt.Errorf("Threadify agent is unavailable (HTTP %d): %s — ensure the Engine was started with --with-agent and ai.enabled is true (`threadify ai status`)", status, detail)
-		}
-		return fmt.Errorf("Threadify agent is unavailable (HTTP %d) — ensure the Engine was started with --with-agent and ai.enabled is true (`threadify ai status`)", status)
+		return formatAgentDetailError(fmt.Sprintf("Threadify agent is unavailable (HTTP %d)", status), detail, "ensure the Engine was started with --with-agent and ai.enabled is true (`threadify ai status`)")
 	default:
 		return &httpError{Status: status, Body: redact(string(body), hc.c.key)}
 	}
+}
+
+func formatAgentDetailError(prefix, detail, hint string) error {
+	if detail != "" {
+		return fmt.Errorf("%s: %s — %s", prefix, detail, hint)
+	}
+	return fmt.Errorf("%s — %s", prefix, hint)
 }
 
 func extractAgentErrorDetail(body []byte, key string) string {
@@ -895,7 +955,7 @@ func (hc *harnestClient) deleteSession(sessionID string) error {
 	return hc.formatHTTPError(resp.StatusCode, data)
 }
 
-func (hc *harnestClient) submitClientTool(ctx context.Context, pendingID string, output any) (harnestEvent, error) {
+func (hc *harnestClient) submitClientTool(ctx context.Context, toolName, pendingID string, output any) (harnestEvent, error) {
 	body, err := json.Marshal(map[string]any{"output": output})
 	if err != nil {
 		return harnestEvent{}, err
@@ -917,7 +977,7 @@ func (hc *harnestClient) submitClientTool(ctx context.Context, pendingID string,
 		return harnestEvent{}, fmt.Errorf("Engine response exceeds 16 MiB")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return harnestEvent{}, hc.formatHTTPError(resp.StatusCode, data)
+		return harnestEvent{}, hc.formatClientToolHTTPError(toolName, resp.StatusCode, data)
 	}
 	var ev harnestEvent
 	if err := json.Unmarshal(data, &ev); err != nil {
@@ -1522,7 +1582,7 @@ func (s *agentTurnState) runSingleContinuation(ctx context.Context, tool *harnes
 	}
 	s.ui.StartSpinner(waitLabel)
 
-	res, err := s.hc.submitClientTool(ctx, tool.ID, toolOut)
+	res, err := s.hc.submitClientTool(ctx, tool.Name, tool.ID, toolOut)
 	s.ui.StopSpinner()
 	if err != nil {
 		if ctx.Err() != nil {

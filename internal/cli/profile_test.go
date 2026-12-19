@@ -47,7 +47,7 @@ export default profile("customers", {
     range: "30d",
     columns: 2,
     blocks: [
-      { source: "totalDeliveries", title: "Total deliveries" },
+      { metric: "refund_count", display: "stat" },
       { metric: "daily_refund_volume", display: "line" },
       { source: "details", title: "Profile details" },
     ],
@@ -517,7 +517,7 @@ export default profile("customers", {
     refund_count: { label: "Refunds", query: query.steps("refund").select({ value: agg.count() }) },
     legacy_metric: { label: "Legacy", query: query.threads().select({ value: agg.count() }) },
   },
-  overview: view({ title: "V1", columns: 2, blocks: [{ source: "totalDeliveries" }] }),
+  overview: view({ title: "V1", range: "30d", columns: 2, blocks: [{ source: "details" }] }),
 });
 `
 	after := `import { profile, query, agg, view } from "@threadify/profiles";
@@ -528,7 +528,7 @@ export default profile("customers", {
     refund_count: { label: "Refund Count (Updated)", query: query.steps("refund").select({ value: agg.count() }) },
     new_metric: { label: "New", query: query.violations().select({ value: agg.count() }) },
   },
-  overview: view({ title: "V2", columns: 3, blocks: [{ source: "totalDeliveries" }] }),
+  overview: view({ title: "V2", range: "30d", columns: 1, blocks: [{ source: "details" }] }),
 });
 `
 	s := summarizeProfileDiff(before, after)

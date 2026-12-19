@@ -73,9 +73,9 @@ const help = `Threadify management CLI
   threadify rulebooks versions --id ID
   threadify rulebooks delete --id ID --yes
   threadify profiles create --type-id ID --ref-value CUST-001 --name "Jane Doe"
-  threadify profiles list --type Customers [--search TEXT] [--limit 50] [--offset 0]
+  threadify profiles list --type customers [--search TEXT] [--limit 50] [--offset 0]
   threadify profiles get --id ID
-  threadify profiles get --type Customers --ref-value CUST-001
+  threadify profiles get --type customers --ref-value CUST-001
   threadify profiles history --id ID [--limit 50] [--offset 0]
   threadify threads resolve --thread-key KEY [--label LABEL] [--rulebook NAME] [--role ROLE] [--refs JSON] [--tags JSON]
   threadify threads start [--label LABEL]   Deprecated unkeyed creation

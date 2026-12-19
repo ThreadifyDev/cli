@@ -895,6 +895,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 	if err != nil {
 		return err
 	}
+	resp.Warnings = mergeUniqueWarnings(resp.Warnings, compiled.Warnings)
 
 	if opts.JSONOut {
 		if err := encodeJSON(out, resp); err != nil {
