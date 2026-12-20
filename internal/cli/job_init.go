@@ -79,10 +79,8 @@ func jobWriteInitOutput(name, target, provider, testArgs string, jsonOut bool, o
 }
 
 const jobHTTPStarterBody = `    const result = await ctx.step("notify_downstream", async () => {
-      const token = ctx.secret("WEBHOOK_TOKEN");
       const res = await ctx.http("https://api.example.com/webhooks/threadify", {
         method: "POST",
-        headers: token ? { Authorization: "Bearer " + token } : undefined,
         body: {
           runId: ctx.runId,
           threadId: ctx.thread.id,

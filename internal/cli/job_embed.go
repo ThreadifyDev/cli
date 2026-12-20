@@ -148,13 +148,13 @@ declare module "@threadify/jobs" {
     readonly input: Readonly<Record<string, Json>>;
     readonly trigger: JobTriggerInfo;
     readonly thread: ThreadSnapshot;
-    /** Resolves a secret from Engine-configured job secrets / env allowlist. */
-    secret(name: string): string | undefined;
     /**
      * Makes an outbound HTTP (` + "`http://`" + ` or ` + "`https://`" + `) request.
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
      */
     http<T = Json>(url: string, options?: JobHttpOptions): Promise<JobHttpResponse<T>>;
+    /** Unified connector client (auto-routes to Fused or Nango, plus ` + "`.fused`" + ` and ` + "`.nango`" + `). Must run inside ` + "`ctx.step(...)`" + `. */
+    readonly connectors: JobConnectors;
     /**
      * Executes an operation on the team's connected Fused App (` + "`POST /v1/apps/{app_id}/executions`" + `).
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed with a deterministic ` + "`Idempotency-Key`" + `.
@@ -182,6 +182,19 @@ declare module "@threadify/jobs" {
       fn: () => Promise<T> | T,
       options?: JobStepOptions<T>
     ): Promise<T>;
+  }
+
+  export interface JobConnectorOptions extends JobFusedOptions {
+    readonly provider?: "fused" | "nango";
+    readonly providerConfigKey?: string;
+    readonly connectionId?: string;
+  }
+
+  export interface JobConnectors {
+    <K extends keyof FusedOperations & string>(operation: K, input?: FusedOperationInput<K>, options?: JobConnectorOptions): Promise<JobFusedResponse<FusedOperationOutput<K>>>;
+    <T = Json>(operation: string, input?: Record<string, Json>, options?: JobConnectorOptions): Promise<JobFusedResponse<T>>;
+    fused: JobContext["fused"];
+    nango: JobContext["nango"];
   }
 
   export interface JobNangoOptions {

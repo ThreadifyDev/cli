@@ -79,21 +79,15 @@ import { job, NonRetryableError } from "@threadify/jobs";
 export default job("open_access_ticket", {
   description: "Ask the security team to revoke access by hand",
   async run(ctx) {
-    const url = ctx.secret("SECURITY_WEBHOOK_URL");
     const employeeId = String(ctx.input.employeeId ?? "");
-    if (!url || !employeeId) {
-      throw new NonRetryableError("Missing SECURITY_WEBHOOK_URL or employeeId");
+    if (!employeeId) {
+      throw new NonRetryableError("Missing employeeId");
     }
     await ctx.step("access_ticket_opened", async () => {
-      const res = await ctx.http(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": `access-ticket-${employeeId}`,
-        },
-        body: { employeeId },
+      const res = await ctx.connectors("security.openAccessTicket", { employeeId }, {
+        idempotencyKey: `access-ticket-${employeeId}`,
       });
-      if (!res.ok) throw new Error(`Security webhook returned ${res.status}`);
+      if (!res.ok) throw new Error(`Security ticket connector returned ${res.status}`);
       return { opened: true };
     });
   },
@@ -138,7 +132,7 @@ checking whether the action was already done before repeating it.
 
 ## Connectors and external systems
 
-Outbound connector calls (`ctx.fused`, `ctx.nango`, `ctx.http` + `ctx.secret`)
+Outbound connector calls (`ctx.connectors`, `ctx.connectors.fused`, `ctx.connectors.nango`, `ctx.http`)
 and connector-backed inbound webhooks (`@threadify/webhooks` from Fused or Nango)
 are covered in `connector-guidance`. Always place outbound connector calls inside
 `ctx.step(...)` so retries replay checkpoints instead of repeating remote side effects.

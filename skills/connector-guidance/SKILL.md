@@ -1,15 +1,15 @@
 ---
 name: connector-guidance
-description: Connect external systems via Fused, Nango, or direct HTTP in Threadify — covering both outbound calls from hosted jobs (ctx.fused, ctx.nango, ctx.http, ctx.secret) and connector-backed inbound webhooks (@threadify/webhooks) that route external events onto threads.
+description: Connect external systems via unified connectors (Fused or Nango) or internal HTTP in Threadify — covering outbound calls from hosted jobs and rulebook output scrubbers (ctx.connectors, ctx.fused, ctx.nango, ctx.http) and connector-backed inbound webhooks (@threadify/webhooks) that route external events onto threads.
 ---
 
 # Connector guidance
 
 | Need | Use |
 | --- | --- |
-| Call an operation on a connected Fused App | `ctx.fused` in a hosted job |
-| Call a Nango action on a connected integration | `ctx.nango` in a hosted job |
-| Call any other HTTP endpoint | `ctx.http` + `ctx.secret` in a hosted job |
+| Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` in a hosted job (or `connectors` in `scrub.output`) |
+| Call Fused- or Nango-specific provider options directly | `ctx.connectors.fused` / `ctx.fused` or `ctx.connectors.nango` / `ctx.nango` |
+| Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` in a hosted job (or `http` in `scrub.output`) |
 | Turn provider events from Fused or Nango into thread steps | `@threadify/webhooks` handler |
 
 - **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, retries and idempotency.
@@ -61,9 +61,9 @@ const res = await ctx.nango("send-message", { channel: "#on-call", text, dedupKe
 - Nango gets no automatic idempotency key. A crash after the call but before the step is saved can repeat it, so put a deduplication key in the input of any write.
 - The default timeout is 20 seconds and the maximum is 60.
 
-## Direct outbound HTTP (`ctx.http` and `ctx.secret`)
+## Direct outbound HTTP (`ctx.http`)
 
-- Read secrets with `ctx.secret("NAME")`. The team's egress policy must allow the URL.
+- Use `ctx.connectors(...)` for authenticated SaaS/external APIs (credentials stay encrypted in Engine Settings) and `ctx.http(...)` for allowlisted internal VPC or webhook endpoints.
 - Send an `Idempotency-Key` built from a business ID where the target supports one, never a random one.
 
 ## Test jobs
