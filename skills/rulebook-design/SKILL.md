@@ -54,6 +54,18 @@ export default rulebook(
     imports: ["identity_checks"], // latest live version; "name@3" pins one
     maxDuration: "24h", // 100ms–7d; records a violation and closes the thread
     steps: { allow: threadify.DECLARED, ignore: ["llm.*"], onUnknown: threadify.DENY },
+    summary: {
+      summary: "Refunds cannot exceed the payment and require a fresh manager approval.",
+      sourceLabel: "Refund policy notes",
+      translations: [
+        {
+          requirement: "Each refund needs its own manager approval",
+          implementation: "Before rule checks for a fresh 'approval' step before 'issue_refund'",
+          rules: ["Fresh approval before each refund"],
+        },
+      ],
+      assumptions: ["Escalations page support when issue_refund stays unrecovered for 15m"],
+    },
   },
 );
 ```
@@ -109,7 +121,10 @@ threadify rule init <name>        # scaffold; editor types install when connecte
 threadify rule test threadify/rulebooks/<name>.rulebook.ts --since 7d
 threadify rule diff threadify/rulebooks/<name>.rulebook.ts
 threadify rule sync threadify/rulebooks/<name>.rulebook.ts    # draft; add --publish --yes only when asked
+threadify rule summary <name>     # read or update the lightweight process summary without bumping version
 ```
+
+- Keep `summary` concise (what was requested, how requirements mapped to rules, open assumptions, and any approved exceptions)—never paste raw document dumps. For an existing synced rulebook, agents can also call the `set_rulebook_summary` MCP tool (or pipe JSON into `threadify rule summary <name> --stdin`).
 
 - For a new rulebook with no threads yet, test with `--rulebook "*"` or `--step <step_name>`. If no threads match, it wasn't tested, so say so.
 - Never claim a rulebook was compiled, tested, synced or published without a command or tool result that confirms it.

@@ -9,13 +9,15 @@ import (
 // Rulebook reads go through GraphQL, the same queries the dashboard and the
 // agent use; writes (sync, status changes, deletes) stay on the REST API.
 
-const rulebookVersionFields = `id version name status origin gitCommit source sourceFormat compiled contentHash createdBy imports { name version }`
+const rulebookProcessSummaryFields = `summary sourceLabel translations { requirement implementation rules } assumptions exceptions { scope reason approvedBy approvedAt } updatedAt updatedBy`
+
+const rulebookVersionFields = `id version name status origin gitCommit source sourceFormat compiled contentHash createdBy imports { name version } processSummary { ` + rulebookProcessSummaryFields + ` }`
 
 const rulebookImporterFields = `name version status pinnedVersion team { id name slug isDefault deleted }`
 
 const rulebookQuery = `query Rulebook($name: String, $version: Int, $status: String) {
   rulebook(name: $name, version: $version, status: $status) {
-    rulebook { id name latestVersion liveVersion }
+    rulebook { id name latestVersion liveVersion processSummary { ` + rulebookProcessSummaryFields + ` } }
     version { ` + rulebookVersionFields + ` }
     reach { followingLatest { ` + rulebookImporterFields + ` } pinned { ` + rulebookImporterFields + ` } hiddenImporters }
   }
@@ -58,24 +60,26 @@ const rulesSdkQuery = `query RulesSdk { rulesSdk { etag types } }`
 
 // graphRulebookVersion is a version as GraphQL returns it.
 type graphRulebookVersion struct {
-	ID           string               `json:"id"`
-	Version      int                  `json:"version"`
-	Name         string               `json:"name"`
-	Status       string               `json:"status"`
-	Origin       *string              `json:"origin"`
-	GitCommit    *string              `json:"gitCommit"`
-	Source       string               `json:"source"`
-	SourceFormat string               `json:"sourceFormat"`
-	Compiled     string               `json:"compiled"`
-	ContentHash  string               `json:"contentHash"`
-	CreatedBy    *string              `json:"createdBy"`
-	Imports      []rulebookImportSpec `json:"imports"`
+	ID             string                     `json:"id"`
+	Version        int                        `json:"version"`
+	Name           string                     `json:"name"`
+	Status         string                     `json:"status"`
+	Origin         *string                    `json:"origin"`
+	GitCommit      *string                    `json:"gitCommit"`
+	Source         string                     `json:"source"`
+	SourceFormat   string                     `json:"sourceFormat"`
+	Compiled       string                     `json:"compiled"`
+	ContentHash    string                     `json:"contentHash"`
+	CreatedBy      *string                    `json:"createdBy"`
+	Imports        []rulebookImportSpec       `json:"imports"`
+	ProcessSummary *rulebookProcessSummaryDTO `json:"processSummary,omitempty"`
 }
 
 func (v graphRulebookVersion) dto() rulebookVersionDTO {
 	out := rulebookVersionDTO{
 		ID: v.ID, Version: v.Version, Source: v.Source, SourceFormat: v.SourceFormat, Content: v.Compiled,
 		ContentHash: v.ContentHash, RulebookName: v.Name, Status: v.Status, GitCommit: v.GitCommit, Imports: v.Imports,
+		ProcessSummary: v.ProcessSummary,
 	}
 	if v.Origin != nil {
 		out.Origin = *v.Origin
@@ -242,7 +246,7 @@ func (c client) rulebooksRead(ctx context.Context, action, id, search string, li
 		}
 		return c.graphql(ctx, `query($id: ID, $version: Int) {
   rulebook(id: $id, version: $version) {
-    rulebook { id name description latestVersion liveVersion isOwner createdAt updatedAt }
+    rulebook { id name description latestVersion liveVersion isOwner processSummary { `+rulebookProcessSummaryFields+` } createdAt updatedAt }
     version { `+rulebookVersionFields+` rules { name description severity on before } createdAt publishedAt publishedBy }
     reach { followingLatest { name version status pinnedVersion } pinned { name version status pinnedVersion } hiddenImporters }
   }

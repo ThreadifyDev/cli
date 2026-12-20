@@ -38,8 +38,11 @@ the findings and chosen what to fix, unless they already asked for fixes.
   the failure, retry, and early-return paths as well as the successful one. Find
   which actions already report Threadify steps.
 - **Rulebooks:** read local `*.rulebook.ts` files and compare with the synced
-  version on the Engine (via `threadify rule diff` or rulebook read tools). If
-  they differ, report that first and say which one you audited against.
+  version on the Engine (via `threadify rule diff` or `get_rulebook`). Inspect
+  `processSummary` (`summary`, `translations`, `assumptions`, and approved
+  `exceptions`) before treating an intentional exception as unexplained drift.
+  If local and synced rulebooks differ, report that first and say which one you
+  audited against.
 - **Threads:** use `search_threads`, then `get_thread` on a small sample that
   includes completed and failed executions. Use `get_rulebook_violations` for
   known failures. Record the time range and how many threads you read.

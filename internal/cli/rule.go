@@ -27,26 +27,51 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
+type rulebookTranslationDTO struct {
+	Requirement    string   `json:"requirement"`
+	Implementation string   `json:"implementation"`
+	Rules          []string `json:"rules,omitempty"`
+}
+
+type rulebookExceptionDTO struct {
+	Scope      string `json:"scope"`
+	Reason     string `json:"reason"`
+	ApprovedBy string `json:"approvedBy,omitempty"`
+	ApprovedAt string `json:"approvedAt,omitempty"`
+}
+
+type rulebookProcessSummaryDTO struct {
+	Summary      string                   `json:"summary"`
+	SourceLabel  string                   `json:"sourceLabel,omitempty"`
+	Translations []rulebookTranslationDTO `json:"translations,omitempty"`
+	Assumptions  []string                 `json:"assumptions,omitempty"`
+	Exceptions   []rulebookExceptionDTO   `json:"exceptions,omitempty"`
+	UpdatedAt    string                   `json:"updatedAt,omitempty"`
+	UpdatedBy    string                   `json:"updatedBy,omitempty"`
+}
+
 type rulebookRulebookDTO struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	LatestVersion int    `json:"latestVersion"`
-	LiveVersion   *int   `json:"liveVersion,omitempty"`
+	ID             string                     `json:"id"`
+	Name           string                     `json:"name"`
+	LatestVersion  int                        `json:"latestVersion"`
+	LiveVersion    *int                       `json:"liveVersion,omitempty"`
+	ProcessSummary *rulebookProcessSummaryDTO `json:"processSummary,omitempty"`
 }
 
 type rulebookVersionDTO struct {
-	ID           string               `json:"id"`
-	Version      int                  `json:"version"`
-	Source       string               `json:"source,omitempty"`
-	SourceFormat string               `json:"sourceFormat"`
-	Content      string               `json:"content,omitempty"`
-	ContentHash  string               `json:"contentHash"`
-	RulebookName string               `json:"rulebookName"`
-	CreatedBy    string               `json:"createdBy"`
-	Status       string               `json:"status"`
-	Origin       string               `json:"origin"`
-	GitCommit    *string              `json:"gitCommit,omitempty"`
-	Imports      []rulebookImportSpec `json:"imports,omitempty"`
+	ID             string                     `json:"id"`
+	Version        int                        `json:"version"`
+	Source         string                     `json:"source,omitempty"`
+	SourceFormat   string                     `json:"sourceFormat"`
+	Content        string                     `json:"content,omitempty"`
+	ContentHash    string                     `json:"contentHash"`
+	RulebookName   string                     `json:"rulebookName"`
+	CreatedBy      string                     `json:"createdBy"`
+	Status         string                     `json:"status"`
+	Origin         string                     `json:"origin"`
+	GitCommit      *string                    `json:"gitCommit,omitempty"`
+	Imports        []rulebookImportSpec       `json:"imports,omitempty"`
+	ProcessSummary *rulebookProcessSummaryDTO `json:"processSummary,omitempty"`
 }
 
 type rulebookTeamRefDTO struct {
@@ -166,6 +191,7 @@ const ruleHelp = `Threadify rulebook commands
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force]
                       [--fail-on deprecated-imports] [--json]
   threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
+  threadify rule summary <name> [--summary "..." [--source "..."] | --file <path> | --stdin | --remove] [--json]
   threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]
   threadify rule delete <name> [--version N] [--yes] [--json]
 
@@ -194,6 +220,10 @@ type ruleCommandFlags struct {
 	depMessage     string
 	depDate        string
 	depRemove      bool
+	summaryText    string
+	summarySource  string
+	summaryFile    string
+	summaryStdin   bool
 	rulebook       string
 	refs           []string
 	step           string
@@ -208,7 +238,7 @@ type ruleCommandFlags struct {
 
 func ruleValidAction(action string) bool {
 	switch action {
-	case "init", "setup", "pull", "diff", "test", "sync", "share", "deprecate", "delete":
+	case "init", "setup", "pull", "diff", "test", "sync", "share", "summary", "deprecate", "delete":
 		return true
 	default:
 		return false
@@ -246,7 +276,11 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 	engineSharing := f.Bool("engine", false, "share rulebook with every team in the company (admins only)")
 	depMessage := f.String("message", "", "deprecation notice message")
 	depDate := f.String("date", "", "optional deprecation target date (YYYY-MM-DD)")
-	depRemove := f.Bool("remove", false, "remove deprecation notice")
+	depRemove := f.Bool("remove", false, "remove deprecation notice or process summary")
+	summaryText := f.String("summary", "", "plain-English process summary text")
+	summarySource := f.String("source", "", "short source label for process summary (e.g. 'Payout runbook')")
+	summaryFile := f.String("file", "", "path to JSON file containing a structured process summary (use '-' for stdin)")
+	summaryStdin := f.Bool("stdin", false, "read structured process summary JSON from stdin")
 	rulebook := f.String("rulebook", "", "filter threads by rulebook name")
 	var refs stringSliceFlag
 	f.Var(&refs, "ref", "filter threads by key=value ref (repeatable)")
@@ -295,6 +329,10 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 		depMessage:     *depMessage,
 		depDate:        *depDate,
 		depRemove:      *depRemove,
+		summaryText:    *summaryText,
+		summarySource:  *summarySource,
+		summaryFile:    *summaryFile,
+		summaryStdin:   *summaryStdin,
 		rulebook:       *rulebook,
 		refs:           refs,
 		step:           *step,
@@ -420,6 +458,8 @@ func (c client) ruleDispatchAction(ctx context.Context, action string, opts rule
 		return c.ruleRunSyncAction(ctx, opts, in, out, stderr)
 	case "share":
 		return c.ruleRunShareAction(ctx, opts, in, out)
+	case "summary":
+		return c.ruleRunSummaryAction(ctx, opts, in, out)
 	case "deprecate":
 		return c.ruleRunDeprecateAction(ctx, opts, out)
 	case "delete":
@@ -1044,6 +1084,9 @@ func (c client) rulePrintSyncText(out io.Writer, filePath string, resp rulebookS
 	rulePrintSyncStatusLine(out, onTarget, resp)
 	if viewURL := rulebookDashboardURL(c.base, resp.Rulebook.Name, resp.Version.Version); viewURL != "" {
 		fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
+	}
+	if resp.Version.ProcessSummary != nil && !inFolderSync {
+		fmt.Fprintf(out, "  Summary    saved\n")
 	}
 	if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
 		nextStep(out, "make it live", "threadify rule sync "+shellArg(relPath(filePath))+" --publish")

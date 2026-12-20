@@ -46,9 +46,15 @@ drafts.
    application code does not yet report the agreed steps and `refs`, load
    `sdk-guidance` (or `otel-guidance` for existing OpenTelemetry spans) to
    instrument business boundaries directly without inventing a custom SDK wrapper.
-3. Backtest and diff drafts against historical threads before syncing
+3. Include a concise `summary` option in `rulebook(name, rules, { summary })`
+   capturing what the user/docs asked for, how each key requirement translated
+   into rules/steps (`translations`), and any open `assumptions` (never paste
+   raw document text). For an existing synced rulebook, you can also generate
+   and save this summary directly with `set_rulebook_summary` (or
+   `threadify rule summary <name> --stdin`).
+4. Backtest and diff drafts against historical threads before syncing
    (`threadify profile test` / `sync`, `threadify rule test` / `sync`), keeping
    uploads as drafts unless the user asks to publish.
-4. Keep replies concise—summarize gaps, manual handoffs, and verification
+5. Keep replies concise—summarize gaps, manual handoffs, and verification
    results. Never claim a draft was saved, backtested, or published without
    confirming evidence.

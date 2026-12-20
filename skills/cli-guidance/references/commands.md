@@ -26,6 +26,7 @@ threadify rule sync threadify/rulebooks/refunds.rulebook.ts --team payments # Ad
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish  # Promotes Live
 threadify rule sync threadify/rulebooks --y                              # Syncs every changed rulebook in the folder
 threadify rule share payments --teams checkout,billing                  # Share read-only for cross-team imports (--private | --teams | --engine)
+threadify rule summary payments [--summary "..." | --file summary.json | --stdin | --remove] # View or update the lightweight process summary
 threadify rule deprecate payments --message "Use payments-v2" --date 2027-01-31 # Notice-only deprecation (--remove to clear)
 threadify rule delete payments --yes                                    # Delete rulebook (blocked if active importers exist)
 ```
