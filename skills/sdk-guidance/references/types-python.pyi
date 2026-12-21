@@ -23,9 +23,16 @@ class Threadify:
         ...
     @staticmethod
     def create(engine_url: str, api_key: str, *, service_name: str | None=..., debug: bool | None=..., max_in_flight: int | None=..., connect_timeout: float | None=..., logger: logging.Logger | None=..., options: ConnectOptions | None=..., steps: Sequence[Any] | None=..., step_concurrency: int | None=...) -> ThreadifyFactory: ...
+    @staticmethod
+    async def create_browser_token(engine_url: str, api_key: str, *, origin: str, thread_keys: Sequence[str] | None=..., thread_ids: Sequence[str] | None=..., actions: Sequence[str] | None=..., ttl_seconds: int=...) -> BrowserGrant:
+        """Statelessly mint a short-lived browser capability grant over HTTPS."""
+        ...
 
 class ThreadifyFactory:
     async def connect(self) -> Connection: ...
+    async def create_browser_token(self, origin: str, *, thread_keys: Sequence[str] | None=..., thread_ids: Sequence[str] | None=..., actions: Sequence[str] | None=..., ttl_seconds: int=...) -> BrowserGrant:
+        """Statelessly mint a short-lived browser capability grant over HTTPS."""
+        ...
 
 class Connection:
     @property
@@ -66,6 +73,9 @@ class Connection:
         ...
     async def list_profile_entities(self, slug: str, *, sections: list[str] | None=..., range: str | None=..., version: int | None=..., updated_since: str | None=..., limit: int | None=..., offset: int | None=..., include_data: bool=...) -> dict[str, Any]:
         """List or incrementally export entity profiles with sectioned data (for ETLs)."""
+        ...
+    async def create_browser_token(self, origin: str, *, thread_keys: Sequence[str] | None=..., thread_ids: Sequence[str] | None=..., actions: Sequence[str] | None=..., ttl_seconds: int=...) -> BrowserGrant:
+        """Mint a short-lived, origin-scoped browser capability grant for @threadify/sdk/browser."""
         ...
     async def reconnect(self) -> None:
         """Resubscribe to all active subscriptions after a reconnection."""
@@ -212,6 +222,15 @@ class AccessLevel(str, Enum):
     EXTERNAL = 'external'
     OBSERVER = 'observer'
     PARTICIPANT = 'participant'
+
+@dataclass
+class BrowserGrant:
+    """Short-lived scoped capability grant for @threadify/sdk/browser."""
+    token: str
+    expires_at: str
+    def to_dict(self) -> dict[str, str]:
+        """Serialize as ``{"token": ..., "expires_at": ...}`` for browser JSON responses."""
+        ...
 
 @dataclass
 class CompleteDataOptions:
@@ -399,6 +418,9 @@ class ThreadInstance:
         ...
     async def invite_party(self, options: InviteOptions) -> InviteResponse:
         """Create an invitation token for an external party."""
+        ...
+    async def create_browser_token(self, origin: str, *, actions: Sequence[str] | None=..., ttl_seconds: int=..., thread_keys: Sequence[str] | None=...) -> BrowserGrant:
+        """Mint a short-lived browser capability grant pre-scoped to this thread's ID."""
         ...
     async def can(self, step_name: str, options: WaitOptions | None=..., *, context: dict[str, Any] | None=...):
         """Ask whether this step may run next."""

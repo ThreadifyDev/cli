@@ -4,7 +4,34 @@ Instrument browser flows with `@threadify/sdk/browser` using short-lived grants 
 
 ## Minting a grant and recording steps
 
-Have your backend authorize the user/order, call `POST /v1/browser-tokens` with its server-side API key, exact `origin`, `thread_keys: [orderKey]`, and `actions: ['startThread', 'recordThreadEvent']`, and return only `{ token, expires_at }` to the browser.
+Have your backend authorize the user/order, mint a short-lived grant via the native SDK (`conn.createBrowserToken` / `thread.createBrowserToken` in Node, `conn.create_browser_token` in Python, or `conn.CreateBrowserToken` in Go), and return only `{ token, expires_at }` to the browser:
+
+```ts
+// Backend route (Node / TypeScript)
+const grant = await conn.createBrowserToken({
+  origin: 'https://app.example.com',
+  threadKeys: [`order:${orderId}`],
+});
+// Return grant ({ token, expires_at }) as JSON to the signed-in browser session.
+```
+
+```python
+# Backend route (Python)
+grant = await conn.create_browser_token(
+    "https://app.example.com",
+    thread_keys=[f"order:{order_id}"],
+)
+# Return grant.to_dict() ({"token": ..., "expires_at": ...}) as JSON.
+```
+
+```go
+// Backend handler (Go)
+grant, err := conn.CreateBrowserToken(ctx, threadify.BrowserTokenOptions{
+	Origin:     "https://app.example.com",
+	ThreadKeys: []string{"order:" + orderID},
+})
+// Encode grant ({"token": "...", "expires_at": "..."}) as JSON.
+```
 
 ```ts
 import { ThreadifyBrowser } from '@threadify/sdk/browser';

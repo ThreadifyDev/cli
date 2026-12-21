@@ -38,7 +38,7 @@ the findings and chosen what to fix, unless they already asked for fixes.
   the failure, retry, and early-return paths as well as the successful one. Find
   which actions already report Threadify steps.
 - **Rulebooks:** read local `*.rulebook.ts` files and compare with the synced
-  version on the Engine (via `threadify rule diff` or `get_rulebook`). Inspect
+  version on the Engine (via `threadify rule diff` or `rulebooks(id=...)`). Inspect
   `processSummary` (`summary`, `translations`, `assumptions`, and approved
   `exceptions`) before treating an intentional exception as unexplained drift.
   Call `get_rulebook_results` to inspect thread outcome counts and live per-rule
@@ -46,6 +46,11 @@ the findings and chosen what to fix, unless they already asked for fixes.
   `violated`, `error`, `pending_only`, `incomplete`) for the deployed version.
   If local and synced rulebooks differ, report that first and say which one you
   audited against.
+- **Hosted jobs, webhooks & flow topology:** inspect Engine-hosted `.job.ts`
+  and registered app jobs (`jobs`), `@threadify/webhooks` handlers (`webhooks`),
+  and `get_flow_graph` (inputs → steps → rules → jobs → steps, plus
+  `missing_job`, `unpublished_job`, and cycle warnings). These are available on
+  the Engine even without local repository access.
 - **Threads and cohorts:** start with full-population aggregates rather than raw
   samples:
   - Use `compare_thread_cohorts` to compare equivalent **finished** cohorts
@@ -56,9 +61,10 @@ the findings and chosen what to fix, unless they already asked for fixes.
     missing steps on completed runs.
   - Use `get_rulebook_paths` to inspect finished execution routes, step shares,
     and live-rulebook breaks without active-thread starvation.
-  - Use `search_threads` (filtering by exact `refs`, `status`, `rulebookVersion`,
-    and `hasViolations`), then `get_thread` on targeted evidence thread IDs
-    (including completed, failed, violated, and overdue active examples).
+  - Use `threads` (filtering by exact `refs`, `status`, `rulebookVersion`,
+    `hasViolations`, and `order: "newest" | "oldest"`), then `threads(id=...)`
+    on targeted evidence thread IDs (including completed, failed, violated, and
+    overdue active examples).
   - Use `get_rulebook_violations` for recorded rule failures and `list_job_runs`
     (bounded `limit <= 50`) to check whether reaction or recovery jobs ran,
     retried, had worker version mismatches, or failed.

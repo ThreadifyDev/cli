@@ -295,7 +295,7 @@ func TestAgentEndToEndMultiStepToolsCompileRetryAndConfirm(t *testing.T) {
 			fmt.Fprint(w, ": heartbeat\r\n\r\n")
 			fmt.Fprint(w, "event: message\r\ndata: {\"type\":\"response.text.delta\",\r\ndata: \"delta\":\"Inspecting \"}\r\n\r\n")
 			fmt.Fprint(w, "data: {\"type\":\"response.text.delta\",\"delta\":\"repository...\"}\n\n")
-			fmt.Fprint(w, "data: {\"type\":\"response.tool_call\",\"name\":\"list_rulebooks\"}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"response.tool_call\",\"name\":\"rulebooks\"}\n\n")
 			fmt.Fprint(w, "data: {\"type\":\"client_tool.requested\",\"clientTool\":{\"id\":\"ct-1\",\"name\":\"repo_list_files\",\"arguments\":{\"limit\":50}}}\n\n")
 			// Trailing EOF frame without trailing blank line!
 			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"requires_action\",\"requiredAction\":{\"type\":\"client_tool\",\"id\":\"ct-1\",\"name\":\"repo_list_files\",\"arguments\":{\"limit\":50}}}")
@@ -385,7 +385,7 @@ func TestAgentEndToEndMultiStepToolsCompileRetryAndConfirm(t *testing.T) {
 	require.NotContains(t, out.String(), "Inspecting repository...")
 	require.Contains(t, out.String(), "Drafted and saved threadify/rulebooks/refunds.rulebook.ts.")
 	require.Contains(t, errOut.String(), "◦ Inspecting repository...")
-	require.Contains(t, errOut.String(), "▸ list_rulebooks")
+	require.Contains(t, errOut.String(), "▸ rulebooks")
 	require.Contains(t, errOut.String(), "src/refunds.ts:1-6")
 	require.Contains(t, errOut.String(), "◆ Threadify")
 	require.Contains(t, errOut.String(), "Session cleared.")

@@ -38,12 +38,12 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 			map[string]any{
 				"type":   "tool_call",
 				"callId": "tc-1",
-				"name":   "list_rulebooks",
+				"name":   "rulebooks",
 			},
 			map[string]any{
 				"type":   "tool_result",
 				"callId": "tc-1",
-				"name":   "list_rulebooks",
+				"name":   "rulebooks",
 				"output": map[string]any{"ok": true},
 			},
 			// Local client tool must be skipped from ServerTools.
@@ -70,7 +70,7 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 			map[string]any{
 				"type":   "tool_result",
 				"callId": "tc-fail",
-				"name":   "query_threads",
+				"name":   "threads",
 				"output": map[string]any{"ok": false, "status": "error"},
 			},
 			// Post-tool specialist assistant message must NOT leak into final response.
@@ -119,8 +119,8 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 		}, batch.Thinking)
 		require.Equal(t, []string{"Checking existing rulebooks."}, batch.Plans)
 		require.Equal(t, []parsedToolEvent{
-			{Key: "tc-1", Name: "list_rulebooks", OK: true},
-			{Key: "tc-fail", Name: "query_threads", OK: false},
+			{Key: "tc-1", Name: "rulebooks", OK: true},
+			{Key: "tc-fail", Name: "threads", OK: false},
 		}, batch.ServerTools)
 		require.Equal(t, "First paragraph.\n\nSecond paragraph.", batch.FinalText)
 	})
@@ -134,8 +134,8 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 					map[string]any{"type": "output_text", "text": "Running a tool now."},
 				},
 			},
-			map[string]any{"type": "tool_call", "name": "list_rulebooks"},
-			map[string]any{"type": "tool_result", "name": "list_rulebooks", "output": map[string]any{"ok": true}},
+			map[string]any{"type": "tool_call", "name": "rulebooks"},
+			map[string]any{"type": "tool_result", "name": "rulebooks", "output": map[string]any{"ok": true}},
 			map[string]any{
 				"type":  "message",
 				"role":  "assistant",
@@ -150,7 +150,7 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 
 	t.Run("requires_action step treats every root assistant message as planning narration", func(t *testing.T) {
 		output := []any{
-			map[string]any{"type": "tool_result", "callId": "s1", "name": "get_developer_reference", "output": map[string]any{"ok": true}},
+			map[string]any{"type": "tool_result", "callId": "s1", "name": "lookup_docs", "output": map[string]any{"ok": true}},
 			map[string]any{
 				"type": "message",
 				"role": "assistant",
@@ -162,7 +162,7 @@ func TestExtractFinalResponseTextAndParseOutputItems(t *testing.T) {
 		batch := parseOutputItems(output, "ignored fallback", false)
 		require.Equal(t, []string{"Now searching local repository."}, batch.Plans)
 		require.Equal(t, "", batch.FinalText)
-		require.Equal(t, []parsedToolEvent{{Key: "s1", Name: "get_developer_reference", OK: true}}, batch.ServerTools)
+		require.Equal(t, []parsedToolEvent{{Key: "s1", Name: "lookup_docs", OK: true}}, batch.ServerTools)
 	})
 }
 
@@ -253,8 +253,8 @@ func TestAgentPlanningVsFinalMessageMultiStepAndDedup(t *testing.T) {
 				map[string]any{"type": "output_text", "text": "Checking existing rulebooks first."},
 			},
 		},
-		map[string]any{"type": "tool_call", "callId": "srv-1", "name": "list_rulebooks"},
-		map[string]any{"type": "tool_result", "callId": "srv-1", "name": "list_rulebooks", "output": map[string]any{"ok": true}},
+		map[string]any{"type": "tool_call", "callId": "srv-1", "name": "rulebooks"},
+		map[string]any{"type": "tool_result", "callId": "srv-1", "name": "rulebooks", "output": map[string]any{"ok": true}},
 		map[string]any{"type": "tool_call", "callId": "cli-1", "name": "repo_list_files"},
 	}
 
@@ -268,8 +268,8 @@ func TestAgentPlanningVsFinalMessageMultiStepAndDedup(t *testing.T) {
 				map[string]any{"type": "output_text", "text": "Loading developer reference and searching checkout."},
 			},
 		},
-		map[string]any{"type": "tool_result", "callId": "srv-2", "name": "get_developer_reference", "output": map[string]any{"ok": true}},
-		map[string]any{"type": "tool_result", "callId": "srv-3", "name": "query_threads", "output": map[string]any{"ok": false}},
+		map[string]any{"type": "tool_result", "callId": "srv-2", "name": "lookup_docs", "output": map[string]any{"ok": true}},
+		map[string]any{"type": "tool_result", "callId": "srv-3", "name": "threads", "output": map[string]any{"ok": false}},
 		map[string]any{"type": "tool_result", "agent": "specialist", "callId": "spec-1", "name": "specialist_tool", "output": map[string]any{"ok": true}},
 		map[string]any{"type": "tool_call", "callId": "cli-2", "name": "repo_search"},
 	)
@@ -304,8 +304,8 @@ func TestAgentPlanningVsFinalMessageMultiStepAndDedup(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "data: {\"type\":\"response.thinking.delta\",\"delta\":\"Step 1 thinking: list files\"}\n\n")
 			fmt.Fprint(w, "data: {\"type\":\"response.text.delta\",\"delta\":\"Checking existing rulebooks first.\"}\n\n")
-			fmt.Fprint(w, "data: {\"type\":\"response.tool_call\",\"id\":\"srv-1\",\"callId\":\"srv-1\",\"name\":\"list_rulebooks\"}\n\n")
-			fmt.Fprint(w, "data: {\"type\":\"response.tool_result\",\"callId\":\"srv-1\",\"name\":\"list_rulebooks\",\"output\":{\"ok\":true}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"response.tool_call\",\"id\":\"srv-1\",\"callId\":\"srv-1\",\"name\":\"rulebooks\"}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"response.tool_result\",\"callId\":\"srv-1\",\"name\":\"rulebooks\",\"output\":{\"ok\":true}}\n\n")
 			ev := map[string]any{
 				"type":   "response.completed",
 				"status": "requires_action",
@@ -355,9 +355,9 @@ func TestAgentPlanningVsFinalMessageMultiStepAndDedup(t *testing.T) {
 	stderrStr := errOut.String()
 	require.Equal(t, 1, strings.Count(stderrStr, "◦ Checking existing rulebooks first."))
 	require.Equal(t, 1, strings.Count(stderrStr, "◦ Loading developer reference and searching checkout."))
-	require.Equal(t, 1, strings.Count(stderrStr, "✓ list_rulebooks"))
-	require.Equal(t, 1, strings.Count(stderrStr, "✓ get_developer_reference"))
-	require.Equal(t, 1, strings.Count(stderrStr, "✗ query_threads"))
+	require.Equal(t, 1, strings.Count(stderrStr, "✓ rulebooks"))
+	require.Equal(t, 1, strings.Count(stderrStr, "✓ lookup_docs"))
+	require.Equal(t, 1, strings.Count(stderrStr, "✗ threads"))
 	require.NotContains(t, stderrStr, "specialist_tool")
 	require.NotContains(t, stderrStr, "Specialist private summary")
 	require.Contains(t, stderrStr, "▸ list_files")

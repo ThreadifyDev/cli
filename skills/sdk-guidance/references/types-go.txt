@@ -93,6 +93,27 @@ func (at *ArchivedThread) Steps(ctx context.Context, stepName, idempotencyKey, s
 
 func (at *ArchivedThread) ValidationResults(ctx context.Context, valLimit int) ([]map[string]any, error)
 
+type BrowserGrant struct {
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+    BrowserGrant is a short-lived, origin-scoped capability grant for
+    @threadify/sdk/browser. Its JSON tags match the `{ "token", "expires_at" }`
+    payload expected by ThreadifyBrowser.connect.
+
+func CreateBrowserToken(ctx context.Context, engineURL, apiKey string, opts BrowserTokenOptions) (*BrowserGrant, error)
+    CreateBrowserToken statelessly mints a short-lived browser capability grant
+    over HTTP/HTTPS without opening a persistent gRPC connection.
+
+type BrowserTokenOptions struct {
+	Origin     string
+	Actions    []string
+	ThreadKeys []string
+	ThreadIDs  []string
+	TTLSeconds int
+}
+    BrowserTokenOptions configures a browser capability grant request.
+
 type CanOptions struct {
 	// Context is the data the step will be reported with, so `before` rules can judge it.
 	Context map[string]any
@@ -146,6 +167,10 @@ func (c *Connection) Close() error
     Close closes the connection. Requests already sent get up to
     DefaultCloseTimeout to receive their replies first; use Shutdown to choose
     the limit.
+
+func (c *Connection) CreateBrowserToken(ctx context.Context, opts BrowserTokenOptions) (*BrowserGrant, error)
+    CreateBrowserToken mints a short-lived, origin-scoped browser capability
+    grant using this connection's Engine URL and service API key.
 
 func (c *Connection) GetProfile(ctx context.Context, slug, refValue string, opts ...ProfileDataOptions) (*ProfileDataResponse, error)
     GetProfile fetches evaluated sectioned profile data for an entity.
@@ -654,6 +679,10 @@ func (t *ThreadInstance) Cancel(ctx context.Context, reason ...string) (*ThreadE
 
 func (t *ThreadInstance) Complete(ctx context.Context, reason ...string) (*ThreadEndResponse, error)
     Complete marks the thread as completed (for free-form threads)
+
+func (t *ThreadInstance) CreateBrowserToken(ctx context.Context, opts BrowserTokenOptions) (*BrowserGrant, error)
+    CreateBrowserToken mints a short-lived, origin-scoped browser capability
+    grant pre-scoped to this thread's ID.
 
 func (t *ThreadInstance) InviteParty(ctx context.Context, opts InviteOptions) (*InviteResponse, error)
 

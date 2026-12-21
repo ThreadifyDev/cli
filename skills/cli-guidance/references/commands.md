@@ -77,7 +77,7 @@ threadify profile sync threadify/profiles --yes                              # S
 threadify teams list [--include-deleted] [--json]
 threadify instructions list [--team <slug>] [--json]
 threadify instructions get <slug-or-id> [--team <slug>] [--json]
-threadify instructions create --name "Weekly unused rules" --mode deterministic --handler review_unused_rules --trigger manual [--rulebook NAME ...]
+threadify instructions create --name "Weekly drift audit" --skill process-audit --prompt "Check thread, rulebook, and code drift" --trigger manual [--rulebook NAME ...]
 threadify instructions run <slug-or-id> [--wait] [--json]
 threadify instructions runs [slug-or-id] [--show-output] [--json]
 threadify instructions pause|resume|delete <slug-or-id> [--yes]

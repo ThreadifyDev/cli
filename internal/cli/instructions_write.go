@@ -21,8 +21,6 @@ type instructionWriteFlags struct {
 	name           string
 	slug           string
 	description    string
-	mode           string
-	handler        string
 	skill          string
 	prompt         string
 	promptFile     string
@@ -30,7 +28,6 @@ type instructionWriteFlags struct {
 	clearRulebooks bool
 	filtersJSON    string
 	windowDays     int
-	minThreads     int
 	refKey         string
 	trigger        string
 	cron           string
@@ -47,15 +44,12 @@ func registerInstructionWriteFlags(f *flag.FlagSet, action string, w *instructio
 	f.StringVar(&w.name, "name", "", "instruction display name")
 	f.StringVar(&w.slug, "slug", "", "URL-safe slug")
 	f.StringVar(&w.description, "description", "", "description")
-	f.StringVar(&w.mode, "mode", "", "deterministic or agent")
-	f.StringVar(&w.handler, "handler", "", "review_unused_rules | process_audit | thread_analysis | custom")
 	f.StringVar(&w.skill, "skill", "", "process-audit or thread-analysis")
 	f.StringVar(&w.prompt, "prompt", "", "instruction prompt text")
 	f.StringVar(&w.promptFile, "prompt-file", "", "read instruction prompt from file")
 	f.Var(&w.rulebooks, "rulebook", "target rulebook name (repeatable)")
 	f.StringVar(&w.filtersJSON, "filters", "", "filters JSON object")
 	f.IntVar(&w.windowDays, "window-days", 0, "filters.windowDays")
-	f.IntVar(&w.minThreads, "min-threads", 0, "filters.minThreads")
 	f.StringVar(&w.refKey, "ref-key", "", "filters.refKey")
 	f.StringVar(&w.trigger, "trigger", "", "manual, schedule, or event")
 	f.StringVar(&w.cron, "cron", "", "5-field cron expression")
@@ -172,8 +166,6 @@ func applyInstructionTextPayload(payload map[string]any, w instructionWriteFlags
 		{"name", "name", w.name},
 		{"slug", "slug", w.slug},
 		{"description", "description", w.description},
-		{"mode", "mode", w.mode},
-		{"handler", "handler", w.handler},
 		{"skill", "skill", w.skill},
 	} {
 		if seen[pair.flag] {
@@ -223,9 +215,6 @@ func applyInstructionFilters(payload map[string]any, w instructionWriteFlags, se
 	if seen["window-days"] {
 		filters["windowDays"] = w.windowDays
 	}
-	if seen["min-threads"] {
-		filters["minThreads"] = w.minThreads
-	}
 	if seen["ref-key"] {
 		filters["refKey"] = w.refKey
 	}
@@ -234,7 +223,7 @@ func applyInstructionFilters(payload map[string]any, w instructionWriteFlags, se
 }
 
 func hasAnyInstructionFilterFlag(seen map[string]bool) bool {
-	return seen["filters"] || seen["window-days"] || seen["min-threads"] || seen["ref-key"]
+	return seen["filters"] || seen["window-days"] || seen["ref-key"]
 }
 
 func applyInstructionScheduleAndBudgets(payload map[string]any, action string, w instructionWriteFlags, seen map[string]bool) error {
@@ -463,26 +452,12 @@ func printRunOutcomeSummary(out io.Writer, run instructionRunDTO) {
 		return
 	}
 	var parsed struct {
-		Handler           string `json:"handler"`
-		Summary           string `json:"summary"`
-		InactiveRulebooks []struct {
-			Rulebook string `json:"rulebook"`
-		} `json:"inactiveRulebooks"`
-		UnexercisedRules []struct {
-			Rulebook string `json:"rulebook"`
-			Rule     string `json:"rule"`
-		} `json:"unexercisedRules"`
+		Summary string `json:"summary"`
 	}
 	if err := json.Unmarshal(run.Output, &parsed); err != nil {
 		return
 	}
 	if parsed.Summary != "" {
 		fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(strings.TrimSpace(parsed.Summary), "\n", "\n  "))
-	}
-	for _, rb := range parsed.InactiveRulebooks {
-		fmt.Fprintf(out, "  inactive rulebook: %s\n", rb.Rulebook)
-	}
-	for _, ur := range parsed.UnexercisedRules {
-		fmt.Fprintf(out, "  unexercised rule: %s (%s)\n", ur.Rule, ur.Rulebook)
 	}
 }

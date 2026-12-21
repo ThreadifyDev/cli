@@ -119,6 +119,8 @@ export default webhook("nango-hubspot", {
 
 ### Test, sync, and pause webhook handlers
 
+Inspect existing `@threadify/webhooks` handlers with `webhooks` (omit `name` to list, pass `name` to read source), check end-to-end input-to-step wiring with `get_flow_graph`, and dry-run candidate TypeScript handlers with `test_webhook_draft` (stateless, read-only thread resolution) before syncing via the CLI:
+
 ```sh
 threadify webhook init okta-sso    # scaffold, and refresh event types
 threadify webhook test threadify/webhooks/okta-sso.webhook.ts --event okta.user.activated --payload @sample.json

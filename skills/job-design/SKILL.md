@@ -144,7 +144,12 @@ are covered in `connector-guidance`. Always place outbound connector calls insid
    startup, or save a hosted job in `threadify/jobs/<name>.job.ts`
    (`threadify job init <name> [--provider=fused|nango]` scaffolds the file and
    installs `.threadify/jobs.d.ts`).
-3. Test and sync via the CLI (see `cli-guidance` for full flags):
+3. Inspect existing hosted/app jobs and rule-to-job wiring with `jobs` (omit
+   `name` to list, pass `name` to read source) and `get_flow_graph` (which
+   surfaces missing jobs, unpublished drafts, and feedback cycles), and dry-run
+   candidate TypeScript drafts via `test_job_draft` (strictly mocked, never live
+   external calls) before syncing. Or test and sync via the CLI (see
+   `cli-guidance` for full flags):
 
 ```sh
 threadify job test threadify/jobs/<name>.job.ts --input '<json>' [--mock-fused mocks.json]

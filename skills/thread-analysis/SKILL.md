@@ -24,17 +24,18 @@ user's Threadify data. Never infer live status or results from general knowledge
      explicit `uncertainty` notes.
    - Use `get_rulebook_paths` to inspect distinct finished execution paths,
      step shares, and live-rulebook breaks without active-thread starvation.
-3. Use `search_threads` for bounded thread lists (`limit <= 100`) filtered by
-   rulebook, version, status, actor, tags, time bounds, exact `refs`, and
-   `hasViolations` (`true`/`false`). For the newest thread, pass `limit=1`;
-   for the oldest matching thread, use `get_oldest_thread`.
-4. Use `get_thread` only after you have an actual Threadify thread ID. It returns
-   steps and bounded history suitable for execution analysis.
+3. Use `threads` (without `id`) for bounded thread lists (`limit <= 100`)
+   filtered by rulebook, version, status, actor, tags, time bounds, exact
+   `refs`, and `hasViolations` (`true`/`false`). For the newest thread, pass
+   `limit=1`; for the oldest matching thread, pass `order="oldest"`.
+4. Use `threads(id=...)` only after you have an actual Threadify thread ID. It
+   returns steps and bounded history suitable for execution analysis.
 5. Use `get_rulebook_violations` for recorded policy violations and
    `list_job_runs` (bounded `limit <= 50`) to investigate failed recovery or
    reaction jobs, retries, and worker version mismatches.
-6. Use `get_entity_profile` only when the entity identifier value (`refKey`) and
-   profile type are known. Its supported ranges are `7d`, `30d`, and `90d`.
+6. Use `entity_profiles` (omit `type` for types, pass `type` to search, or pass
+   `type` + `refKey` for detail) when inspecting entity profiles. Supported
+   ranges are `7d`, `30d`, `90d`, and `all`.
 7. Use `backtest_rulebook_draft` for stateless read-only backtesting of proposed
    TypeScript or CommonJS rulebook changes against both affected threads
    (`selectors`) and a comparison period or control cohort
@@ -52,7 +53,7 @@ user's Threadify data. Never infer live status or results from general knowledge
   outcomes across equivalent finished cohorts; analyze `overdueActiveTotal`
   separately for stuck or unclosed executions instead of marking their later
   steps as missing.
-- **Rule out benign causes first.** Check `get_rulebook` (`processSummary`
+- **Rule out benign causes first.** Check `rulebooks(id=...)` (`processSummary`
   approved `exceptions` and `assumptions`), deployed `rulebookVersion` shifts,
   `get_rulebook_results` `coverage`, and renamed or uninstrumented steps before
   concluding a policy violation occurred.
@@ -67,11 +68,11 @@ Use this when the user wants to prevent a failure from happening again, or asks
 for the rule that would have caught it.
 
 1. **Establish what happened.** Inspect cohort scope (`compare_thread_cohorts`
-   or `search_threads` with exact `refs`/`hasViolations`), then read evidence
-   threads with `get_thread`. Name the first step that was wrong, late, or
+   or `threads` with exact `refs`/`hasViolations`), then read evidence threads
+   with `threads(id=...)`. Name the first step that was wrong, late, or
    missing, with its time. If a step is missing, check whether the application
    reports it or whether the step was renamed across versions.
-2. **Check what already existed.** Read `get_rulebook` (including
+2. **Check what already existed.** Read `rulebooks(id=...)` (including
    `processSummary`), `get_rulebook_results` (coverage and deployed version),
    `get_rulebook_violations`, and `list_job_runs`. If a rule caught the problem
    and a reaction job failed or nobody acted, inspect the failed job run or

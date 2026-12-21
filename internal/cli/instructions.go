@@ -27,14 +27,11 @@ Create/update flags:
   --name NAME               Display name (required for create)
   --slug SLUG               URL-safe slug (lowercase, digits, hyphens)
   --description TEXT        Short description
-  --mode deterministic|agent
-  --handler HANDLER         review_unused_rules | process_audit | thread_analysis | custom
   --skill SKILL             process-audit | thread-analysis
   --prompt TEXT             Agent instruction prompt (or --prompt-file PATH)
   --rulebook NAME           Target rulebook (repeatable; --clear-rulebooks on update)
-  --filters JSON            JSON object merged with --window-days/--min-threads/--ref-key
+  --filters JSON            JSON object merged with --window-days/--ref-key
   --window-days N           Lookback window in days
-  --min-threads N           Minimum threads before flagging unused rules
   --ref-key KEY             Cohort ref key filter
   --trigger manual|schedule|event
   --cron EXPR               5-field cron expression (for schedule triggers)
@@ -48,7 +45,7 @@ Create/update flags:
   --team SLUG               Team slug or ID
 `
 
-const instructionFieldsGQL = `id companyId teamId slug name description instructionText mode handler skill
+const instructionFieldsGQL = `id companyId teamId slug name description instructionText skill
   targetRulebooks filters triggerType scheduleCron timezone eventType
   maxRuntimeSec maxTurns maxCostUsd revision enabled isDefault
   lastRunAt nextRunAt createdBy createdAt updatedAt`
@@ -83,8 +80,6 @@ type instructionDTO struct {
 	Name            string         `json:"name"`
 	Description     string         `json:"description"`
 	InstructionText string         `json:"instructionText"`
-	Mode            string         `json:"mode"`
-	Handler         string         `json:"handler"`
 	Skill           string         `json:"skill"`
 	TargetRulebooks []string       `json:"targetRulebooks"`
 	Filters         map[string]any `json:"filters"`
@@ -260,9 +255,9 @@ func printInstructionsList(out io.Writer, items []instructionDTO, totalCount int
 	}
 	rows := make([][]string, 0, len(items))
 	for _, it := range items {
-		rows = append(rows, []string{it.Slug, it.Mode, formatInstructionTriggerText(it), instructionStateText(it.Enabled), fmt.Sprintf("v%d", it.Revision)})
+		rows = append(rows, []string{it.Slug, orCustomSkill(it.Skill), formatInstructionTriggerText(it), instructionStateText(it.Enabled), fmt.Sprintf("v%d", it.Revision)})
 	}
-	writeTable(out, []string{"SLUG", "MODE", "TRIGGER", "STATE", "REV"}, rows)
+	writeTable(out, []string{"SLUG", "SKILL", "TRIGGER", "STATE", "REV"}, rows)
 	return nil
 }
 
@@ -290,6 +285,13 @@ func instructionsGetCmd(ctx context.Context, args []string, out, stderr io.Write
 	}
 	printInstructionDetail(out, item)
 	return nil
+}
+
+func orCustomSkill(skill string) string {
+	if strings.TrimSpace(skill) == "" {
+		return "custom"
+	}
+	return skill
 }
 
 func instructionStateText(enabled bool) string {
@@ -331,9 +333,7 @@ func printInstructionDetail(out io.Writer, it instructionDTO) {
 	rows := [][]string{
 		{"  ID", it.ID},
 		{"  Team", it.TeamID},
-		{"  Mode", it.Mode},
-		{"  Handler", orDash(it.Handler)},
-		{"  Skill", orDash(it.Skill)},
+		{"  Skill", orCustomSkill(it.Skill)},
 		{"  Trigger", formatInstructionTriggerText(it) + " (" + it.Timezone + ")"},
 		{"  Targets", targets},
 		{"  Filters", filters},

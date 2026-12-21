@@ -286,6 +286,44 @@ export interface InvitePartyResponse {
   expiresAt: string;
 }
 
+export type BrowserTokenAction =
+  | 'startThread'
+  | 'recordThreadEvent'
+  | 'can'
+  | 'waitFor'
+  | 'addRefs'
+  | 'closeThread'
+  | 'threadEnd';
+
+export interface BrowserGrant {
+  token: string;
+  expires_at: string;
+}
+
+export interface BrowserTokenOptions {
+  /** Exact allowed browser origin, e.g. 'https://app.example.com' (must match THREADIFY_BROWSER_ORIGINS) */
+  origin: string;
+  /** Allowed thread keys (required when `actions` includes `'startThread'`) */
+  threadKeys?: string[];
+  /** Allowed existing thread IDs */
+  threadIds?: string[];
+  /** Allowed browser SDK actions; defaults to `['startThread', 'recordThreadEvent']` when `threadKeys` is set, otherwise `['recordThreadEvent']` */
+  actions?: BrowserTokenAction[];
+  /** Grant lifetime in seconds, 1-300 (default: 300) */
+  ttlSeconds?: number;
+}
+
+export interface ThreadBrowserTokenOptions {
+  /** Exact allowed browser origin, e.g. 'https://app.example.com' (must match THREADIFY_BROWSER_ORIGINS) */
+  origin: string;
+  /** Optional thread keys to allow alongside this thread's ID */
+  threadKeys?: string[];
+  /** Allowed browser SDK actions; defaults to `['recordThreadEvent']` (or `['startThread', 'recordThreadEvent']` when `threadKeys` is set) */
+  actions?: BrowserTokenAction[];
+  /** Grant lifetime in seconds, 1-300 (default: 300) */
+  ttlSeconds?: number;
+}
+
 export interface ThreadEndResult {
   threadId: string;
   status: string;
@@ -429,6 +467,12 @@ export class ThreadInstance {
   inviteParty(options: InvitePartyOptions): Promise<InvitePartyResponse>;
 
   /**
+   * Mint a short-lived, origin-scoped browser capability grant (`{ token, expires_at }`)
+   * pre-scoped to this thread's ID for `@threadify/sdk/browser`.
+   */
+  createBrowserToken(options: ThreadBrowserTokenOptions): Promise<BrowserGrant>;
+
+  /**
    * Cancel the thread when a run is abandoned.
    * @param reason - Optional reason (string) or data object
    * @example
@@ -526,44 +570,21 @@ export class Connection {
    */
   getValidationResults(threadId: string, stepName?: string): Promise<ValidationResult[]>;
 
-  /**
-   * Fetch evaluated sectioned profile data for an entity (full profile or selected sections).
-   */
+  /** Fetch evaluated sectioned profile data for an entity (full profile or selected sections). */
   getProfile(slug: string, refValue: string, options?: ProfileDataOptions): Promise<ProfileDataResponse>;
 
-  /**
-   * Fetch a single named section of an entity's profile data.
-   */
+  /** Fetch a single named section of an entity's profile data. */
   getProfileSection(slug: string, refValue: string, section: string, options?: ProfileSectionOptions): Promise<ProfileSectionResponse>;
 
-  /**
-   * List or incrementally export entity profiles with sectioned data (for ETL pipelines).
-   */
+  /** List or incrementally export entity profiles with sectioned data (for ETL pipelines). */
   listProfileEntities(slug: string, options?: ProfileEntitiesListOptions): Promise<ProfileEntitiesExportResponse>;
 
+  /** Mint a short-lived, origin-scoped browser capability grant (`{ token, expires_at }`) for `@threadify/sdk/browser`. */
+  createBrowserToken(options: BrowserTokenOptions): Promise<BrowserGrant>;
+
   /**
-   * Subscribe to notification events for a specific step
-   * @param event - Event pattern:
-   *   - 'step.success' - Step executed successfully
-   *   - 'step.failed' - Step execution failed
-   *   - 'rule.violated' - A rule failed
-   *   - 'rule.passed' - A rule passed
-   *   - 'step.*' - All step execution events
-   *   - 'rule.*' - All validation events
-   *   - '*' - All events
-   * @param stepIdentifier - Step name or "rulebookName@stepName"
-   * @param handler - Notification handler function
-   * @returns Connection instance for chaining
-   * @example
-   * connection.subscribe('step.success', 'order_placed', (notif) => {
-   *   console.log('Order placed successfully');
-   *   notif.ack();
-   * });
-   * 
-   * connection.subscribe('rule.violated', 'product_delivery@order_placed', (notif) => {
-   *   console.error('Validation failed:', notif.message);
-   *   notif.ack();
-   * });
+   * Subscribe to notification events (`'step.success'`, `'step.failed'`, `'rule.violated'`, `'rule.passed'`, `'step.*'`, `'rule.*'`, `'*'`)
+   * for `stepName` or `"rulebookName@stepName"`.
    */
   subscribe(event: string, stepIdentifier: string, handler: (notification: Notification) => void): Connection;
   /** Thread-level events such as 'thread.completed' ('$thread.completed', the rulebook spelling, also works) */
@@ -604,6 +625,12 @@ export class Threadify {
   static connect(engineUrl: string, apiKey: string, serviceName?: string, options?: ThreadifyConnectOptions): Promise<Connection>;
 
   /**
+   * Statelessly mint a short-lived browser capability grant (`{ token, expires_at }`)
+   * over HTTP/HTTPS without opening a persistent gRPC connection.
+   */
+  static createBrowserToken(engineUrl: string, apiKey: string, options: BrowserTokenOptions): Promise<BrowserGrant>;
+
+  /**
    * Create a Threadify instance with configuration
    * @param config - Configuration object
    * @returns Configured Threadify instance
@@ -619,6 +646,7 @@ export class Threadify {
     stepConcurrency?: number;
   }): {
     connect(serviceName?: string): Promise<Connection>;
+    createBrowserToken(options: BrowserTokenOptions): Promise<BrowserGrant>;
   };
 }
 
@@ -751,11 +779,6 @@ export function triggeredStep<Input extends Record<string, any> = Record<string,
 ): TriggeredStepDefinition<Input, Output>;
 
 // === @threadify/sdk/browser ===
-
-export interface BrowserGrant {
-  token: string;
-  expires_at: string;
-}
 
 export interface BrowserConnectOptions {
   /** Same-origin application proxy for archived GraphQL reads (the browser never holds the service key). */
