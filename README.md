@@ -139,7 +139,7 @@ threadify agent --auto "Add threadify.step_name spans to orders.ts"
 
 Interactive slash commands: `/thoughts`, `/thinking`, `/changes` (`/patches`),
 `/undo`, `/patch save [PATH]`, `/clear`, `/help`, `/exit` (`/quit`). Requires an
-Engine running with `--with-agent` (or an external `ai.agent.url`); uses a `5m`
+Engine running with `--with-agent`; uses a `5m`
 default `--timeout`.
 
 ## Code rulebooks
@@ -199,11 +199,13 @@ threadify job init notify_customer --provider=nango
 threadify job init refund_order --provider=fused
 ```
 
-Nango starters use `ctx.nango` with `providerConfigKey` and `connectionId` from
-the job input. Fused starters use `ctx.fused` and refresh operation types from
-the connected Fused App. Both put the connector call inside a checkpointed step;
-replace the example action or operation with one configured in your connector.
-Credentials stay in the team's Engine connector configuration.
+Unified `ctx.connectors(op, input?, opts?)` auto-routes to Fused or Nango and
+exposes `.fused` and `.nango` sub-clients. Nango starters use `ctx.nango` with
+`providerConfigKey` and `connectionId` from the job input. Fused starters use
+`ctx.fused` and refresh operation types from the connected Fused App. Both put
+the connector call inside a checkpointed step; replace the example action or
+operation with one configured in your connector. Credentials stay in the team's
+Engine connector configuration.
 
 Omit `--provider` for the existing HTTP starter. Omit the job name to refresh
 editor types only. `--provider=nango` skips Fused type discovery and preserves
@@ -380,6 +382,34 @@ For other Engine queries:
 ```sh
 threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help all
+```
+
+### Team instructions
+
+Manage and run team-scoped instructions (bounded headless investigations executed
+by the Engine's embedded agent):
+
+```sh
+threadify instructions list [--team <slug>] [--json]
+threadify instructions get <slug-or-id> [--team <slug>] [--json]
+threadify instructions create --name "Weekly drift audit" --skill process-audit \
+  --prompt "Check thread, rulebook, and job drift" --trigger schedule --cron "0 9 * * 1" --timezone UTC
+threadify instructions update <slug-or-id> [--prompt TEXT | --prompt-file PATH] [--enabled true|false]
+threadify instructions run <slug-or-id> [--team <slug>] [--wait] [--json]
+threadify instructions runs [slug-or-id] [--status STATUS] [--limit 20] [--offset 0] [--show-output] [--json]
+threadify instructions pause <slug-or-id> [--team <slug>] [--json]
+threadify instructions resume <slug-or-id> [--team <slug>] [--json]
+threadify instructions delete <slug-or-id> [--team <slug>] [--yes] [--json]
+```
+
+### API keys
+
+```sh
+threadify api-keys list [--json]
+threadify api-keys roles [--json]
+threadify api-keys create "CI key" [--ttl 30d | --expires-in 90 | --expires-at YYYY-MM-DD] \
+  [--role ci_deployer --team <slug> | --service-account <id-or-name> | --new-service-account] [--json]
+threadify api-keys revoke <id> [--yes] [--json]
 ```
 
 ### OpenTelemetry bridge (`threadify-otel`)
