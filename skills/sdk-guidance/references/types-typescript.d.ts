@@ -1,4 +1,4 @@
-// Generated from @threadify/sdk v0.9.0 (threadify-sdk/index.d.ts + browser.d.ts) by scripts/sync-sdk-types.sh.
+// Generated from @threadify/sdk v0.10.0 (threadify-sdk/index.d.ts + browser.d.ts) by scripts/sync-sdk-types.sh.
 // Public surface only. Do not edit by hand.
 
 // === @threadify/sdk ===
@@ -239,7 +239,8 @@ export class ArchivedThread {
 
 /** Local methods. None sends an event or ends the callback. */
 export interface SubStepScope {
-  addContext(data: StepContext): void;
+  /** Merge step context fields; pass `true` to mark these keys private (tokenized by the Engine before storage). */
+  addContext(data: StepContext, isPrivate?: boolean): void;
   success(messageOrData?: string | Record<string, unknown>): void;
   failed(messageOrData?: string | Record<string, unknown>): void;
   error(messageOrData?: string | Record<string, unknown>): void;

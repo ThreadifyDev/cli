@@ -1,15 +1,15 @@
 ---
 name: connector-guidance
-description: Connect external systems via unified connectors (Fused or Nango) or internal HTTP in Threadify — covering outbound calls from hosted jobs and rulebook output scrubbers (ctx.connectors, ctx.fused, ctx.nango, ctx.http) and connector-backed inbound webhooks (@threadify/webhooks) that route external events onto threads.
+description: Connect external systems via unified connectors (Fused or Nango) or internal HTTP in Threadify — covering outbound calls from hosted jobs (ctx.connectors, ctx.fused, ctx.nango, ctx.http) and connector-backed inbound webhooks (@threadify/webhooks) that route external events onto threads.
 ---
 
 # Connector guidance
 
 | Need | Use |
 | --- | --- |
-| Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` in a hosted job (or `connectors` in `scrub.output`) |
+| Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` in a hosted job |
 | Call Fused- or Nango-specific provider options directly | `ctx.connectors.fused` / `ctx.fused` or `ctx.connectors.nango` / `ctx.nango` |
-| Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` in a hosted job (or `http` in `scrub.output`) |
+| Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` in a hosted job |
 | Turn provider events from Fused or Nango into thread steps | `@threadify/webhooks` handler |
 
 - **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, retries and idempotency.

@@ -54,6 +54,14 @@ export default rulebook(
     imports: ["identity_checks"], // latest live version; "name@3" pins one
     maxDuration: "24h", // 100ms–7d; records a violation and closes the thread
     steps: { allow: threadify.DECLARED, ignore: ["llm.*"], onUnknown: threadify.DENY },
+    hooks: {
+      beforeStore({ step, set, drop, tokenize }) {
+        if (typeof step.context.currency === "string") step.context.currency = step.context.currency.toUpperCase();
+        set("region", "eu");
+        drop("card_cvv", "*_secret");
+        tokenize("customer_email", "ssn");
+      },
+    },
     summary: {
       summary: "Refunds cannot exceed the payment and require a fresh manager approval.",
       sourceLabel: "Refund policy notes",

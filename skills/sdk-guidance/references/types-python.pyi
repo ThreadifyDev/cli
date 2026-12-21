@@ -1,4 +1,4 @@
-# Generated from threadify-sdk v0.9.0 (threadify-sdk-python/threadify/) by scripts/sync-sdk-types.sh.
+# Generated from threadify-sdk v0.10.0 (threadify-sdk-python/threadify/) by scripts/sync-sdk-types.sh.
 # Public surface only. Do not edit by hand.
 from __future__ import annotations
 import logging
@@ -9,7 +9,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, Literal, TypedDict
 
-__version__: str  # "0.9.0"
+__version__: str  # "0.10.0"
 NotificationHandler = Callable[[Notification], Awaitable[None] | None]
 
 class Threadify:
@@ -377,8 +377,8 @@ class SubStepContext:
     def status(self) -> str: ...
     @property
     def context(self) -> dict[str, str]: ...
-    def add_context(self, data: dict[str, Any]) -> None:
-        """Add stringified fields for rules and metrics."""
+    def add_context(self, data: dict[str, Any], private: bool=...) -> None:
+        """Add stringified fields for rules and metrics; ``private=True`` marks keys for Engine tokenization."""
         ...
     def success(self, message: str | dict[str, Any] | None=...) -> None:
         """Set optional success details. Normal exit already implies success."""

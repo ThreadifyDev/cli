@@ -18,7 +18,7 @@ command arguments.
 ```sh
 threadify rule setup                                  # Download .threadify/rules.d.ts, rulebook-jobs.d.ts & rulebook-profiles.d.ts
 threadify rule pull [name] [--version N]              # Pull rulebooks into threadify/rulebooks/
-threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --fail-on new-violations>0
+threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --fail-on 'new-violations>0' --strict
 threadify rule test threadify/rulebooks/refunds.rulebook.ts --fail-on deprecated-imports
 threadify rule diff threadify/rulebooks/refunds.rulebook.ts
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts            # Uploads Draft (own team, or Default for admins)
@@ -75,6 +75,16 @@ threadify profile sync threadify/profiles --yes                              # S
 
 ```sh
 threadify teams list [--include-deleted] [--json]
+threadify instructions list [--team <slug>] [--json]
+threadify instructions get <slug-or-id> [--team <slug>] [--json]
+threadify instructions create --name "Weekly unused rules" --mode deterministic --handler review_unused_rules --trigger manual [--rulebook NAME ...]
+threadify instructions run <slug-or-id> [--wait] [--json]
+threadify instructions runs [slug-or-id] [--show-output] [--json]
+threadify instructions pause|resume|delete <slug-or-id> [--yes]
+threadify api-keys list [--json]
+threadify api-keys roles [--json]
+threadify api-keys create "CI key" [--ttl 30d | --expires-in 90 | --expires-at YYYY-MM-DD] [--role ci_deployer --team <slug> | --service-account <id-or-name>] [--json]
+threadify api-keys revoke <id> [--yes] [--json]
 threadify rulebooks list
 threadify rulebooks get --id RULEBOOK_ID
 threadify rulebooks versions --id RULEBOOK_ID

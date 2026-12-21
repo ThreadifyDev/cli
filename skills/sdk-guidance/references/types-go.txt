@@ -1,4 +1,4 @@
-// Generated from github.com/ThreadifyDev/go-sdk v0.9.0 by scripts/sync-sdk-types.sh.
+// Generated from github.com/ThreadifyDev/go-sdk v0.10.0 by scripts/sync-sdk-types.sh.
 // Public surface only. Do not edit by hand.
 
 package threadify // import "github.com/ThreadifyDev/go-sdk"
@@ -540,8 +540,13 @@ type StepContext struct {
     StepContext carries the caller's context. Its methods only update the
     current report in memory. Finish all child work before the callback returns.
 
-func (s *StepContext) AddContext(data map[string]any)
-    AddContext merges fields for rules and metrics. Values are sent as strings.
+func (s *StepContext) AddContext(data map[string]any, isPrivate ...bool)
+    AddContext merges fields for rules and metrics. Pass true to mark keys
+    private (tokenized by the Engine before storage).
+
+func (s *StepContext) AddPrivateContext(data map[string]any)
+    AddPrivateContext merges fields and marks their keys private for Engine
+    tokenization.
 
 func (s *StepContext) Error(messageOrData ...any)
     Error marks an error with explicit details, for example when importing a
@@ -704,7 +709,9 @@ type TriggeredStepContext struct {
     metadata, input, thread snapshot, lease-bound cancellation context,
     and durable checkpointing via Step.
 
-func (jc *TriggeredStepContext) AddContext(data map[string]any)
+func (jc *TriggeredStepContext) AddContext(data map[string]any, priv ...bool)
+
+func (jc *TriggeredStepContext) AddPrivateContext(data map[string]any)
 
 func (jc *TriggeredStepContext) Context() context.Context
     Context returns a context.Context that is canceled when the worker loses its

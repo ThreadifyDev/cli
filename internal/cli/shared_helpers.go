@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -170,4 +171,81 @@ func confirmFolderSync(noun string, pending int, publish, yes, jsonOut bool, in 
 		return errors.New("sync cancelled; nothing was uploaded")
 	}
 	return nil
+}
+
+func confirmAction(prompt, cancelMsg string, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	if yes {
+		return nil
+	}
+	if jsonOut {
+		return errors.New("add --yes to confirm when using --json")
+	}
+	fmt.Fprintf(out, "%s [y/N]: ", prompt)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if !strings.HasSuffix(line, "\n") {
+		fmt.Fprintln(out)
+	}
+	if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
+		return errors.New(cancelMsg)
+	}
+	return nil
+}
+
+func isUUIDLike(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if s[i] != '-' {
+				return false
+			}
+			continue
+		}
+		if !isHexChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexChar(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func formatPermissionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var he *httpError
+	if errors.As(err, &he) {
+		return formatHTTPError(he)
+	}
+	var ge *graphQLError
+	if errors.As(err, &ge) {
+		if ge.Extensions.Status == 403 || strings.Contains(strings.ToLower(ge.Message), "insufficient permissions") {
+			return fmt.Errorf("insufficient permissions: %s (sign in with an account that has this permission via `threadify login`)", ge.Message)
+		}
+	}
+	return err
+}
+
+func formatHTTPError(he *httpError) error {
+	var body struct {
+		Error    string `json:"error"`
+		Message  string `json:"message"`
+		Required string `json:"required"`
+	}
+	_ = json.Unmarshal([]byte(he.Body), &body)
+	if he.Status == 403 && body.Required != "" {
+		return fmt.Errorf("insufficient permissions (requires %s): sign in with an account that has this permission (`threadify login`)", body.Required)
+	}
+	msg := firstNonEmpty(body.Message, body.Error)
+	if msg == "" {
+		return he
+	}
+	if he.Status == 403 {
+		return fmt.Errorf("insufficient permissions: %s", msg)
+	}
+	return fmt.Errorf("Engine HTTP %d: %s", he.Status, msg)
 }

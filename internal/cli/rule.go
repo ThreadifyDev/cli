@@ -162,11 +162,24 @@ type backtestExampleDTO struct {
 	WouldPass bool                   `json:"wouldPass"`
 }
 
+type backtestSideSummaryDTO struct {
+	Matched             int      `json:"matched"`
+	Evaluated           int      `json:"evaluated"`
+	Incomplete          int      `json:"incomplete"`
+	Errored             int      `json:"errored"`
+	Truncated           bool     `json:"truncated"`
+	UnsupportedTriggers []string `json:"unsupportedTriggers,omitempty"`
+	MissingEvidence     []string `json:"missingEvidence,omitempty"`
+}
+
 type backtestRespDTO struct {
 	Rulebook            string                       `json:"rulebook"`
+	ResolvedRulebook    string                       `json:"resolvedRulebook,omitempty"`
 	BaselineVersion     *int                         `json:"baselineVersion,omitempty"`
 	OverridesUsed       []string                     `json:"overridesUsed,omitempty"`
+	ThreadsMatched      int                          `json:"threadsMatched"`
 	ThreadsEvaluated    int                          `json:"threadsEvaluated"`
+	Truncated           bool                         `json:"truncated"`
 	WouldPass           int                          `json:"wouldPass"`
 	WouldFail           int                          `json:"wouldFail"`
 	BaselineViolations  int                          `json:"baselineViolations"`
@@ -174,6 +187,8 @@ type backtestRespDTO struct {
 	NewViolations       int                          `json:"newViolations"`
 	ResolvedViolations  int                          `json:"resolvedViolations"`
 	UnchangedViolations int                          `json:"unchangedViolations"`
+	Candidate           backtestSideSummaryDTO       `json:"candidate"`
+	Baseline            *backtestSideSummaryDTO      `json:"baseline,omitempty"`
 	Examples            []backtestExampleDTO         `json:"examples"`
 	DeprecatedImports   []deprecatedImportWarningDTO `json:"deprecatedImports,omitempty"`
 	Warnings            []string                     `json:"warnings,omitempty"`
@@ -187,7 +202,8 @@ const ruleHelp = `Threadify rulebook commands
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
   threadify rule test <file> [--rulebook NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
-                      [--limit 100] [--against N] [--fail-on new-violations>0 | deprecated-imports] [--json]
+                      [--limit 100] [--against N] [--min-threads N] [--strict]
+                      [--fail-on 'new-violations>0' | deprecated-imports] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force]
                       [--fail-on deprecated-imports] [--json]
   threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
@@ -232,7 +248,10 @@ type ruleCommandFlags struct {
 	since          string
 	until          string
 	limit          int
-	failOn         string
+	limitSet       bool
+	minThreads     int
+	strict         bool
+	failOn         []string
 	pos            []string
 }
 
@@ -245,16 +264,18 @@ func ruleValidAction(action string) bool {
 	}
 }
 
-func ruleVisitedFlags(f *flag.FlagSet) (teamSet, teamsSet bool) {
+func ruleVisitedFlags(f *flag.FlagSet) (teamSet, teamsSet, limitSet bool) {
 	f.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
 		case "team":
 			teamSet = true
 		case "teams":
 			teamsSet = true
+		case "limit":
+			limitSet = true
 		}
 	})
-	return teamSet, teamsSet
+	return teamSet, teamsSet, limitSet
 }
 
 func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommandFlags, bool, error) {
@@ -290,7 +311,10 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 	since := f.String("since", "", "filter threads created since relative duration (e.g. 7d, 24h) or RFC3339 timestamp")
 	until := f.String("until", "", "filter threads created before RFC3339 timestamp")
 	limit := f.Int("limit", 100, "maximum threads to evaluate (1-500)")
-	failOn := f.String("fail-on", "", "exit nonzero when threshold is exceeded (e.g. new-violations>0, deprecated-imports)")
+	minThreads := f.Int("min-threads", 0, "require at least N evaluated threads")
+	strict := f.Bool("strict", false, "strict CI mode: fail on empty selection, incomplete evidence, or replay errors")
+	var failOns stringSliceFlag
+	f.Var(&failOns, "fail-on", "exit nonzero when threshold is exceeded (repeatable, e.g. 'new-violations>0', 'deprecated-imports')")
 	f.Usage = func() { fmt.Fprint(stderr, ruleHelp) }
 
 	// Reorder positional arguments after flags so both `rule sync file.ts --publish`
@@ -308,7 +332,7 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 	if cf.timeout <= 0 {
 		return ruleCommandFlags{}, false, fmt.Errorf("timeout must be positive")
 	}
-	teamSet, teamsFlagSet := ruleVisitedFlags(f)
+	teamSet, teamsFlagSet, limitSet := ruleVisitedFlags(f)
 	if teamSet && action != "sync" {
 		return ruleCommandFlags{}, false, fmt.Errorf("--team is only supported by `threadify rule sync`")
 	}
@@ -341,7 +365,10 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 		since:          *since,
 		until:          *until,
 		limit:          *limit,
-		failOn:         *failOn,
+		limitSet:       limitSet,
+		minThreads:     *minThreads,
+		strict:         *strict,
+		failOn:         failOns,
 		pos:            f.Args(),
 	}, false, nil
 }
@@ -392,17 +419,20 @@ func (c client) ruleRunTestAction(ctx context.Context, opts ruleCommandFlags, ou
 	autoRuleSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
 	warnUnknownTriggeredJobs(ctx, &c, opts.pos[0], opts.jsonOut, stderr)
 	return c.ruleTest(ctx, opts.pos[0], ruleTestOpts{
-		Rulebook: opts.rulebook,
-		Refs:     opts.refs,
-		Step:     opts.step,
-		Tag:      opts.tag,
-		Status:   opts.status,
-		Since:    opts.since,
-		Until:    opts.until,
-		Limit:    opts.limit,
-		Against:  opts.against,
-		FailOn:   opts.failOn,
-		JSONOut:  opts.jsonOut,
+		Rulebook:   opts.rulebook,
+		Refs:       opts.refs,
+		Step:       opts.step,
+		Tag:        opts.tag,
+		Status:     opts.status,
+		Since:      opts.since,
+		Until:      opts.until,
+		Limit:      opts.limit,
+		LimitSet:   opts.limitSet,
+		Against:    opts.against,
+		MinThreads: opts.minThreads,
+		Strict:     opts.strict,
+		FailOn:     opts.failOn,
+		JSONOut:    opts.jsonOut,
 	}, out)
 }
 
@@ -758,17 +788,20 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 }
 
 type ruleTestOpts struct {
-	Rulebook string
-	Refs     []string
-	Step     string
-	Tag      string
-	Status   string
-	Since    string
-	Until    string
-	Limit    int
-	Against  int
-	FailOn   string
-	JSONOut  bool
+	Rulebook   string
+	Refs       []string
+	Step       string
+	Tag        string
+	Status     string
+	Since      string
+	Until      string
+	Limit      int
+	LimitSet   bool
+	Against    int
+	MinThreads int
+	Strict     bool
+	FailOn     []string
+	JSONOut    bool
 }
 
 type ruleRefFilter struct {
@@ -841,23 +874,63 @@ func ruleFormatOverridesList(overrides map[string]map[string]string) []map[strin
 	return list
 }
 
+func rulePrintSideCompleteness(out io.Writer, label string, s backtestSideSummaryDTO) {
+	if s.Incomplete == 0 && s.Errored == 0 && !s.Truncated && len(s.UnsupportedTriggers) == 0 {
+		return
+	}
+	var parts []string
+	if s.Truncated {
+		parts = append(parts, fmt.Sprintf("truncated (%d/%d evaluated)", s.Evaluated, s.Matched))
+	}
+	if s.Incomplete > 0 {
+		msg := fmt.Sprintf("%d incomplete", s.Incomplete)
+		if len(s.MissingEvidence) > 0 {
+			msg += " (" + strings.Join(s.MissingEvidence, ", ") + ")"
+		}
+		parts = append(parts, msg)
+	}
+	if s.Errored > 0 {
+		parts = append(parts, fmt.Sprintf("%d errored", s.Errored))
+	}
+	if len(s.UnsupportedTriggers) > 0 {
+		parts = append(parts, "unsupported triggers: "+strings.Join(s.UnsupportedTriggers, ", "))
+	}
+	fmt.Fprintf(out, "  %s completeness: %s\n", label, strings.Join(parts, "; "))
+}
+
+func rulePrintBacktestBaseline(out io.Writer, resp backtestRespDTO) {
+	if resp.BaselineVersion == nil {
+		fmt.Fprintf(out, "  No live version to compare with: %s in total\n", countOf(resp.CandidateViolations, "violation"))
+		return
+	}
+	if resp.NewViolations == 0 && resp.ResolvedViolations == 0 {
+		fmt.Fprintf(out, "  Same as v%d: no new or resolved violations (%d unchanged)\n",
+			*resp.BaselineVersion, resp.UnchangedViolations)
+		return
+	}
+	fmt.Fprintf(out, "  Against v%d: %d new, %d resolved, %d unchanged violations\n",
+		*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
+}
+
 func rulePrintBacktestSummary(out io.Writer, resp backtestRespDTO) {
-	if resp.ThreadsEvaluated == 0 {
+	matched := max(resp.ThreadsMatched, resp.ThreadsEvaluated)
+	if resp.ThreadsEvaluated == 0 && matched == 0 {
 		fmt.Fprintf(out, "%s: no threads matched, nothing to backtest\n", resp.Rulebook)
 	} else {
 		fmt.Fprintf(out, "%s: %d of %s would pass, %d would fail\n",
 			resp.Rulebook, resp.WouldPass, countOf(resp.ThreadsEvaluated, "thread"), resp.WouldFail)
-	}
-	if resp.BaselineVersion != nil {
-		if resp.NewViolations == 0 && resp.ResolvedViolations == 0 {
-			fmt.Fprintf(out, "  Same as v%d: no new or resolved violations (%d unchanged)\n",
-				*resp.BaselineVersion, resp.UnchangedViolations)
-		} else {
-			fmt.Fprintf(out, "  Against v%d: %d new, %d resolved, %d unchanged violations\n",
-				*resp.BaselineVersion, resp.NewViolations, resp.ResolvedViolations, resp.UnchangedViolations)
+		if resp.Truncated {
+			fmt.Fprintf(out, "  Selection: %d of %d matching threads evaluated (truncated; pass --limit to adjust)\n",
+				resp.ThreadsEvaluated, matched)
+		} else if resp.ResolvedRulebook != "" {
+			fmt.Fprintf(out, "  Selection: rulebook=%s (%d matched, %d evaluated)\n",
+				resp.ResolvedRulebook, matched, resp.ThreadsEvaluated)
 		}
-	} else {
-		fmt.Fprintf(out, "  No live version to compare with: %s in total\n", countOf(resp.CandidateViolations, "violation"))
+	}
+	rulePrintBacktestBaseline(out, resp)
+	rulePrintSideCompleteness(out, "Candidate", resp.Candidate)
+	if resp.Baseline != nil {
+		rulePrintSideCompleteness(out, "Baseline", *resp.Baseline)
 	}
 	if len(resp.OverridesUsed) > 0 {
 		fmt.Fprintf(out, "  Using local imports: %s\n", strings.Join(resp.OverridesUsed, ", "))
@@ -888,21 +961,78 @@ func rulePrintBacktestExamples(out io.Writer, examples []backtestExampleDTO) {
 	}
 }
 
-func ruleCheckTestFailOn(failOn string, resp backtestRespDTO) error {
-	if failOn == "" {
-		return nil
+func validateTestOptsUpfront(opts ruleTestOpts) error {
+	if opts.Against < 0 {
+		return fmt.Errorf("--against must be a positive version integer")
 	}
-	tripped, msg, err := evaluateFailOn(failOn, resp)
-	if err != nil {
-		return err
+	if opts.MinThreads < 0 {
+		return fmt.Errorf("--min-threads cannot be negative")
 	}
-	if tripped {
-		return errors.New(msg)
+	if opts.LimitSet && (opts.Limit < 1 || opts.Limit > 500) {
+		return fmt.Errorf("--limit must be between 1 and 500")
+	}
+	for _, expr := range opts.FailOn {
+		if _, _, err := evaluateFailOn(expr, backtestRespDTO{}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendStrictSideFailures(dst []string, sideName string, s backtestSideSummaryDTO) []string {
+	if s.Errored > 0 {
+		dst = append(dst, fmt.Sprintf("strict CI failed: %d %s thread(s) had replay errors", s.Errored, sideName))
+	}
+	if s.Incomplete > 0 {
+		dst = append(dst, fmt.Sprintf("strict CI failed: %d %s thread(s) had incomplete evidence (%s)", s.Incomplete, sideName, strings.Join(s.MissingEvidence, ", ")))
+	}
+	if len(s.UnsupportedTriggers) > 0 {
+		dst = append(dst, fmt.Sprintf("strict CI failed: unsupported %s triggers (%s)", sideName, strings.Join(s.UnsupportedTriggers, ", ")))
+	}
+	return dst
+}
+
+func appendMinThreadsFailure(dst []string, minThreads int, resp backtestRespDTO) []string {
+	if minThreads <= 0 || resp.ThreadsEvaluated >= minThreads {
+		return dst
+	}
+	if max(resp.ThreadsMatched, resp.ThreadsEvaluated) == 0 {
+		return append(dst, fmt.Sprintf("backtest failed: no matching threads found (required at least %d)", minThreads))
+	}
+	return append(dst, fmt.Sprintf("backtest failed: evaluated %d thread(s), fewer than required minimum %d", resp.ThreadsEvaluated, minThreads))
+}
+
+func ruleCheckTestConditions(opts ruleTestOpts, resp backtestRespDTO) error {
+	minThreads := opts.MinThreads
+	if opts.Strict && minThreads < 1 {
+		minThreads = 1
+	}
+	failures := appendMinThreadsFailure(nil, minThreads, resp)
+	if opts.Strict {
+		failures = appendStrictSideFailures(failures, "candidate", resp.Candidate)
+		if resp.Baseline != nil {
+			failures = appendStrictSideFailures(failures, "baseline", *resp.Baseline)
+		}
+	}
+	for _, expr := range opts.FailOn {
+		tripped, msg, err := evaluateFailOn(expr, resp)
+		if err != nil {
+			return err
+		}
+		if tripped {
+			failures = append(failures, msg)
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "\n"))
 	}
 	return nil
 }
 
 func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts, out io.Writer) error {
+	if err := validateTestOptsUpfront(opts); err != nil {
+		return err
+	}
 	compiled, err := compileRulebookFile(filePath)
 	if err != nil {
 		return err
@@ -945,7 +1075,7 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		rulePrintBacktestSummary(out, resp)
 		rulePrintBacktestExamples(out, resp.Examples)
 	}
-	return ruleCheckTestFailOn(opts.FailOn, resp)
+	return ruleCheckTestConditions(opts, resp)
 }
 
 func rulePrintReachWarning(out io.Writer, name string, reach rulebookReachDTO) {
@@ -1109,21 +1239,36 @@ func (c client) rulePrintSyncResult(out io.Writer, filePath string, resp ruleboo
 	return nil
 }
 
-func ruleCheckSyncFailOn(failOn string, resp rulebookSyncRespDTO) error {
-	if failOn == "" {
-		return nil
-	}
-	tripped, msg, err := evaluateSyncFailOn(failOn, resp)
-	if err != nil {
-		return err
-	}
-	if tripped {
-		return errors.New(msg)
+func validateSyncFailOnExprs(failOn []string) error {
+	for _, expr := range failOn {
+		if _, _, err := evaluateSyncFailOn(expr, rulebookSyncRespDTO{}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
+func ruleCheckSyncFailOn(failOn []string, resp rulebookSyncRespDTO) error {
+	var failures []string
+	for _, expr := range failOn {
+		tripped, msg, err := evaluateSyncFailOn(expr, resp)
+		if err != nil {
+			return err
+		}
+		if tripped {
+			failures = append(failures, msg)
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "\n"))
+	}
+	return nil
+}
+
+func (c client) ruleSync(ctx context.Context, filePath string, publish, yes, force, jsonOut bool, team string, failOn []string, in io.Reader, out io.Writer) error {
+	if err := validateSyncFailOnExprs(failOn); err != nil {
+		return err
+	}
 	compiled, err := compileRulebookFile(filePath)
 	if err != nil {
 		return err
@@ -1500,6 +1645,16 @@ func (c client) ruleDelete(ctx context.Context, name string, version int, yes, j
 	return rulePrintDeleteResult(out, name, version, jsonOut, data)
 }
 
+func findLocalRulebookPath(searchDirs []string, name string) string {
+	for _, dir := range searchDirs {
+		candidate := filepath.Join(dir, name+".rulebook.ts")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func discoverLocalOverrides(rootFile string, directImports []rulebookImportSpec) (map[string]map[string]string, error) {
 	if len(directImports) == 0 {
 		return nil, nil
@@ -1515,18 +1670,11 @@ func discoverLocalOverrides(rootFile string, directImports []rulebookImportSpec)
 	for len(queue) > 0 {
 		imp := queue[0]
 		queue = queue[1:]
-		if visited[imp.Name] {
+		if (imp.Version != nil && *imp.Version > 0) || visited[imp.Name] {
 			continue
 		}
 		visited[imp.Name] = true
-		var foundPath string
-		for _, dir := range searchDirs {
-			candidate := filepath.Join(dir, imp.Name+".rulebook.ts")
-			if _, err := os.Stat(candidate); err == nil {
-				foundPath = candidate
-				break
-			}
-		}
+		foundPath := findLocalRulebookPath(searchDirs, imp.Name)
 		if foundPath == "" {
 			continue
 		}
@@ -1618,6 +1766,25 @@ func compareThreshold(actual int, op string, threshold int) bool {
 	}
 }
 
+func backtestFailOnMetricValue(metric string, resp backtestRespDTO) (int, bool) {
+	switch metric {
+	case "new-violations":
+		return resp.NewViolations, true
+	case "violations":
+		return resp.CandidateViolations, true
+	case "would-fail":
+		return resp.WouldFail, true
+	case "deprecated-imports":
+		return len(resp.DeprecatedImports), true
+	case "incomplete":
+		return resp.Candidate.Incomplete, true
+	case "errored":
+		return resp.Candidate.Errored, true
+	default:
+		return 0, false
+	}
+}
+
 func evaluateFailOn(expr string, resp backtestRespDTO) (bool, string, error) {
 	trimmed := strings.TrimSpace(expr)
 	if trimmed == "deprecated-imports" {
@@ -1630,22 +1797,12 @@ func evaluateFailOn(expr string, resp backtestRespDTO) (bool, string, error) {
 	if len(m) != 4 {
 		return false, "", fmt.Errorf("invalid --fail-on %q (expected e.g. new-violations>0 or deprecated-imports)", expr)
 	}
-	metric, op := m[1], m[2]
-	threshold, _ := strconv.Atoi(m[3])
-	var actual int
-	switch metric {
-	case "new-violations":
-		actual = resp.NewViolations
-	case "violations":
-		actual = resp.CandidateViolations
-	case "would-fail":
-		actual = resp.WouldFail
-	case "deprecated-imports":
-		actual = len(resp.DeprecatedImports)
-	default:
-		return false, "", fmt.Errorf("unknown --fail-on metric %q (use new-violations, violations, would-fail, or deprecated-imports)", metric)
+	actual, ok := backtestFailOnMetricValue(m[1], resp)
+	if !ok {
+		return false, "", fmt.Errorf("unknown --fail-on metric %q (use new-violations, violations, would-fail, incomplete, errored, or deprecated-imports)", m[1])
 	}
-	if compareThreshold(actual, op, threshold) {
+	threshold, _ := strconv.Atoi(m[3])
+	if compareThreshold(actual, m[2], threshold) {
 		return true, fmt.Sprintf("backtest failed threshold %s (actual: %d)", expr, actual), nil
 	}
 	return false, "", nil

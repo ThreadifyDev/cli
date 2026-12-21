@@ -33,7 +33,7 @@ const help = `Threadify management CLI
   threadify rule setup [--dir .] [--json]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
   threadify rule diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify rule test <file> [--rulebook NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--until ISO] [--against N] [--limit 100] [--fail-on new-violations>0 | deprecated-imports] [--json]
+  threadify rule test <file> [--rulebook NAME] [--ref k=v] [--step NAME] [--tag TAG] [--status STATUS] [--since 7d] [--until ISO] [--against N] [--limit 100] [--min-threads N] [--strict] [--fail-on 'new-violations>0' ...] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--fail-on deprecated-imports] [--json]
   threadify rule share <name> (--private | --teams a,b | --engine) [--yes] [--json]
   threadify rule deprecate <name> (--message "..." [--date YYYY-MM-DD] | --remove) [--json]
@@ -61,6 +61,19 @@ const help = `Threadify management CLI
   threadify webhook publish <name> --version N [--json]
   threadify webhook list [--team <slug>] [--json]
   threadify teams list [--include-deleted] [--json]
+  threadify instructions list [--team <slug>] [--json]
+  threadify instructions get <slug-or-id> [--team <slug>] [--json]
+  threadify instructions create --name NAME [--slug SLUG] [--description TEXT] [--mode deterministic|agent] [--handler HANDLER] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ...] [--filters JSON] [--window-days N] [--min-threads N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--disabled] [--team <slug>] [--json]
+  threadify instructions update <slug-or-id> [--name NAME] [--slug SLUG] [--description TEXT] [--mode deterministic|agent] [--handler HANDLER] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ... | --clear-rulebooks] [--filters JSON] [--window-days N] [--min-threads N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--enabled true|false] [--team <slug>] [--json]
+  threadify instructions run <slug-or-id> [--team <slug>] [--wait] [--json]
+  threadify instructions runs [slug-or-id] [--team <slug>] [--status STATUS] [--limit 20] [--offset 0] [--show-output] [--json]
+  threadify instructions pause <slug-or-id> [--team <slug>] [--json]
+  threadify instructions resume <slug-or-id> [--team <slug>] [--json]
+  threadify instructions delete <slug-or-id> [--team <slug>] [--yes] [--json]
+  threadify api-keys list [--json]
+  threadify api-keys create [name] [--name NAME] [--ttl TTL | --expires-in DAYS | --expires-at DATE] [--service-account ID_OR_NAME | --new-service-account] [--role ROLE] [--team <slug>] [--json]
+  threadify api-keys revoke <id> [--yes] [--json]
+  threadify api-keys roles [--json]
   threadify ai status [--json]
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID] [--api-key-stdin] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai test [--base-url URL] [--model ID] [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
@@ -206,12 +219,16 @@ func cliSubcommandAction(rest []string) (string, []string) {
 }
 
 var cliDelegatedRunners = map[string]func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error{
-	"rule":    runRuleCommand,
-	"profile": runProfileCommand,
-	"job":     runJobCommand,
-	"webhook": runWebhookCommand,
-	"ai":      runAICommand,
-	"otel":    runOtelCommand,
+	"rule":         runRuleCommand,
+	"profile":      runProfileCommand,
+	"job":          runJobCommand,
+	"webhook":      runWebhookCommand,
+	"instructions": runInstructionsCommand,
+	"instruction":  runInstructionsCommand,
+	"api-keys":     runAPIKeysCommand,
+	"api-key":      runAPIKeysCommand,
+	"ai":           runAICommand,
+	"otel":         runOtelCommand,
 }
 
 func cliDispatchDelegated(ctx context.Context, group string, rest []string, in io.Reader, out, stderr io.Writer) (bool, error) {

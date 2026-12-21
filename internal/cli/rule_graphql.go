@@ -43,8 +43,11 @@ const rulebookSharingImpactQuery = `query RulebookSharingImpact($name: String!, 
 
 const rulebookTestQuery = `query RulebookTest($input: RulebookTestInput!) {
   rulebookTest(input: $input) {
-    rulebook baselineVersion overridesUsed threadsEvaluated wouldPass wouldFail
+    rulebook resolvedRulebook baselineVersion overridesUsed
+    threadsMatched threadsEvaluated truncated wouldPass wouldFail
     baselineViolations candidateViolations newViolations resolvedViolations unchangedViolations
+    candidate { matched evaluated incomplete errored truncated unsupportedTriggers missingEvidence }
+    baseline { matched evaluated incomplete errored truncated unsupportedTriggers missingEvidence }
     deprecatedImports { name version deprecation { message date deprecatedAt deprecatedBy } }
     warnings
     examples {

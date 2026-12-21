@@ -5,11 +5,16 @@ that answers the question; never create or request a custom GraphQL document.
 
 | User intent | Tool | Important arguments |
 | --- | --- | --- |
-| Find or filter threads | `search_threads` | Rulebook, status, actor, tags, time bounds, `limit`, `offset` |
+| Find or filter threads | `search_threads` | Rulebook, status, actor, tags, `refs`, `hasViolations`, time bounds, `limit`, `offset` |
 | Find the newest thread | `search_threads` | `limit=1` |
 | Find the oldest thread | `get_oldest_thread` | Optional thread filters |
 | Inspect one execution | `get_thread` | `id` from Threadify |
 | Inspect validation violations | `get_rulebook_violations` | Optional rulebook, entity, severity, and time filters |
+| Inspect rulebook results & coverage | `get_rulebook_results` | `name`, optional `version`, `days` |
+| Compare thread cohorts | `compare_thread_cohorts` | Optional `rulebook`, `version`, `groupByRef`, `refs`, `since`/`until`, `compareSince`/`compareUntil`, `compareVersion`, `overdueAfterHours`, `maxGroups` |
+| Discover common/divergent paths | `get_rulebook_paths` | `selectors` (`rulebook`, `refs`, `step`, `tag`, `status`, `since`, `until`, `limit`) and optional `thresholds` |
+| Backtest a draft read-only | `backtest_rulebook_draft` | `source` (or `compiled`), `selectors`, optional `comparisonSelectors`, `overrides`, `againstVersion`, `privateKeys` |
+| List recent job runs | `list_job_runs` | Optional `job`, `threadId`, `status`, `search`, `limit`, `offset` |
 | Summarize an entity | `get_entity_profile` | `refKey`, `type`, and `range` (`7d`, `30d`, or `90d`) |
 
 `search_threads` returns newest-first results and a total count. `offset` is a

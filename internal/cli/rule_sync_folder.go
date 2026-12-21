@@ -229,7 +229,7 @@ func ruleCheckFolderSyncPreconditions(items []folderSyncItem, pending, conflicts
 	return false, nil
 }
 
-func (c client) ruleExecuteFolderSync(ctx context.Context, items []folderSyncItem, publish, force, jsonOut bool, team, failOn string, out io.Writer) (synced, failed int) {
+func (c client) ruleExecuteFolderSync(ctx context.Context, items []folderSyncItem, publish, force, jsonOut bool, team string, failOn []string, out io.Writer) (synced, failed int) {
 	for i := range items {
 		item := &items[i]
 		if !item.pending() {
@@ -276,7 +276,10 @@ func ruleWriteFolderSyncResult(out io.Writer, dir string, items []folderSyncItem
 }
 
 // ruleSyncFolder syncs every changed rulebook in dir after one confirmation.
-func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team, failOn string, in io.Reader, out io.Writer) error {
+func (c client) ruleSyncFolder(ctx context.Context, dir string, publish, yes, force, jsonOut bool, team string, failOn []string, in io.Reader, out io.Writer) error {
+	if err := validateSyncFailOnExprs(failOn); err != nil {
+		return err
+	}
 	inFolderSync = true
 	defer func() { inFolderSync = false }()
 	files, err := findRulebookFiles(dir)
