@@ -29,6 +29,7 @@ def verify_archive(archive):
         "skills/process-audit/SKILL.md",
         "skills/process-design/SKILL.md",
         "skills/profile-design/SKILL.md",
+        "skills/repo-inspection/SKILL.md",
         "skills/rulebook-design/SKILL.md",
         "skills/rulebook-design/references/graphql.md",
         "skills/rulebook-design/references/wait-for.md",
