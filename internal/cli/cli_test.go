@@ -169,7 +169,7 @@ func TestInstallBundledSkillForAllAgents(t *testing.T) {
 
 	result, err := installBundledSkillAt("all", false, false, home, project)
 	require.NoError(t, err)
-	require.Len(t, result.Skills, 10)
+	require.Len(t, result.Skills, 11)
 	require.Len(t, result.Installations, 4*len(result.Skills))
 	for _, installation := range result.Installations {
 		require.Equal(t, "installed", installation.Status)

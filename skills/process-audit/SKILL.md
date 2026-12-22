@@ -34,7 +34,9 @@ the findings and chosen what to fix, unless they already asked for fixes.
   Mermaid, Markdown) or attached material. Note each required step, order,
   approval, limit, deadline, and exception, with its page, heading, or diagram
   element.
-- **Code:** trace the process from its entry points across the codebase. Follow
+- **Code:** trace the process from its entry points across the codebase (using
+  local repository tools in the CLI, or the read-only `repo` tool when the
+  organization has connected GitHub, GitLab, or Bitbucket repositories). Follow
   the failure, retry, and early-return paths as well as the successful one. Find
   which actions already report Threadify steps.
 - **Rulebooks:** read local `*.rulebook.ts` files and compare with the synced

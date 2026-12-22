@@ -452,12 +452,40 @@ func printRunOutcomeSummary(out io.Writer, run instructionRunDTO) {
 		return
 	}
 	var parsed struct {
+		Outcome string `json:"outcome"`
 		Summary string `json:"summary"`
+		Actions []struct {
+			Kind   string `json:"kind"`
+			Title  string `json:"title"`
+			Detail string `json:"detail"`
+		} `json:"actions"`
 	}
 	if err := json.Unmarshal(run.Output, &parsed); err != nil {
 		return
 	}
+	if parsed.Outcome != "" {
+		fmt.Fprintf(out, "  Outcome: %s\n", parsed.Outcome)
+	}
 	if parsed.Summary != "" {
 		fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(strings.TrimSpace(parsed.Summary), "\n", "\n  "))
 	}
+	for _, a := range parsed.Actions {
+		printRunAction(out, a.Kind, a.Title, a.Detail)
+	}
+}
+
+func printRunAction(out io.Writer, kind, title, detail string) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return
+	}
+	tag := "action"
+	if strings.EqualFold(kind, "decision") {
+		tag = "decision"
+	}
+	if detail = strings.TrimSpace(detail); detail != "" {
+		fmt.Fprintf(out, "  - [%s] %s — %s\n", tag, title, detail)
+		return
+	}
+	fmt.Fprintf(out, "  - [%s] %s\n", tag, title)
 }
