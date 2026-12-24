@@ -36,7 +36,7 @@ Create/update flags:
   --trigger manual|schedule|event
   --cron EXPR               5-field cron expression (for schedule triggers)
   --timezone TZ             IANA timezone (default UTC)
-  --event EVENT             Event name (for event triggers, e.g. job_recovery_exhausted)
+  --event EVENT[:TARGET]    Event selector (e.g. code.push:org/repo:main, docs.page_updated:notion:space:page, job.recovery_exhausted)
   --max-runtime-sec N       Runtime budget in seconds
   --max-turns N             Agent turn budget
   --max-cost-usd USD        Agent cost budget in USD

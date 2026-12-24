@@ -519,6 +519,15 @@ func findMountBySlug(mounts []mountedSkill, slug string) (mountedSkill, bool) {
 	return mountedSkill{}, false
 }
 
+func findSingleFileMountByName(mounts []mountedSkill, fileName string) (mountedSkill, bool) {
+	for _, m := range mounts {
+		if m.isFile && m.fileName != "" && m.fileName == fileName {
+			return m, true
+		}
+	}
+	return mountedSkill{}, false
+}
+
 func (s *repoSandbox) mountDocs(rawPaths []string) error {
 	docs, err := resolveMountedDocs(rawPaths)
 	if err != nil {
@@ -662,6 +671,11 @@ func resolveMountedTarget(raw string, mounts []mountedSkill, spec mountSpec) (re
 	}
 	m, ok := findMountBySlug(mounts, slug)
 	if !ok {
+		if subRel == "" {
+			if fm, found := findSingleFileMountByName(mounts, slug); found {
+				return resolveSingleFileMountTarget(fm, fm.fileName, spec.prefix+"/"+fm.slug, spec.label)
+			}
+		}
 		return resolvedSkillTarget{}, fmt.Errorf("mounted %s %q not found", spec.label, slug)
 	}
 	baseVirt := spec.prefix + "/" + m.slug

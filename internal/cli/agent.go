@@ -20,15 +20,16 @@ import (
 )
 
 const (
-	maxClientToolContinuations = 40
-	maxAgentPromptBytes        = 256 << 10 // 256 KiB for piped stdin --once prompts
-	sessionCleanupTimeout      = 5 * time.Second
-	sseStreamFlushThreshold    = 160
+	maxClientToolContinuations        = 80
+	clientToolContinuationWarnAt      = 6
+	maxAgentPromptBytes               = 256 << 10 // 256 KiB for piped stdin --once prompts
+	sessionCleanupTimeout             = 5 * time.Second
+	sseStreamFlushThreshold           = 160
 )
 
 const agentHelp = `threadify agent: Inspect a repo and draft rulebooks with the Threadify agent
 
-  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--doc PATH] [--model ID] [--thinking] [--once] [--yes] [--auto] [--json]
+  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--doc PATH] [--model ID] [--thinking] [--once] [--yes] [--auto] [--read-only] [--max-turns N] [--json]
 
 Starts an interactive session with the Engine's Threadify agent using read-only
 local repository tools (including Mermaid, BPMN, and PDF inspection/grep).
@@ -49,6 +50,8 @@ Flags:
   --once                 Run a single prompt (from arguments or piped stdin) and exit
   --yes, -y              Apply valid proposed rulebooks and code changes without prompting
   --auto                 Run one clear task non-interactively: implies --once --yes and disables ask_question
+  --read-only            Disable file proposals, shell commands, and interactive questions (safe for hooks and CI)
+  --max-turns N          Maximum agent reasoning/tool turns for this session (0 for default)
   --json                 Emit structured JSON output (only valid with --once or --auto)
 
 Interactive commands:
@@ -194,6 +197,8 @@ type agentCommandOptions struct {
 	once         bool
 	yes          bool
 	auto         bool
+	readOnly     bool
+	maxTurns     int
 	jsonOut      bool
 	prompt       string
 }
@@ -228,6 +233,8 @@ func parseAgentFlags(args []string, stderr io.Writer) (agentCommandOptions, erro
 	f.BoolVar(&yes, "yes", false, "auto-confirm writing valid proposed rulebooks and code changes")
 	f.BoolVar(&yesShort, "y", false, "same as --yes")
 	f.BoolVar(&opts.auto, "auto", false, "run one clear task non-interactively, auto-approving valid changes without asking")
+	f.BoolVar(&opts.readOnly, "read-only", false, "disable file proposals, shell commands, and interactive questions (safe for hooks and CI)")
+	f.IntVar(&opts.maxTurns, "max-turns", 0, "maximum agent reasoning/tool turns for this session (0 for default)")
 	f.BoolVar(&opts.jsonOut, "json", false, "emit structured JSON output (only valid with --once or --auto)")
 	f.Usage = func() { _ = writeWrappedHelp(stderr, agentHelp) }
 
@@ -259,14 +266,25 @@ func validateAgentOptions(opts *agentCommandOptions) error {
 	if opts.cf.timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
-	if opts.jsonOut && !opts.once {
-		return fmt.Errorf("--json is only supported with --once or --auto")
+	if err := validateAgentModeFlags(opts); err != nil {
+		return err
 	}
 	if _, err := resolveMountedSkills(opts.skills); err != nil {
 		return err
 	}
-	if _, err := resolveMountedDocs(opts.docs); err != nil {
-		return err
+	_, err := resolveMountedDocs(opts.docs)
+	return err
+}
+
+func validateAgentModeFlags(opts *agentCommandOptions) error {
+	if opts.readOnly && (opts.auto || opts.yes) {
+		return fmt.Errorf("--read-only cannot be combined with --auto or --yes")
+	}
+	if opts.maxTurns < 0 {
+		return fmt.Errorf("--max-turns must be non-negative")
+	}
+	if opts.jsonOut && !opts.once {
+		return fmt.Errorf("--json is only supported with --once or --auto")
 	}
 	return nil
 }
@@ -306,6 +324,7 @@ func setupAgentSandbox(opts agentCommandOptions, c *client, reader *bufio.Reader
 	}
 	sandbox.ui = ui
 	sandbox.autoApprove = opts.auto
+	sandbox.readOnly = opts.readOnly
 	return sandbox, nil
 }
 
@@ -648,6 +667,8 @@ func runAgentSession(ctx context.Context, opts agentCommandOptions, initialPromp
 
 	hc := newHarnestClient(c, opts.model)
 	hc.autoApprove = opts.auto
+	hc.readOnly = opts.readOnly
+	hc.maxTurns = opts.maxTurns
 	defer hc.close()
 
 	ui.StartSpinner("Connecting to Threadify agent...")
@@ -727,6 +748,8 @@ type harnestClient struct {
 	c           client
 	model       string
 	autoApprove bool
+	readOnly    bool
+	maxTurns    int
 	transport   *http.Transport
 	jsonHTTP    *http.Client
 	streamHTTP  *http.Client
@@ -890,8 +913,13 @@ func (hc *harnestClient) sessionState() map[string]any {
 		"source":    "threadify-cli",
 		"ephemeral": true,
 	}
-	if hc.autoApprove {
+	if hc.readOnly {
+		state["read_only"] = true
+	} else if hc.autoApprove {
 		state["auto_approve"] = true
+	}
+	if hc.maxTurns > 0 {
+		state["max_turns"] = hc.maxTurns
 	}
 	return state
 }
@@ -1546,7 +1574,7 @@ func (s *agentTurnState) runClientToolContinuations(ctx context.Context) error {
 			return err
 		}
 		handled[s.pending.ID] = true
-		if err := s.runSingleContinuation(ctx, s.pending); err != nil {
+		if err := s.runSingleContinuation(ctx, s.pending, count); err != nil {
 			return err
 		}
 	}
@@ -1566,9 +1594,15 @@ func (s *agentTurnState) validateNextContinuation(ctx context.Context, count int
 	return nil
 }
 
-func (s *agentTurnState) runSingleContinuation(ctx context.Context, tool *harnestClientTool) error {
+func (s *agentTurnState) runSingleContinuation(ctx context.Context, tool *harnestClientTool, count int) error {
 	s.ui.StopSpinner()
 	toolOut := s.sandbox.execute(ctx, tool.Name, tool.Arguments)
+	if remaining := maxClientToolContinuations - (count + 1); remaining > 0 && remaining <= clientToolContinuationWarnAt && toolOut != nil {
+		toolOut["budget_warning"] = fmt.Sprintf(
+			"Client tool budget low (%d calls remaining in this turn). Stop exploring and submit your pending proposals (propose_rulebook / propose_code_change) or concise final summary now.",
+			remaining,
+		)
+	}
 	okVal, _ := toolOut["ok"].(bool)
 	s.toolCalls = append(s.toolCalls, agentToolCallLog{Name: tool.Name, OK: okVal})
 

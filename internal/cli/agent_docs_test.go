@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,4 +316,62 @@ func TestAgentPDFAndBPMNConcurrentRace(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		require.NoError(t, <-errCh)
 	}
+}
+
+func TestSingleFileDocMountMatchesBasenameAndSlug(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "docs", "workflow-spec.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(docPath), 0o755))
+	require.NoError(t, os.WriteFile(docPath, []byte("# Spec\nCap is 10000\n"), 0o644))
+
+	sb, err := newRepoSandbox(dir, "", nil, nil, io.Discard, io.Discard, false, false)
+	require.NoError(t, err)
+	require.NoError(t, sb.mountDocs([]string{docPath}))
+
+	byCanonical := sb.execute(context.Background(), "repo_read_file", map[string]any{"path": "@docs/workflow-spec/workflow-spec.md"})
+	require.Equal(t, true, byCanonical["ok"], "canonical lookup failed: %+v", byCanonical)
+	require.Contains(t, byCanonical["content"], "Cap is 10000")
+
+	byFilename := sb.execute(context.Background(), "repo_read_file", map[string]any{"path": "@docs/workflow-spec.md"})
+	require.Equal(t, true, byFilename["ok"], "filename lookup failed: %+v", byFilename)
+	require.Contains(t, byFilename["content"], "Cap is 10000")
+}
+
+func TestDotHarnestSDKIsReadOnlyWhileCacheRemainsBlocked(t *testing.T) {
+	dir := t.TempDir()
+	sdkFile := filepath.Join(dir, ".harnest", "sdk", "go", "unit", "ctx.go")
+	cacheFile := filepath.Join(dir, ".harnest", "cache", "state.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sdkFile), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile), 0o755))
+	require.NoError(t, os.WriteFile(sdkFile, []byte("package unit\ntype Ctx struct{}\n"), 0o644))
+	require.NoError(t, os.WriteFile(cacheFile, []byte(`{"secret":true}`), 0o644))
+
+	sb, err := newRepoSandbox(dir, "", nil, nil, io.Discard, io.Discard, false, false)
+	require.NoError(t, err)
+
+	// Root list_files must NOT dump .harnest internals.
+	rootList := sb.execute(context.Background(), "repo_list_files", map[string]any{})
+	require.Equal(t, true, rootList["ok"])
+	require.Empty(t, rootList["files"])
+
+	// Explicit read/list/search under .harnest/sdk works.
+	sdkList := sb.execute(context.Background(), "repo_list_files", map[string]any{"path": ".harnest/sdk/go"})
+	require.Equal(t, true, sdkList["ok"], "sdk list failed: %+v", sdkList)
+	require.Contains(t, sdkList["files"], ".harnest/sdk/go/unit/ctx.go")
+
+	sdkRead := sb.execute(context.Background(), "repo_read_file", map[string]any{"path": ".harnest/sdk/go/unit/ctx.go"})
+	require.Equal(t, true, sdkRead["ok"], "sdk read failed: %+v", sdkRead)
+	require.Contains(t, sdkRead["content"], "type Ctx struct")
+
+	sdkSearch := sb.execute(context.Background(), "repo_search", map[string]any{"path": ".harnest/sdk/go", "query": "type Ctx"})
+	require.Equal(t, true, sdkSearch["ok"], "sdk search failed: %+v", sdkSearch)
+	require.NotEmpty(t, sdkSearch["matches"])
+
+	// Other .harnest paths stay blocked with a helpful hint pointing to .harnest/sdk.
+	blocked := sb.execute(context.Background(), "repo_read_file", map[string]any{"path": ".harnest/cache/state.json"})
+	require.Equal(t, false, blocked["ok"])
+	require.Contains(t, blocked["error"], ".harnest/sdk")
+
+	// Writes to .harnest/sdk remain strictly forbidden.
+	require.True(t, isRestrictedWritePath(".harnest/sdk/go/unit/ctx.go", false))
 }

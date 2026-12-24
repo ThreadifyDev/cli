@@ -192,6 +192,14 @@ func executeRepoCommand(ctx context.Context, command, absDir, relDir string, tim
 }
 
 func (s *repoSandbox) checkRunCommandMode(ui *agentUI) map[string]any {
+	if s.readOnly {
+		ui.PrintLocalTool("run", "disabled in --read-only mode", false)
+		return map[string]any{
+			"ok":    false,
+			"ran":   false,
+			"error": "repo_run_command is disabled in --read-only mode",
+		}
+	}
 	if s.autoApprove {
 		ui.PrintLocalTool("run", "disabled in --auto mode", false)
 		return map[string]any{

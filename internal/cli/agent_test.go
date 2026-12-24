@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1806,6 +1807,54 @@ func TestAgentExpiredQuestionErrorAndRetry(t *testing.T) {
 		require.Contains(t, out.String(), "Retried successfully.")
 		require.NotContains(t, errOut.String(), "--with-agent")
 	})
+}
+
+func TestAgentReadOnlyFlagsAndSandboxDefense(t *testing.T) {
+	_, err := invoke(t, "", "agent", "--once", "--read-only", "--auto", "audit")
+	require.ErrorContains(t, err, "--read-only cannot be combined with --auto or --yes")
+
+	_, err = invoke(t, "", "agent", "--once", "--read-only", "--yes", "audit")
+	require.ErrorContains(t, err, "--read-only cannot be combined with --auto or --yes")
+
+	_, err = invoke(t, "", "agent", "--once", "--max-turns", "-1", "audit")
+	require.ErrorContains(t, err, "--max-turns must be non-negative")
+
+	repo := t.TempDir()
+	writeTestFile(t, repo, "src/app.ts", "export const ok = true;\n")
+
+	var gotState map[string]any
+	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/sessions":
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			gotState, _ = body["state"].(map[string]any)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "sess-ro"})
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/api/harnest/responses":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"status\":\"completed\",\"outputText\":\"done\"}\n\n")
+		case r.Method == http.MethodDelete && r.URL.Path == "/proxy/api/harnest/sessions/sess-ro":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err = invoke(t, "", "agent", "--once", "--read-only", "--max-turns", "4", "--dir", repo, "audit repo")
+	require.NoError(t, err)
+	require.Equal(t, true, gotState["read_only"])
+	require.Equal(t, float64(4), gotState["max_turns"])
+	require.Nil(t, gotState["auto_approve"])
+
+	sandbox, err := newRepoSandbox(repo, defaultRulebooksDir, nil, bufio.NewReader(strings.NewReader("")), io.Discard, io.Discard, false, true)
+	require.NoError(t, err)
+	defer sandbox.close()
+	sandbox.readOnly = true
+	for _, blocked := range []string{"ask_question", "propose_rulebook", "propose_code_change", "repo_run_command"} {
+		res := sandbox.execute(context.Background(), blocked, map[string]any{})
+		require.Equal(t, false, res["ok"])
+		require.Contains(t, res["error"], "disabled in --read-only mode")
+	}
 }
 
 

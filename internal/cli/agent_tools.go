@@ -126,6 +126,7 @@ type repoSandbox struct {
 	stderr     io.Writer
 	autoYes     bool
 	autoApprove bool
+	readOnly    bool
 	jsonOut     bool
 	ui         *agentUI
 	patchStore *agentPatchStore
@@ -297,6 +298,18 @@ func hasSkippedDirSegment(relSlash string) bool {
 		}
 	}
 	return false
+}
+
+// isAllowedReadOnlyDotSDKPath permits read-only inspection of Harnest's generated
+// local SDK bindings (`.harnest/sdk/...`, referenced in go.mod / pyproject.toml)
+// while keeping `.harnest/` runtime state, caches, and locks blocked and non-writable.
+func isAllowedReadOnlyDotSDKPath(relSlash string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(relSlash)), "/")
+	if clean != ".harnest/sdk" && !strings.HasPrefix(clean, ".harnest/sdk/") {
+		return false
+	}
+	rest := strings.TrimPrefix(clean, ".harnest/")
+	return !hasSkippedDirSegment(rest)
 }
 
 // isExcludedSkillPath reports whether a slash-separated relative path targets
@@ -963,6 +976,9 @@ func (s *repoSandbox) executeReadTool(ctx context.Context, name string, args map
 }
 
 func (s *repoSandbox) executeActionTool(ctx context.Context, name string, args map[string]any) map[string]any {
+	if s.readOnly && isBlockedReadOnlyAction(name) {
+		return map[string]any{"ok": false, "error": name + " is disabled in --read-only mode"}
+	}
 	switch name {
 	case "ask_question":
 		return s.toolAskQuestion(ctx, args)
@@ -976,6 +992,15 @@ func (s *repoSandbox) executeActionTool(ctx context.Context, name string, args m
 		return s.toolRunCommand(ctx, args)
 	default:
 		return map[string]any{"ok": false, "error": "unknown CLI tool"}
+	}
+}
+
+func isBlockedReadOnlyAction(name string) bool {
+	switch name {
+	case "ask_question", "propose_rulebook", "propose_code_change", "repo_run_command":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1088,7 +1113,11 @@ func validateRawReadablePath(raw string) error {
 }
 
 func validateResolvedReadablePath(absPath, relSlash string) error {
-	if hasSkippedDirSegment(relSlash) {
+	if hasSkippedDirSegment(relSlash) && !isAllowedReadOnlyDotSDKPath(relSlash) {
+		clean := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(relSlash)), "/")
+		if clean == ".harnest" || strings.HasPrefix(clean, ".harnest/") {
+			return fmt.Errorf("access to restricted path %q is blocked (read-only SDK types are available under \".harnest/sdk\")", relSlash)
+		}
 		return fmt.Errorf("access to restricted path %q is blocked", relSlash)
 	}
 	if isExcludedSkillPath(relSlash) {
@@ -1101,7 +1130,7 @@ func validateResolvedReadablePath(absPath, relSlash string) error {
 }
 
 func (s *repoSandbox) checkGitignoreReadable(relSlash string, isDir bool) error {
-	if isAlwaysReadableRepoPath(relSlash, isDir) || (isDir && shouldTraverseIgnoredRepoDir(relSlash)) {
+	if isAlwaysReadableRepoPath(relSlash, isDir) || isAllowedReadOnlyDotSDKPath(relSlash) || (isDir && shouldTraverseIgnoredRepoDir(relSlash)) {
 		return nil
 	}
 	gi := newGitignoreCache(s.repoRoot)
@@ -1149,7 +1178,10 @@ func relWithinRepo(root, p string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
-func shouldSkipWalkDir(name, relSlash string, gi *gitignoreCache) bool {
+func shouldSkipWalkDir(name, relSlash string, gi *gitignoreCache, allowDotSDK bool) bool {
+	if allowDotSDK && isAllowedReadOnlyDotSDKPath(relSlash) {
+		return isExcludedSkillPath(relSlash)
+	}
 	if agentSkippedDirs[name] || hasSkippedDirSegment(relSlash) || isExcludedSkillPath(relSlash) {
 		return true
 	}
@@ -1160,18 +1192,21 @@ func isWalkFileIgnored(relSlash string, gi *gitignoreCache) bool {
 	return !isAlwaysReadableRepoPath(relSlash, false) && gi.isIgnored(relSlash, false)
 }
 
-func (s *repoSandbox) isWalkTargetBlocked(relSlash, absPath string, gi *gitignoreCache) bool {
+func (s *repoSandbox) isWalkTargetBlocked(relSlash, absPath string, gi *gitignoreCache, allowDotSDK bool) bool {
+	if allowDotSDK && isAllowedReadOnlyDotSDKPath(relSlash) {
+		return isExcludedSkillPath(relSlash) || isSecretFile(absPath)
+	}
 	if hasSkippedDirSegment(relSlash) || isExcludedSkillPath(relSlash) || isSecretFile(absPath) {
 		return true
 	}
 	return isWalkFileIgnored(relSlash, gi)
 }
 
-func (s *repoSandbox) isWalkEntryBlocked(relSlash, resolved string, gi *gitignoreCache) bool {
-	return isSecretFile(relSlash) || s.isWalkTargetBlocked(relSlash, resolved, gi)
+func (s *repoSandbox) isWalkEntryBlocked(relSlash, resolved string, gi *gitignoreCache, allowDotSDK bool) bool {
+	return isSecretFile(relSlash) || s.isWalkTargetBlocked(relSlash, resolved, gi, allowDotSDK)
 }
 
-func (s *repoSandbox) resolveWalkSymlink(p string, gi *gitignoreCache) (string, bool) {
+func (s *repoSandbox) resolveWalkSymlink(p string, gi *gitignoreCache, allowDotSDK bool) (string, bool) {
 	r, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "", false
@@ -1185,7 +1220,7 @@ func (s *repoSandbox) resolveWalkSymlink(p string, gi *gitignoreCache) (string, 
 		return "", false
 	}
 	targetRelSlash := filepath.ToSlash(targetRel)
-	if s.isWalkTargetBlocked(targetRelSlash, r, gi) {
+	if s.isWalkTargetBlocked(targetRelSlash, r, gi, allowDotSDK) {
 		return "", false
 	}
 	st, err := os.Stat(r)
@@ -1195,9 +1230,9 @@ func (s *repoSandbox) resolveWalkSymlink(p string, gi *gitignoreCache) (string, 
 	return r, true
 }
 
-func (s *repoSandbox) resolveWalkFileEntry(p string, d fs.DirEntry, gi *gitignoreCache) (string, bool) {
+func (s *repoSandbox) resolveWalkFileEntry(p string, d fs.DirEntry, gi *gitignoreCache, allowDotSDK bool) (string, bool) {
 	if d.Type()&os.ModeSymlink != 0 {
-		return s.resolveWalkSymlink(p, gi)
+		return s.resolveWalkSymlink(p, gi, allowDotSDK)
 	}
 	if !d.Type().IsRegular() {
 		return "", false
@@ -1209,7 +1244,7 @@ func (s *repoSandbox) resolveWalkFileEntry(p string, d fs.DirEntry, gi *gitignor
 	return p, true
 }
 
-func (s *repoSandbox) visitWalkEntry(p string, d fs.DirEntry, walkErr error, gi *gitignoreCache, fn func(absPath, relSlash string) error) error {
+func (s *repoSandbox) visitWalkEntry(p string, d fs.DirEntry, walkErr error, gi *gitignoreCache, allowDotSDK bool, fn func(absPath, relSlash string) error) error {
 	if walkErr != nil || p == s.repoRoot {
 		return nil
 	}
@@ -1221,17 +1256,17 @@ func (s *repoSandbox) visitWalkEntry(p string, d fs.DirEntry, walkErr error, gi 
 		return nil
 	}
 	if d.IsDir() {
-		if shouldSkipWalkDir(d.Name(), relSlash, gi) {
+		if shouldSkipWalkDir(d.Name(), relSlash, gi, allowDotSDK) {
 			return filepath.SkipDir
 		}
 		return nil
 	}
 	// Skip non-regular files except symlinks that resolve safely inside repoRoot.
-	resolved, ok := s.resolveWalkFileEntry(p, d, gi)
+	resolved, ok := s.resolveWalkFileEntry(p, d, gi, allowDotSDK)
 	if !ok {
 		return nil
 	}
-	if s.isWalkEntryBlocked(relSlash, resolved, gi) {
+	if s.isWalkEntryBlocked(relSlash, resolved, gi, allowDotSDK) {
 		return nil
 	}
 	return fn(resolved, relSlash)
@@ -1240,8 +1275,10 @@ func (s *repoSandbox) visitWalkEntry(p string, d fs.DirEntry, walkErr error, gi 
 // safeWalkFiles invokes fn for every readable, non-secret file <= 1 MiB under startAbs.
 func (s *repoSandbox) safeWalkFiles(startAbs string, fn func(absPath, relSlash string) error) error {
 	gi := newGitignoreCache(s.repoRoot)
+	startRel, _ := relWithinRepo(s.repoRoot, startAbs)
+	allowDotSDK := isAllowedReadOnlyDotSDKPath(startRel)
 	return filepath.WalkDir(startAbs, func(p string, d fs.DirEntry, walkErr error) error {
-		return s.visitWalkEntry(p, d, walkErr, gi, fn)
+		return s.visitWalkEntry(p, d, walkErr, gi, allowDotSDK, fn)
 	})
 }
 
@@ -2315,14 +2352,21 @@ func (s *repoSandbox) toolProposeRulebook(ctx context.Context, args map[string]a
 	})
 	s.reportSharedOutcome(ui, set, out)
 	if out.Status == "applied" {
-		setupWriter := s.stderr
-		if s.jsonOut || setupWriter == nil {
-			setupWriter = io.Discard
-		}
-		autoRuleSetup(ctx, s.client, filepath.Dir(p.targetAbs), setupWriter)
-		ui.PrintLocalToolSuccess("wrote", p.relFromRepo)
+		s.finishAppliedRulebookProposal(ctx, ui, p)
 	}
 	return rulebookResponse(p, out)
+}
+
+func (s *repoSandbox) finishAppliedRulebookProposal(ctx context.Context, ui *agentUI, p rulebookProposal) {
+	setupWriter := s.stderr
+	if s.jsonOut || setupWriter == nil {
+		setupWriter = io.Discard
+	}
+	autoRuleSetup(ctx, s.client, filepath.Dir(p.targetAbs), setupWriter)
+	ui.PrintLocalToolSuccess("wrote", p.relFromRepo)
+	if !s.jsonOut && s.out != nil {
+		nextStep(s.out, "upload as a draft", "threadify rule sync "+shellArg(p.relFromRepo))
+	}
 }
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
