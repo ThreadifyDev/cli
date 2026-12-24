@@ -17,9 +17,10 @@ var renderGenericHandlers = map[string]func(io.Writer, map[string]any) error{
 	"threads get":      func(w io.Writer, m map[string]any) error { return renderThread(w, obj(m, "thread")) },
 	"threads verify":   func(w io.Writer, m map[string]any) error { return renderVerify(w, obj(m, "verifyThreadIntegrity")) },
 	"threads resolve":  renderThreadResolve,
-	"threads start":    renderThreadStart,
-	"threads add-refs": renderThreadAddRefs,
-	"threads close":    renderThreadClose,
+	"threads start":           renderThreadStart,
+	"threads add-refs":        renderThreadAddRefs,
+	"threads attach-rulebook": renderThreadAttachRulebook,
+	"threads close":           renderThreadClose,
 	"rulebooks list":   func(w io.Writer, m map[string]any) error { return renderRulebookList(w, obj(m, "rulebooks")) },
 	"rulebooks get":    func(w io.Writer, m map[string]any) error { return renderRulebook(w, obj(m, "rulebook")) },
 	"rulebooks versions": func(w io.Writer, m map[string]any) error {
@@ -63,6 +64,15 @@ func renderThreadStart(w io.Writer, m map[string]any) error {
 
 func renderThreadAddRefs(w io.Writer, m map[string]any) error {
 	fmt.Fprintf(w, "%s on thread %s\n", strings.TrimSpace(str(m, "message")), shortID(str(m, "threadId")))
+	return nil
+}
+
+func renderThreadAttachRulebook(w io.Writer, m map[string]any) error {
+	if msg := strings.TrimSpace(str(m, "message")); msg != "" {
+		fmt.Fprintf(w, "%s on thread %s\n", msg, shortID(str(m, "threadId")))
+		return nil
+	}
+	fmt.Fprintf(w, "Attached rulebook %s@%v on thread %s\n", str(m, "rulebookName"), m["rulebookVersion"], shortID(str(m, "threadId")))
 	return nil
 }
 
@@ -172,7 +182,11 @@ func renderThread(w io.Writer, t map[string]any) error {
 		return nil
 	}
 	fmt.Fprintf(w, "%s  %s\n", orDash(str(t, "label")), str(t, "status"))
-	rows := [][]string{{"  ID", str(t, "id")}, {"  Refs", refsText(t["refs"])}}
+	rows := [][]string{{"  ID", str(t, "id")}}
+	if rbs := formatThreadRulebooksSummary(list(t, "rulebooks")); rbs != "" {
+		rows = append(rows, []string{"  Rulebooks", rbs})
+	}
+	rows = append(rows, []string{"  Refs", refsText(t["refs"])})
 	if tags := tagsText(t["tags"]); tags != "" {
 		rows = append(rows, []string{"  Tags", tags})
 	}
@@ -182,6 +196,28 @@ func renderThread(w io.Writer, t map[string]any) error {
 	}
 	writeTable(w, nil, rows)
 	return nil
+}
+
+func formatThreadRulebooksSummary(items []map[string]any) string {
+	if len(items) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(items))
+	for _, rb := range items {
+		label := str(rb, "rulebookName")
+		if v := int(num(rb, "rulebookVersion")); v > 0 {
+			label = fmt.Sprintf("%s@v%d", label, v)
+		}
+		stage := str(rb, "stage")
+		step := str(rb, "attachedAtStep")
+		if stage == "midflight" && step != "" {
+			label += fmt.Sprintf(" (from %s)", step)
+		} else if stage == "midflight" {
+			label += " (midflight)"
+		}
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func renderVerify(w io.Writer, v map[string]any) error {

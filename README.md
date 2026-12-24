@@ -367,6 +367,7 @@ threadify threads get --id THREAD_ID
 threadify threads list --status active --limit 25 --offset 0
 threadify threads find --ref-key order_id --ref-value ORD-1001
 threadify threads add-refs --id THREAD_ID --refs '{"ticket_id":"T-123"}'
+threadify threads attach-rulebook --id THREAD_ID --rulebook eu-gdpr --reason "Billing country is DE"
 threadify threads close --id THREAD_ID --status completed
 threadify threads verify --id THREAD_ID
 ```

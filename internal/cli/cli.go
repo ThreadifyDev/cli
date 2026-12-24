@@ -28,7 +28,7 @@ const help = `Threadify management CLI
   threadify config get api-url
   threadify config show                     Show config with the key redacted
   threadify skills install --agent claude|codex|copilot|cursor|all [--project] [--force]
-  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--model ID] [--thinking] [--once] [--yes] [--json]
+  threadify agent [prompt] [--dir PATH] [--rulebooks-dir PATH] [--skill PATH] [--model ID] [--thinking] [--once] [--yes] [--read-only] [--max-turns N] [--json]
   threadify rule init <name> [--dir threadify/rulebooks] [--json]
   threadify rule setup [--dir .] [--json]
   threadify rule pull [name] [--version N] [--dir threadify/rulebooks] [--force] [--json]
@@ -45,26 +45,21 @@ const help = `Threadify management CLI
   threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
-  threadify job init [name] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify profile delete <slug> [--version N] [--yes] [--json]
+  threadify job init [name] [--on EVENT[:TARGET],...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
+  threadify job test <file> [--event NAME] [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
+  threadify job delete <name> [--version N] [--yes] [--json]
   threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
   threadify job graph [--rulebook <name>] [--include-drafts] [--json]
-  threadify webhook init [name] [--dir threadify/webhooks] [--team <slug>] [--json]
-  threadify webhook pull [name] [--version N] [--dir threadify/webhooks] [--force] [--json]
-  threadify webhook diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify webhook test <file> [--event <service.event>] [--payload <json-or-@file>] [--json]
-  threadify webhook sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
-  threadify webhook publish <name> --version N [--json]
-  threadify webhook list [--team <slug>] [--json]
   threadify teams list [--include-deleted] [--json]
   threadify instructions list [--team <slug>] [--json]
   threadify instructions get <slug-or-id> [--team <slug>] [--json]
-  threadify instructions create --name NAME [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ...] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--disabled] [--team <slug>] [--json]
-  threadify instructions update <slug-or-id> [--name NAME] [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ... | --clear-rulebooks] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--enabled true|false] [--team <slug>] [--json]
+  threadify instructions create --name NAME [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ...] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT[:TARGET]] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--disabled] [--team <slug>] [--json]
+  threadify instructions update <slug-or-id> [--name NAME] [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ... | --clear-rulebooks] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT[:TARGET]] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--enabled true|false] [--team <slug>] [--json]
   threadify instructions run <slug-or-id> [--team <slug>] [--wait] [--json]
   threadify instructions runs [slug-or-id] [--team <slug>] [--status STATUS] [--limit 20] [--offset 0] [--show-output] [--json]
   threadify instructions pause <slug-or-id> [--team <slug>] [--json]
@@ -97,12 +92,13 @@ const help = `Threadify management CLI
   threadify threads find --ref-value VALUE [--ref-key KEY] [--limit 50] [--offset 0]
   threadify threads verify --id ID
   threadify threads close --id ID [--status completed|cancelled] [--reason TEXT]
+  threadify threads attach-rulebook --id ID --rulebook NAME[:VERSION] [--reason TEXT]
   threadify threads delete (--id ID ... | [--rulebook NAME] [--version N] [--status STATUS] [--tag TAG ...] [--ref k=v ...] [--ref-key KEY] [--ref-value VALUE] [--before TS] [--after TS] [--completed-before TS] [--completed-after TS] [--team TEAM] | --all) [--include-running] [--dry-run] [--yes]
   threadify threads add-refs --id ID --refs JSON
   threadify graphql --file query.graphql [--variables JSON]
 
 Engine-facing commands accept --api-url URL (--engine-url alias), --key and --timeout 30s.
-Skill installation, rule init, profile init, job init and webhook init are local and do not require an Engine URL or credential.
+Skill installation, rule init, profile init and job init are local and do not require an Engine URL or credential.
 API key: --key > saved login/config > THREADIFY_API_KEY. Login uses browser approval.
 Engine URL: --api-url > THREADIFY_API_URL / THREADIFY_ENGINE_URL > cli.yaml.
 CLI config: THREADIFY_CLI_CONFIG or $XDG_CONFIG_HOME/threadify/cli.yaml
@@ -153,7 +149,7 @@ var cliAllowedFlags = map[string]string{
 	"config set": "engine-url api-url api-key-stdin", "config show": "", "config get": "",
 	"skills install": "agent project user force",
 	"rulebooks list": "search limit offset", "rulebooks create": "file", "rulebooks update": "id file", "rulebooks get": "id version", "rulebooks versions": "id", "rulebooks delete": "id yes",
-	"profiles create": "type-id ref-value name", "threads close": "id status reason",
+	"profiles create": "type-id ref-value name", "threads close": "id status reason", "threads attach-rulebook": "id rulebook reason",
 	"profiles list": "type search limit offset", "profiles get": "id type ref-value", "profiles history": "id limit offset",
 	"threads resolve": "thread-key label rulebook role refs tags", "threads start": "label rulebook role refs tags", "threads get": "id", "threads list": "status limit offset", "threads find": "ref-key ref-value limit offset", "threads verify": "id", "threads add-refs": "id refs", "graphql ": "file variables",
 }
@@ -222,7 +218,6 @@ var cliDelegatedRunners = map[string]func(context.Context, string, []string, io.
 	"rule":         runRuleCommand,
 	"profile":      runProfileCommand,
 	"job":          runJobCommand,
-	"webhook":      runWebhookCommand,
 	"instructions": runInstructionsCommand,
 	"instruction":  runInstructionsCommand,
 	"api-keys":     runAPIKeysCommand,
@@ -313,7 +308,7 @@ func cliBindRunFlags(f *flag.FlagSet, fl *cliRunFlags) {
 	f.StringVar(&fl.refKey, "ref-key", "", "reference key")
 	f.StringVar(&fl.refValue, "ref-value", "", "reference value")
 	f.StringVar(&fl.status, "status", "", "thread status")
-	f.StringVar(&fl.reason, "reason", "", "reason for closing the thread")
+	f.StringVar(&fl.reason, "reason", "", "reason for closing a thread or attaching a rulebook")
 	f.StringVar(&fl.label, "label", "", "thread label")
 	f.StringVar(&fl.threadKey, "thread-key", "", "application key used to create or resume a thread")
 	f.StringVar(&fl.rulebook, "rulebook", "", "rulebook name")
@@ -777,6 +772,8 @@ func cliExecThreads(ctx context.Context, c client, action string, fl cliRunFlags
 	switch action {
 	case "close":
 		return cliExecThreadClose(ctx, c, fl)
+	case "attach-rulebook":
+		return cliExecThreadAttachRulebook(ctx, c, fl)
 	case "add-refs":
 		return cliExecThreadAddRefs(ctx, c, fl)
 	case "start", "resolve":
@@ -818,6 +815,21 @@ func cliExecThreadClose(ctx context.Context, c client, fl cliRunFlags) (json.Raw
 		})
 	}
 	return result, err
+}
+
+func cliExecThreadAttachRulebook(ctx context.Context, c client, fl cliRunFlags) (json.RawMessage, error) {
+	if err := cliRequireFlag(fl.id, "id"); err != nil {
+		return nil, err
+	}
+	if err := cliRequireFlag(fl.rulebook, "rulebook"); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{"rulebook": strings.TrimSpace(fl.rulebook)}
+	if reason := strings.TrimSpace(fl.reason); reason != "" {
+		payload["reason"] = reason
+	}
+	body, _ := json.Marshal(payload)
+	return c.request(ctx, "POST", "/v1/threads/"+url.PathEscape(fl.id)+"/rulebooks", "application/json", body)
 }
 
 func cliParseRefsJSON(raw string) (map[string]string, error) {
@@ -887,7 +899,7 @@ func cliExecThreadGetOrVerify(ctx context.Context, c client, action string, fl c
 		return nil, err
 	}
 	if action == "get" {
-		return c.graphql(ctx, `query($id:ID!){thread(id:$id){id label status refs tags startedAt completedAt}}`, map[string]any{"id": fl.id})
+		return c.graphql(ctx, `query($id:ID!){thread(id:$id){id label status rulebookName rulebookVersion rulebooks{rulebookName rulebookVersion isPrimary stage attachedAtStep attachedAtStepIndex reason} refs tags startedAt completedAt}}`, map[string]any{"id": fl.id})
 	}
 	return c.graphql(ctx, `query($id:String!){verifyThreadIntegrity(threadId:$id){verified totalEvents brokenAt error}}`, map[string]any{"id": fl.id})
 }

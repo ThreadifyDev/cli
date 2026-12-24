@@ -1008,3 +1008,40 @@ func TestThreadsCloseRESTAnd403GRPCFallback(t *testing.T) {
 		require.Zero(t, eng.countMethod("CloseThread"))
 	})
 }
+
+func TestThreadsAttachRulebookREST(t *testing.T) {
+	t.Run("REST 200 attaches rulebook with reason", func(t *testing.T) {
+		var method, path string
+		var body map[string]any
+		eng := newFakeGRPCEngine()
+		setupGRPC(t, eng, func(w http.ResponseWriter, r *http.Request) {
+			method, path = r.Method, r.URL.EscapedPath()
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			json.NewEncoder(w).Encode(map[string]any{
+				"threadId":        "thr-1",
+				"rulebookName":    "eu-gdpr",
+				"rulebookVersion": 2,
+				"message":         "Attached rulebook eu-gdpr@2",
+			})
+		})
+		output, err := invoke(t, "", "threads", "attach-rulebook", "--id", "thr-1", "--rulebook", "eu-gdpr:2", "--reason", "Region DE")
+		require.NoError(t, err)
+		require.Equal(t, "POST", method)
+		require.Equal(t, "/proxy/v1/threads/thr-1/rulebooks", path)
+		require.Equal(t, "eu-gdpr:2", body["rulebook"])
+		require.Equal(t, "Region DE", body["reason"])
+		require.Contains(t, output, "Attached rulebook eu-gdpr@2 on thread thr-1")
+		require.Zero(t, eng.countMethod("Connect"))
+	})
+
+	t.Run("HTTP 403 returns error directly without gRPC fallback", func(t *testing.T) {
+		eng := newFakeGRPCEngine()
+		setupGRPC(t, eng, func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/proxy/v1/threads/thr-2/rulebooks", r.URL.Path)
+			http.Error(w, "missing thread.write permission", http.StatusForbidden)
+		})
+		_, err := invoke(t, "", "threads", "attach-rulebook", "--id", "thr-2", "--rulebook", "eu-gdpr", "--reason", "EEA billing")
+		require.ErrorContains(t, err, "Engine HTTP 403")
+		require.Zero(t, eng.countMethod("Connect"))
+	})
+}
