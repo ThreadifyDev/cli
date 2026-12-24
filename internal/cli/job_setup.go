@@ -27,7 +27,7 @@ const jobEditorConfig = `{
 `
 
 const fallbackFusedOperationsDTS = `// Auto-generated placeholder for @threadify/jobs FusedOperations.
-// Connect a Fused App in /u/connectors/providers/fused and run ` + "`threadify job init`" + ` to populate typed operations.
+// Connect a Fused App in Settings -> Engine & AI -> Connector providers and run ` + "`threadify job init`" + ` to populate typed operations.
 
 import "@threadify/jobs";
 
@@ -35,6 +35,45 @@ declare module "@threadify/jobs" {
   interface FusedOperations {}
 }
 `
+
+const fallbackJobEventsDTS = `// Auto-generated placeholder for @threadify/jobs JobEvents.
+// Connect Fused or Nango in Settings -> Engine & AI -> Connector providers and run ` + "`threadify job init`" + ` to populate typed inbound events.
+
+import "@threadify/jobs";
+
+declare module "@threadify/jobs" {
+  interface JobEvents {}
+}
+`
+
+type jobEventsGraphQLDTO struct {
+	Connected bool     `json:"connected"`
+	Sources   []string `json:"sources"`
+	Events    []string `json:"events"`
+	Types     string   `json:"types"`
+}
+
+func teamGraphQLVars(team string) map[string]any {
+	if trimmed := strings.TrimSpace(team); trimmed != "" {
+		return map[string]any{"team": trimmed}
+	}
+	return map[string]any{}
+}
+
+func (c client) fetchJobEvents(ctx context.Context, team string) (jobEventsGraphQLDTO, error) {
+	const query = `query JobEvents($team: String) { jobEvents(team: $team) }`
+	raw, err := c.graphql(ctx, query, teamGraphQLVars(team))
+	if err != nil {
+		return jobEventsGraphQLDTO{}, err
+	}
+	var out struct {
+		JobEvents jobEventsGraphQLDTO `json:"jobEvents"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return jobEventsGraphQLDTO{}, err
+	}
+	return out.JobEvents, nil
+}
 
 type fusedOpenAPIGraphQLDTO struct {
 	Connected          bool   `json:"connected"`
@@ -50,11 +89,7 @@ type fusedOpenAPIGraphQLDTO struct {
 
 func (c client) fetchFusedOpenAPI(ctx context.Context, team string) (fusedOpenAPIGraphQLDTO, error) {
 	const query = `query FusedOpenAPI($team: String) { fusedOpenApi(team: $team) }`
-	vars := map[string]any{}
-	if strings.TrimSpace(team) != "" {
-		vars["team"] = strings.TrimSpace(team)
-	}
-	raw, err := c.graphql(ctx, query, vars)
+	raw, err := c.graphql(ctx, query, teamGraphQLVars(team))
 	if err != nil {
 		return fusedOpenAPIGraphQLDTO{}, err
 	}
@@ -87,6 +122,9 @@ type jobSetupResult struct {
 	FusedConnected      bool   `json:"fusedConnected,omitempty"`
 	FusedAppName        string `json:"fusedAppName,omitempty"`
 	FusedOperationCount int    `json:"fusedOperationCount,omitempty"`
+	EventTypesFile      string `json:"eventTypesFile,omitempty"`
+	EventsConnected     bool   `json:"eventsConnected,omitempty"`
+	EventCount          int    `json:"eventCount,omitempty"`
 	ETag                string `json:"etag"`
 	Source              string `json:"source"`
 	TSConfigFile        string `json:"tsconfigFile"`
@@ -110,6 +148,13 @@ func jobSetupEditorFiles(result jobSetupResult) []editorFile {
 			note = countOf(result.FusedOperationCount, "Fused operation")
 		}
 		files = append(files, editorFile{result.FusedTypesFile, note})
+	}
+	if result.EventTypesFile != "" {
+		note := "no connected event provider (stub)"
+		if result.EventsConnected {
+			note = countOf(result.EventCount, "provider event")
+		}
+		files = append(files, editorFile{result.EventTypesFile, note})
 	}
 	if result.TSConfigCreated {
 		files = append(files, editorFile{result.TSConfigFile, "created"})
@@ -182,6 +227,9 @@ func installJobEditorFilesWithOptions(ctx context.Context, c *client, projectDir
 	if err := jobInstallFusedTypes(ctx, c, typesDir, options, &result); err != nil {
 		return result, err
 	}
+	if err := jobInstallEventTypes(ctx, c, typesDir, options, &result); err != nil {
+		return result, err
+	}
 
 	var err error
 	result.TSConfigCreated, err = writeRuleEditorFile(result.TSConfigFile, []byte(jobEditorConfig), options.refresh)
@@ -240,22 +288,26 @@ func jobWriteCoreTypes(sdkDir, types, etag, source string, refresh bool, result 
 	return nil
 }
 
+func installOptionalTypesFile(targetPath string, refresh bool, resolve func() string) error {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(targetPath); !refresh && !os.IsNotExist(err) {
+		return nil
+	}
+	_, err := writeRuleEditorFile(targetPath, []byte(resolve()), refresh)
+	return err
+}
+
 func jobInstallFusedTypes(ctx context.Context, c *client, typesDir string, options jobEditorOptions, result *jobSetupResult) error {
 	// Nango uses the shared SDK types; it has no Fused operation schema to fetch.
 	if options.provider == "nango" {
 		return nil
 	}
 	result.FusedTypesFile = filepath.Join(typesDir, "fused-operations.d.ts")
-	if err := os.MkdirAll(typesDir, 0755); err != nil {
-		return err
-	}
-	_, fusedStatErr := os.Stat(result.FusedTypesFile)
-	if !options.refresh && !os.IsNotExist(fusedStatErr) {
-		return nil
-	}
-	fusedDTS := jobResolveFusedTypes(ctx, c, options.team, result)
-	_, err := writeRuleEditorFile(result.FusedTypesFile, []byte(fusedDTS), options.refresh)
-	return err
+	return installOptionalTypesFile(result.FusedTypesFile, options.refresh, func() string {
+		return jobResolveFusedTypes(ctx, c, options.team, result)
+	})
 }
 
 func jobResolveFusedTypes(ctx context.Context, c *client, team string, result *jobSetupResult) string {
@@ -268,6 +320,24 @@ func jobResolveFusedTypes(ctx context.Context, c *client, team string, result *j
 		}
 	}
 	return fallbackFusedOperationsDTS
+}
+
+func jobInstallEventTypes(ctx context.Context, c *client, typesDir string, options jobEditorOptions, result *jobSetupResult) error {
+	result.EventTypesFile = filepath.Join(typesDir, "job-events.d.ts")
+	return installOptionalTypesFile(result.EventTypesFile, options.refresh, func() string {
+		return jobResolveEventTypes(ctx, c, options.team, result)
+	})
+}
+
+func jobResolveEventTypes(ctx context.Context, c *client, team string, result *jobSetupResult) string {
+	if c != nil && c.base != "" && c.key != "" {
+		if info, err := c.fetchJobEvents(ctx, team); err == nil && strings.TrimSpace(info.Types) != "" {
+			result.EventsConnected = info.Connected
+			result.EventCount = len(info.Events)
+			return info.Types
+		}
+	}
+	return fallbackJobEventsDTS
 }
 
 // ensureProjectTSConfigIncludesTypes adds `.threadify/types` to an existing root `tsconfig.json`'s

@@ -28,6 +28,9 @@ func TestGenerateRulebookJobsDTS_IncludesAppJobInputSchema(t *testing.T) {
 		},
 	})
 
+	if !strings.Contains(dts, "interface ThreadifyAppSteps {") {
+		t.Fatalf("expected ThreadifyAppSteps interface in dts:\n%s", dts)
+	}
 	if !strings.Contains(dts, `[app job] Reserve stock and dispatch`) {
 		t.Fatalf("expected app job doc comment in dts:\n%s", dts)
 	}
@@ -42,12 +45,16 @@ func TestGenerateRulebookJobsDTS_IncludesAppJobInputSchema(t *testing.T) {
 func TestExtractTriggeredJobNames(t *testing.T) {
 	src := `
 		ctx.triggerStep("fulfill_paid_order", { orderId: "1" });
-		ctx.triggerStep('notify_slack', {});
+		ctx.triggerJob('notify_slack', {});
 		ctx.triggerStep("fulfill_paid_order", { orderId: "2" });
 	`
 	names := extractTriggeredJobNames(src)
 	if len(names) != 2 || names[0] != "fulfill_paid_order" || names[1] != "notify_slack" {
 		t.Fatalf("unexpected triggered job names: %v", names)
+	}
+	refs := extractTriggeredTargetRefs(src)
+	if len(refs) != 2 || refs[0].Kind != "app" || refs[1].Kind != "hosted" {
+		t.Fatalf("unexpected triggered target refs: %+v", refs)
 	}
 }
 
@@ -72,7 +79,7 @@ export default rulebook("foo", [
   buildRule("trigger local job", {
     on: "order_paid",
     check(ctx) {
-      ctx.triggerStep("bar", {});
+      ctx.triggerJob("bar", {});
     },
   }),
 ]);
@@ -95,17 +102,29 @@ export default rulebook("foo", [
 	var stderr bytes.Buffer
 	warnUnknownTriggeredJobs(context.Background(), c, rulePath, false, &stderr)
 	if stderr.Len() != 0 {
-		t.Fatalf("expected no unknown-job warning for local job bar, got:\n%s", stderr.String())
+		t.Fatalf("expected no unknown-job warning for local hosted job bar, got:\n%s", stderr.String())
 	}
 
-	// Verify an actually unknown job still warns.
+	// Calling triggerStep for a hosted job should warn with guidance to use triggerJob.
+	wrongKindPath := filepath.Join(rulesDir, "wrong_kind.rulebook.ts")
+	wrongKindSrc := strings.Replace(ruleSrc, `ctx.triggerJob("bar"`, `ctx.triggerStep("bar"`, 1)
+	if err := os.WriteFile(wrongKindPath, []byte(wrongKindSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warnUnknownTriggeredJobs(context.Background(), c, wrongKindPath, false, &stderr)
+	if !strings.Contains(stderr.String(), `use triggerJob`) {
+		t.Fatalf("expected wrong-kind warning for triggerStep on hosted job bar, got:\n%s", stderr.String())
+	}
+
+	// Verify an actually unknown hosted job still warns.
+	stderr.Reset()
 	unknownRulePath := filepath.Join(rulesDir, "unknown.rulebook.ts")
 	unknownRuleSrc := strings.Replace(ruleSrc, `"bar"`, `"missing_job"`, 1)
 	if err := os.WriteFile(unknownRulePath, []byte(unknownRuleSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	warnUnknownTriggeredJobs(context.Background(), c, unknownRulePath, false, &stderr)
-	if !strings.Contains(stderr.String(), `unknown job "missing_job"`) {
+	if !strings.Contains(stderr.String(), `triggerJob("missing_job")`) {
 		t.Fatalf("expected warning for missing_job, got:\n%s", stderr.String())
 	}
 }

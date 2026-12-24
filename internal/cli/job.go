@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,12 +17,13 @@ import (
 
 const jobHelp = `Threadify hosted job commands
 
-  threadify job init [name] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job init [name] [--on EVENT,...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify job test <file> [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
+  threadify job test <file> [--event NAME] [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
+  threadify job delete <name> [--version N] [--yes] [--json]
   threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
   threadify job graph [--rulebook <name>] [--include-drafts] [--json]
 
@@ -31,16 +33,19 @@ job sync with a folder (default threadify/jobs) finds every .job.ts,
 shows which jobs changed and the versions that would be created, then asks
 once. --yes (or --y) skips the prompt.
 job init <name> scaffolds a starter .job.ts and installs/refreshes local
-@threadify/jobs editor types. --provider nango or --provider fused selects a
-connector starter; omitting it keeps the HTTP starter. Fused types are refreshed
-unless --provider nango is selected. Without a name, init only refreshes types.
+@threadify/jobs editor types (including connected Fused operations and inbound
+event schemas). Pass --on stripe.charge.disputed (comma-separated) to scaffold
+an inbound event-triggered job; pass --provider nango or --provider fused to
+include a connector call. Without a name, init only refreshes types.
 `
 
 type jobCmdFlags struct {
 	cf            clientFlags
 	jsonOut       bool
 	dir           string
+	onEvents      string
 	provider      string
+	event         string
 	version       int
 	against       int
 	publish       bool
@@ -62,6 +67,8 @@ type jobCmdFlags struct {
 	includeDrafts bool
 	teamSet       bool
 	providerSet   bool
+	onSet         bool
+	eventSet      bool
 }
 
 // runJobCommand executes `threadify job <action> ...`.
@@ -94,7 +101,7 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 
 func jobIsKnownAction(action string) bool {
 	switch action {
-	case "init", "setup", "pull", "diff", "test", "sync", "publish", "runs", "graph":
+	case "init", "setup", "pull", "diff", "test", "sync", "publish", "delete", "runs", "graph":
 		return true
 	default:
 		return false
@@ -108,7 +115,9 @@ func jobParseFlags(action string, args []string, stderr io.Writer) (jobCmdFlags,
 	addClientFlags(f, &fl.cf)
 	f.BoolVar(&fl.jsonOut, "json", false, "output JSON")
 	f.StringVar(&fl.dir, "dir", "", "target directory")
+	f.StringVar(&fl.onEvents, "on", "", "comma-separated inbound event keys for job init (e.g. stripe.charge.disputed,code.push)")
 	f.StringVar(&fl.provider, "provider", "", "job init connector: nango or fused (default: HTTP starter)")
+	f.StringVar(&fl.event, "event", "", "inbound event name to simulate in job test (sets triggerType=event)")
 	f.IntVar(&fl.version, "version", 0, "job version")
 	f.IntVar(&fl.against, "against", 0, "compare against specific version")
 	f.BoolVar(&fl.publish, "publish", false, "publish synced job straight to live")
@@ -149,6 +158,10 @@ func jobParseFlags(action string, args []string, stderr io.Writer) (jobCmdFlags,
 			fl.teamSet = true
 		case "provider":
 			fl.providerSet = true
+		case "on":
+			fl.onSet = true
+		case "event":
+			fl.eventSet = true
 		}
 	})
 	if err := jobValidateFlags(action, fl); err != nil {
@@ -158,16 +171,30 @@ func jobParseFlags(action string, args []string, stderr io.Writer) (jobCmdFlags,
 }
 
 func jobValidateFlags(action string, fl jobCmdFlags) error {
-	if fl.providerSet {
-		if action != "init" {
-			return fmt.Errorf("--provider is only supported by `threadify job init`")
-		}
-		if fl.provider != "nango" && fl.provider != "fused" {
-			return fmt.Errorf("unsupported job provider %q; use --provider nango or --provider fused", fl.provider)
-		}
+	if fl.onSet && action != "init" {
+		return fmt.Errorf("--on is only supported by `threadify job init`")
+	}
+	if fl.eventSet && action != "test" {
+		return fmt.Errorf("--event is only supported by `threadify job test`")
+	}
+	if err := jobValidateProviderFlag(action, fl); err != nil {
+		return err
 	}
 	if fl.teamSet && action != "sync" && action != "init" && action != "setup" {
 		return fmt.Errorf("--team is only supported by `threadify job sync` and `threadify job init`")
+	}
+	return nil
+}
+
+func jobValidateProviderFlag(action string, fl jobCmdFlags) error {
+	if !fl.providerSet {
+		return nil
+	}
+	if action != "init" {
+		return fmt.Errorf("--provider is only supported by `threadify job init`")
+	}
+	if fl.provider != "nango" && fl.provider != "fused" {
+		return fmt.Errorf("unsupported job provider %q; use --provider nango or --provider fused", fl.provider)
 	}
 	return nil
 }
@@ -180,7 +207,8 @@ func jobRunInitAction(ctx context.Context, fl jobCmdFlags, pos []string, out, st
 		return jobRunSetupAction(ctx, fl, out)
 	}
 	targetDir := defaultDir(fl.dir, defaultJobsDir)
-	if err := jobInit(pos[0], targetDir, fl.provider, fl.jsonOut, out); err != nil {
+	events := parseCSVFlag(fl.onEvents)
+	if err := jobInit(pos[0], targetDir, fl.provider, events, fl.jsonOut, out); err != nil {
 		return err
 	}
 	var connected *client
@@ -212,6 +240,8 @@ func (c client) jobDispatchConnected(ctx context.Context, action string, fl jobC
 		return c.jobRunSyncAction(ctx, fl, pos, in, out, stderr)
 	case "publish":
 		return c.jobRunPublishAction(ctx, fl, pos, out)
+	case "delete":
+		return c.jobRunDeleteAction(ctx, fl, pos, in, out)
 	case "runs":
 		return c.jobRunRunsAction(ctx, fl, pos, out)
 	case "graph":
@@ -253,6 +283,7 @@ func (c client) jobRunTestAction(ctx context.Context, fl jobCmdFlags, pos []stri
 		InputJSON: fl.inputJSON,
 		Rulebook:  fl.rulebook,
 		Rule:      fl.rule,
+		Event:     fl.event,
 		StepName:  fl.stepName,
 		MockHTTP:  fl.mockHTTP,
 		LiveHTTP:  fl.liveHTTP,
@@ -287,6 +318,13 @@ func (c client) jobRunPublishAction(ctx context.Context, fl jobCmdFlags, pos []s
 		return fmt.Errorf("job publish requires --version N (positive integer)")
 	}
 	return c.jobPublishCmd(ctx, pos[0], fl.version, fl.jsonOut, out)
+}
+
+func (c client) jobRunDeleteAction(ctx context.Context, fl jobCmdFlags, pos []string, in io.Reader, out io.Writer) error {
+	if len(pos) != 1 || fl.version < 0 {
+		return fmt.Errorf("usage: threadify job delete <name> [--version N] [--yes] [--json]")
+	}
+	return c.deleteVersionedResource(ctx, "job", "/v1/jobs", pos[0], fl.version, fl.yes || fl.yesShort, fl.jsonOut, in, out)
 }
 
 func (c client) jobRunRunsAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
@@ -515,6 +553,7 @@ type jobTestOpts struct {
 	InputJSON string
 	Rulebook  string
 	Rule      string
+	Event     string
 	StepName  string
 	MockHTTP  string
 	LiveHTTP  bool
@@ -610,7 +649,10 @@ func jobBuildTestRequest(compiled compiledJob, opts jobTestOpts, inputMap, mockM
 	if opts.Rulebook != "" {
 		req["rulebook"] = opts.Rulebook
 	}
-	if opts.Rule != "" {
+	if strings.TrimSpace(opts.Event) != "" {
+		req["triggerType"] = "event"
+		req["rule"] = strings.TrimSpace(opts.Event)
+	} else if opts.Rule != "" {
 		req["rule"] = opts.Rule
 	}
 	if opts.StepName != "" {
@@ -644,6 +686,9 @@ func jobWriteTestSummary(resp jobTestRespDTO, out io.Writer) error {
 		outcome = "failed"
 	}
 	fmt.Fprintf(out, "%s: dry run %s (%dms, nothing was sent)\n", resp.Job, outcome, resp.DurationMs)
+	if len(resp.DeclaredTriggers) > 0 {
+		fmt.Fprintf(out, "  Triggers: %s\n", strings.Join(resp.DeclaredTriggers, ", "))
+	}
 	jobPrintTestSteps(resp, out)
 	jobPrintTestHTTPCalls(resp, out)
 	jobPrintTestFusedCalls(resp, out)
@@ -758,7 +803,7 @@ func (c client) jobSync(ctx context.Context, filePath string, publish, force, js
 	if err := writeJobLock(jobLockPath, lock); err != nil {
 		return err
 	}
-	return jobWriteSyncOutput(resp, jsonOut, out)
+	return c.jobWriteSyncOutput(resp, jsonOut, out)
 }
 
 func jobSyncBaseVersion(lock jobLockFile, name string, force bool) *int {
@@ -794,7 +839,15 @@ func (c client) jobSendSyncRequest(ctx context.Context, body []byte) (jobSyncRes
 	return resp, nil
 }
 
-func jobWriteSyncOutput(resp jobSyncRespDTO, jsonOut bool, out io.Writer) error {
+func jobDashboardURL(base, name string) string {
+	origin := displayEngineURL(base)
+	if origin == "" || strings.TrimSpace(name) == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/u/jobs?tab=jobs&q=%s", origin, url.QueryEscape(strings.TrimSpace(name)))
+}
+
+func (c client) jobWriteSyncOutput(resp jobSyncRespDTO, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		return encodeJSON(out, resp)
 	}
@@ -805,9 +858,12 @@ func jobWriteSyncOutput(resp jobSyncRespDTO, jsonOut bool, out io.Writer) error 
 		fmt.Fprintf(out, "Published %s v%d (live)\n", resp.Job.Name, resp.Version.Version)
 	default:
 		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
-		if !inFolderSync {
-			nextStep(out, "make it live", fmt.Sprintf("threadify job publish %s --version %d", shellArg(resp.Job.Name), resp.Version.Version))
-		}
+	}
+	if viewURL := jobDashboardURL(c.base, resp.Job.Name); viewURL != "" {
+		fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
+	}
+	if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
+		nextStep(out, "make it live", fmt.Sprintf("threadify job publish %s --version %d", shellArg(resp.Job.Name), resp.Version.Version))
 	}
 	return nil
 }

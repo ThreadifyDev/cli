@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ const profileHelp = `Threadify code entity profile commands
   threadify profile test <file> [--ref VALUE] [--range 7d|30d|90d] [--limit 5] [--show-sql] [--json]
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--y] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
+  threadify profile delete <slug> [--version N] [--yes] [--json]
 
 profile sync creates a draft version by default; pass --publish or run
 'threadify profile publish <slug> --version N' to promote a version to live.
@@ -53,7 +55,7 @@ type profileCommandFlags struct {
 
 func profileValidAction(action string) bool {
 	switch action {
-	case "init", "setup", "pull", "diff", "test", "sync", "publish":
+	case "init", "setup", "pull", "diff", "test", "sync", "publish", "delete":
 		return true
 	default:
 		return false
@@ -156,6 +158,8 @@ func (c client) profileDispatchAction(ctx context.Context, action string, opts p
 		return c.profileRunSyncAction(ctx, opts, in, out, stderr)
 	case "publish":
 		return c.profileRunPublishAction(ctx, opts, out)
+	case "delete":
+		return c.profileRunDeleteAction(ctx, opts, in, out)
 	default:
 		return fmt.Errorf("unknown profile subcommand %q; run `threadify profile help`", action)
 	}
@@ -237,6 +241,13 @@ func (c client) profileRunPublishAction(ctx context.Context, opts profileCommand
 	}
 	refreshRulebookProfileTypes(ctx, &c, ".")
 	return nil
+}
+
+func (c client) profileRunDeleteAction(ctx context.Context, opts profileCommandFlags, in io.Reader, out io.Writer) error {
+	if len(opts.pos) != 1 || opts.version < 0 {
+		return fmt.Errorf("usage: threadify profile delete <slug> [--version N] [--yes] [--json]")
+	}
+	return c.deleteVersionedResource(ctx, "profile", "/v1/profiles", opts.pos[0], opts.version, opts.yes, opts.jsonOut, in, out)
 }
 
 // runProfileCommand executes `threadify profile <action> ...`.
@@ -715,7 +726,19 @@ func profileSyncConflictError(out io.Writer, slug, filePath, localSource string,
 	return fmt.Errorf("profile %q has a remote conflict at v%d", slug, conflict.RemoteLatestVersion)
 }
 
-func profilePrintSyncResult(out io.Writer, slug string, resp profileSyncRespDTO, jsonOut bool) error {
+func profileDashboardURL(base, slug string, version int) string {
+	origin := displayEngineURL(base)
+	if origin == "" || strings.TrimSpace(slug) == "" {
+		return ""
+	}
+	u := fmt.Sprintf("%s/u/profiles/%s", origin, url.PathEscape(strings.TrimSpace(slug)))
+	if version > 0 {
+		u += fmt.Sprintf("?version=%d", version)
+	}
+	return u
+}
+
+func (c client) profilePrintSyncResult(out io.Writer, slug string, resp profileSyncRespDTO, jsonOut bool) error {
 	if jsonOut {
 		summary := resp
 		summary.Version.Source = ""
@@ -729,9 +752,12 @@ func profilePrintSyncResult(out io.Writer, slug string, resp profileSyncRespDTO,
 		fmt.Fprintf(out, "Published %s v%d (live)\n", slug, resp.Version.Version)
 	default:
 		fmt.Fprintf(out, "Uploaded %s v%d as a %s\n", slug, resp.Version.Version, resp.Version.Status)
-		if !inFolderSync {
-			nextStep(out, "make it live", fmt.Sprintf("threadify profile publish %s --version %d", shellArg(slug), resp.Version.Version))
-		}
+	}
+	if viewURL := profileDashboardURL(c.base, slug, resp.Version.Version); viewURL != "" {
+		fmt.Fprintf(out, "  Dashboard  %s\n", viewURL)
+	}
+	if !resp.Unchanged && resp.Version.Status != "live" && !inFolderSync {
+		nextStep(out, "make it live", fmt.Sprintf("threadify profile publish %s --version %d", shellArg(slug), resp.Version.Version))
 	}
 	return nil
 }
@@ -770,7 +796,7 @@ func (c client) profileSync(ctx context.Context, filePath string, publish, force
 	if err := writeProfileLock(profileLockPath, lock); err != nil {
 		return err
 	}
-	return profilePrintSyncResult(out, slug, resp, jsonOut)
+	return c.profilePrintSyncResult(out, slug, resp, jsonOut)
 }
 
 func (c client) profilePublish(ctx context.Context, slug string, version int, jsonOut bool, out io.Writer) error {

@@ -130,6 +130,7 @@ type jobTestFusedCallDTO struct {
 
 type jobTestRespDTO struct {
 	Job              string                `json:"job"`
+	DeclaredTriggers []string              `json:"declaredTriggers,omitempty"`
 	DeclaredSteps    []string              `json:"declaredSteps"`
 	DeclaredFusedOps []string              `json:"declaredFusedOps,omitempty"`
 	Steps            []jobTestStepDTO      `json:"steps"`

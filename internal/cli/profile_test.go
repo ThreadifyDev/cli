@@ -619,3 +619,35 @@ func TestProfilePullPathTraversalAndPartialLock(t *testing.T) {
 		require.Equal(t, 1, lock.Profiles["customers"].BaseVersion)
 	})
 }
+
+func TestProfileDeleteCLI(t *testing.T) {
+	var deletedPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete {
+			deletedPaths = append(deletedPaths, r.URL.Path)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "deleted"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{
+		"profile", "delete", "customers", "--version", "3", "--yes",
+		"--api-url", srv.URL, "--key", "test-key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `Deleted "customers" v3.`)
+
+	out.Reset()
+	errOut.Reset()
+	err = Run(context.Background(), []string{
+		"profile", "delete", "customers", "--yes", "--json",
+		"--api-url", srv.URL, "--key", "test-key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `"message": "deleted"`)
+	require.Equal(t, []string{"/v1/profiles/customers/versions/3", "/v1/profiles/customers"}, deletedPaths)
+}

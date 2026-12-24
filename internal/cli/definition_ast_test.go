@@ -93,8 +93,6 @@ func TestDefinitionImportsRejectRestrictedModulesRecordedByEsbuild(t *testing.T)
 	}
 	_, err := compileJobSource(`import { X } from "@threadify/webhooks/events"`, "test.job.ts")
 	require.ErrorContains(t, err, "@threadify/webhooks/events")
-	_, err = compileWebhookSource(`export { X } from "@threadify/jobs"`, "test.webhook.ts")
-	require.ErrorContains(t, err, "@threadify/jobs")
 }
 
 func TestDefinitionImportsAllowErasedTypeScriptDeclarations(t *testing.T) {

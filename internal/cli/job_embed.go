@@ -41,7 +41,7 @@ declare module "@threadify/jobs" {
     succeeded(name: string): boolean;
   }
 
-  export type JobTriggerType = "step" | "after" | "thread_end" | "manual";
+  export type JobTriggerType = "step" | "after" | "thread_end" | "manual" | "event" | "instruction";
 
   export interface JobTriggerInfo {
     readonly rulebook: string;
@@ -141,13 +141,127 @@ declare module "@threadify/jobs" {
     readonly version: string;
   }
 
+  export interface JobStartThreadOptions {
+    readonly threadKey?: string;
+    readonly rulebook?: string;
+    readonly label?: string;
+    readonly refs?: Record<string, string>;
+    readonly tags?: readonly string[];
+  }
+
+  export interface JobStartThreadResult {
+    readonly id: string;
+    readonly created: boolean;
+    readonly rulebook: string;
+  }
+
+  export interface JobFindThreadOptions {
+    readonly ref: string;
+    readonly value: string;
+  }
+
+  export interface JobFindThreadResult {
+    readonly id: string;
+    readonly rulebook: string;
+    readonly status: string;
+  }
+
+  export type JobStepStatus = "success" | "failed" | "error" | "in_progress";
+
+  export interface JobRecordStepOptions {
+    readonly threadId?: string;
+    readonly status?: JobStepStatus;
+    readonly context?: Record<string, unknown>;
+    readonly refs?: Record<string, string>;
+    readonly idempotencyKey?: string;
+  }
+
+  export interface JobRecordStepResult {
+    readonly stepId: string;
+    readonly threadId: string;
+    readonly duplicate?: boolean;
+  }
+
+  export interface JobCloseThreadOptions {
+    readonly status?: "completed" | "cancelled";
+    readonly reason?: string;
+  }
+
+  export interface JobCloseThreadResult {
+    readonly id: string;
+    readonly status: string;
+    readonly closed: boolean;
+  }
+
+  export interface JobAttachRulebookOptions {
+    readonly reason?: string;
+  }
+
+  export interface JobAttachRulebookResult {
+    readonly threadId: string;
+    readonly rulebook: string;
+    readonly version: number;
+    readonly alreadyAttached?: boolean;
+  }
+
+  export interface JobLinkThreadOptions {
+    /** Source/child thread ID to attach the link to (defaults to the job's active thread or ctx.thread.id). */
+    readonly threadId?: string;
+    /** Relationship label (defaults to ` + "`\"parent\"`" + `, stored as ` + "`linkedThread:<relationship>`" + `). */
+    readonly relationship?: string;
+  }
+
+  export interface JobLinkThreadResult {
+    readonly threadId: string;
+    readonly targetThreadId: string;
+    readonly relationship: string;
+    readonly refKey: string;
+  }
+
+  export interface JobCategoryConnectorResponse<T = Json> {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly data: T;
+  }
+
   export interface JobContext {
     readonly runId: string;
     readonly run: JobRunInfo;
-    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerStep(name, input)`" + `. */
+    /** Structured JSON payload passed from a rulebook's ` + "`ctx.triggerJob(name, input)`" + `, inbound event, or instruction. */
     readonly input: Readonly<Record<string, Json>>;
     readonly trigger: JobTriggerInfo;
     readonly thread: ThreadSnapshot;
+    /**
+     * Starts (or idempotently attaches to) a Threadify thread.
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    startThread(opts?: JobStartThreadOptions): Promise<JobStartThreadResult>;
+    /**
+     * Finds the most recent active thread in the team matching a business ref.
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    findThread(opts: JobFindThreadOptions): Promise<JobFindThreadResult | null>;
+    /**
+     * Records a step directly on the target (or active) thread ledger.
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    recordStep(stepName: string, opts?: JobRecordStepOptions): Promise<JobRecordStepResult>;
+    /**
+     * Attaches a published rulebook (` + "`\"name\"`" + `, ` + "`\"name:version\"`" + `, or ` + "`\"name@version\"`" + `) to an active thread mid-flight.
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    attachRulebook(threadId: string, rulebook: string, opts?: JobAttachRulebookOptions): Promise<JobAttachRulebookResult>;
+    /**
+     * Closes an active thread as ` + "`\"completed\"`" + ` (default) or ` + "`\"cancelled\"`" + `.
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    closeThread(threadId: string, opts?: JobCloseThreadOptions): Promise<JobCloseThreadResult>;
+    /**
+     * Links two threads with different thread IDs via ` + "`linkedThread:<relationship>`" + `
+     * (defaults to ` + "`\"parent\"`" + `). Source defaults to the job's active thread (` + "`opts.threadId`" + ` overrides).
+     * Usable both directly inside ` + "`run(ctx)`" + ` and inside ` + "`ctx.step(...)`" + `.
+     */
+    linkThread(targetThreadId: string, opts?: JobLinkThreadOptions): Promise<JobLinkThreadResult>;
     /**
      * Makes an outbound HTTP (` + "`http://`" + ` or ` + "`https://`" + `) request.
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
@@ -156,7 +270,7 @@ declare module "@threadify/jobs" {
     /** Unified connector client (auto-routes to Fused or Nango, plus ` + "`.fused`" + ` and ` + "`.nango`" + `). Must run inside ` + "`ctx.step(...)`" + `. */
     readonly connectors: JobConnectors;
     /**
-     * Executes an operation on the team's connected Fused App (` + "`POST /v1/apps/{app_id}/executions`" + `).
+     * Executes an operation on the connected Fused App (` + "`POST /v1/apps/{app_id}/executions`" + `).
      * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed with a deterministic ` + "`Idempotency-Key`" + `.
      */
     fused<K extends keyof FusedOperations & string>(
@@ -169,10 +283,26 @@ declare module "@threadify/jobs" {
       input?: Record<string, Json>,
       options?: JobFusedOptions
     ): Promise<JobFusedResponse<T>>;
-    /** Runs a Nango action using this team's credentials. Must be inside ctx.step(...).
+    /** Runs a Nango action using this organization's or team's credentials. Must be inside ctx.step(...).
      * Completed steps replay locally; Nango does not guarantee action idempotency.
      */
     nango<T = Json>(action: string, input: Json, options: JobNangoOptions): Promise<JobNangoResponse<T>>;
+    /**
+     * Executes an org-configured Code connector action (e.g. ` + "`\"list\"`" + `, ` + "`\"read_file\"`" + `, ` + "`\"search\"`" + `, ` + "`\"diff\"`" + `, ` + "`\"create_pull_request\"`" + `).
+     * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
+     */
+    code<T = Json>(
+      action: string,
+      input?: Record<string, unknown>
+    ): Promise<JobCategoryConnectorResponse<T>>;
+    /**
+     * Executes an org-configured Docs connector action (e.g. ` + "`\"list\"`" + `, ` + "`\"spaces\"`" + `, ` + "`\"pages\"`" + `, ` + "`\"read_page\"`" + `, ` + "`\"search\"`" + `, ` + "`\"create_or_update_doc\"`" + `).
+     * MUST only be called inside ` + "`ctx.step(...)`" + ` so side effects are checkpointed.
+     */
+    docs<T = Json>(
+      action: string,
+      input?: Record<string, unknown>
+    ): Promise<JobCategoryConnectorResponse<T>>;
     /**
      * Checkpointed step: returns the persisted ledger result immediately on replay
      * without re-executing ` + "`fn()`" + `, or runs ` + "`fn()`" + ` and records the step onto the thread ledger.
@@ -184,12 +314,14 @@ declare module "@threadify/jobs" {
     ): Promise<T>;
   }
 
+  /** Options for ` + "`ctx.connectors(...)`" + `, supporting explicit provider routing or Nango connection overrides. */
   export interface JobConnectorOptions extends JobFusedOptions {
     readonly provider?: "fused" | "nango";
     readonly providerConfigKey?: string;
     readonly connectionId?: string;
   }
 
+  /** Callable unified connector client exposed at ` + "`ctx.connectors`" + `, with ` + "`.fused`" + ` and ` + "`.nango`" + ` sub-clients. */
   export interface JobConnectors {
     <K extends keyof FusedOperations & string>(operation: K, input?: FusedOperationInput<K>, options?: JobConnectorOptions): Promise<JobFusedResponse<FusedOperationOutput<K>>>;
     <T = Json>(operation: string, input?: Record<string, Json>, options?: JobConnectorOptions): Promise<JobFusedResponse<T>>;
@@ -211,17 +343,62 @@ declare module "@threadify/jobs" {
   }
 
   export interface JobRetryOptions {
+    /** Maximum number of attempts before failing permanently (default 5). */
     readonly attempts?: number;
+    /** Initial retry backoff delay, e.g. "5s" or milliseconds (default "5s", doubles up to 5m). */
     readonly backoff?: string | number;
   }
 
+  /**
+   * Extensible map of connected inbound provider events for compile-time autocomplete.
+   * ` + "`threadify job init`" + ` generates ` + "`.threadify/types/job-events.d.ts`" + ` to augment this
+   * interface from your connected providers (Fused, Nango, etc.).
+   */
+  export interface JobEvents {}
+
+  export type BuiltinJobEvent =
+    | "rule.violated"
+    | "step.failed"
+    | "thread.completed"
+    | "thread.timeout"
+    | "instruction.completed"
+    | "code.push"
+    | "code.pr_opened"
+    | "code.pr_merged"
+    | "docs.page_updated"
+    | "docs.page_created";
+
+  /**
+   * Resource-scoped built-in Engine event selector (` + "`<event>:<target>`" + `), mirroring
+   * ` + "`@repo:`" + ` / ` + "`@doc:`" + ` target syntax:
+   * - Code: ` + "`\"code.push:acme/payments\"`" + `, ` + "`\"code.push:acme/payments:main\"`" + `, ` + "`\"code.pr_merged:github:acme/payments\"`" + `
+   * - Docs: ` + "`\"docs.page_updated:notion:eng-space\"`" + `, ` + "`\"docs.page_updated:notion:eng-space:rfc-12\"`" + `
+   * - Threads & rules: ` + "`\"thread.timeout:checkout\"`" + `, ` + "`\"rule.violated:checkout:charge_card\"`" + `, ` + "`\"step.failed:charge_card\"`" + `
+   * - Instructions: ` + "`\"instruction.completed:weekly-payment-audit\"`" + `
+   */
+  export type ScopedBuiltinJobEvent = ` + "`${BuiltinJobEvent}:${string}`" + `;
+
+  export type JobEventName = (keyof JobEvents & string) | BuiltinJobEvent | ScopedBuiltinJobEvent | (string & {});
+
   export interface JobOptions {
     readonly description?: string;
+    /**
+     * Inbound provider events (e.g. ` + "`\"stripe.invoice.payment_failed\"`" + `), connector events, or
+     * internal Engine activity events that automatically trigger this job when live.
+     *
+     * Built-in Engine events accept an optional ` + "`:<target>`" + ` scope suffix (e.g.
+     * ` + "`\"code.push:acme/payments:main\"`" + `, ` + "`\"docs.page_updated:notion:eng:rfc-12\"`" + `,
+     * ` + "`\"rule.violated:checkout\"`" + `, ` + "`\"instruction.completed:nightly-audit\"`" + `).
+     */
+    readonly on?: JobEventName | readonly JobEventName[];
+    /** Overall run timeout, e.g. "5m" or milliseconds (default "15m"). */
     readonly timeout?: string | number;
+    /** Per-job retry policy overriding the default 5 attempts / 5s backoff. */
     readonly retries?: JobRetryOptions;
     run(ctx: JobContext): Promise<Json | void> | Json | void;
   }
 
+  /** Throw to fail a job run immediately without retrying. */
   export class NonRetryableError extends Error {
     readonly nonRetryable: true;
     constructor(message?: string);
@@ -230,6 +407,7 @@ declare module "@threadify/jobs" {
   export interface Job {
     readonly name: string;
     readonly description: string;
+    readonly on?: readonly string[];
   }
 
   export function job(name: string, options: JobOptions): Job;

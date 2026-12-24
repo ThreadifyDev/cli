@@ -1,15 +1,35 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+func parseCSVFlag(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
 
 // jobInit creates a local starter <name>.job.ts without requiring an
 // Engine login and never overwrites an existing file.
-func jobInit(name, dir, provider string, jsonOut bool, out io.Writer) error {
+func jobInit(name, dir, provider string, onEvents []string, jsonOut bool, out io.Writer) error {
 	if !scaffoldName.MatchString(name) {
 		return fmt.Errorf("use a job name starting with a letter or number and containing only letters, numbers, underscores or hyphens")
 	}
@@ -25,24 +45,7 @@ func jobInit(name, dir, provider string, jsonOut bool, out io.Writer) error {
 		return err
 	}
 
-	body, testArgs := jobInitStarter(provider)
-	source := fmt.Sprintf(`import { job } from "@threadify/jobs";
-
-// A job is work Threadify runs for you when a rule asks for it. Its steps are
-// written back to the thread, so they are judged like every other step.
-// Your app still receives every step's validation result through SDK
-// subscriptions, whether or not a job runs.
-//
-// Trigger this job from any rulebook rule using:
-//   ctx.triggerStep(%q, { ...input })
-export default job(%q, {
-  description: "%s hosted job",
-  async run(ctx) {
-%s
-  },
-});
-`, name, name, titleFromSlug(name), body)
-
+	source, testArgs := buildJobInitSource(name, provider, onEvents)
 	_, writeErr := io.WriteString(file, source)
 	closeErr := file.Close()
 	if writeErr != nil {
@@ -51,7 +54,149 @@ export default job(%q, {
 	if closeErr != nil {
 		return closeErr
 	}
-	return jobWriteInitOutput(name, target, provider, testArgs, jsonOut, out)
+	return jobWriteInitOutput(name, target, provider, onEvents, testArgs, jsonOut, out)
+}
+
+func buildJobInitSource(name, provider string, onEvents []string) (string, string) {
+	if len(onEvents) > 0 {
+		eventsJSON, _ := json.Marshal(onEvents)
+		body, extraTestArgs := jobInboundStarter(provider)
+		source := fmt.Sprintf(`import { job } from "@threadify/jobs";
+
+// Event-triggered hosted job. Runs automatically when any subscribed event arrives
+// (connected provider webhooks, Code/Docs connector events, or Engine activity events).
+export default job(%q, {
+  description: "%s inbound event job",
+  on: %s,
+  async run(ctx) {
+%s
+  },
+});
+`, name, titleFromSlug(name), string(eventsJSON), body)
+		baseEvent, _ := splitJobInitEventSelector(onEvents[0])
+		testArgs := fmt.Sprintf(" --event %s --input %s%s",
+			shellArg(baseEvent), shellArg(jobEventSampleInput(onEvents[0])), extraTestArgs)
+		return source, testArgs
+	}
+
+	body, testArgs := jobInitStarter(provider)
+	source := fmt.Sprintf(`import { job } from "@threadify/jobs";
+
+// A job is work Threadify runs for you when a rule asks for it, or when a
+// subscribed inbound event arrives (add on: ["stripe.charge.disputed"] to subscribe).
+// Its steps are written back to the thread, so they are judged like every other step.
+//
+// Trigger this hosted job from any rulebook rule using:
+//   ctx.triggerJob(%q, { ...input })
+export default job(%q, {
+  description: "%s hosted job",
+  async run(ctx) {
+%s
+  },
+});
+`, name, name, titleFromSlug(name), body)
+	return source, testArgs
+}
+
+func splitJobInitEventSelector(raw string) (base, target string) {
+	base, target, hasColon := strings.Cut(strings.TrimSpace(raw), ":")
+	if !hasColon {
+		return base, ""
+	}
+	prefix, _, _ := strings.Cut(strings.ToLower(base), ".")
+	switch prefix {
+	case "rule", "step", "thread", "instruction", "code", "docs":
+		return strings.ToLower(strings.TrimSpace(base)), strings.TrimSpace(target)
+	default:
+		return strings.TrimSpace(raw), ""
+	}
+}
+
+// Keep the base subscription in --event and model the delivered ctx.input separately.
+func jobEventSampleInput(key string) string {
+	baseKey, target := splitJobInitEventSelector(key)
+	service, event, qualified := strings.Cut(baseKey, ".")
+	if !qualified {
+		service, event = "", baseKey
+	}
+	payload := map[string]string{"order_id": "ord_123"}
+	switch service {
+	case "code":
+		service, event = "internal", baseKey
+		payload = sampleCodeEventPayload(target)
+	case "docs":
+		service, event = "internal", baseKey
+		payload = sampleDocsEventPayload(target)
+	case "rule", "step", "thread", "instruction":
+		service, event = "internal", baseKey
+	}
+	input, _ := json.Marshal(map[string]any{
+		"service": service, "event": event, "deliveryId": "evt_1",
+		"payload": payload,
+	})
+	return string(input)
+}
+
+func sampleCodeEventPayload(target string) map[string]string {
+	prov, parts := splitKnownPrefix(target, "github", "gitlab", "bitbucket", "github")
+	return map[string]string{
+		"provider": prov,
+		"repo":     partOrDefault(parts, 0, "org/repo"),
+		"branch":   partOrDefault(parts, 1, "main"),
+	}
+}
+
+func sampleDocsEventPayload(target string) map[string]string {
+	prov, parts := splitKnownPrefix(target, "notion", "confluence", "google_docs", "notion")
+	return map[string]string{
+		"provider": prov,
+		"spaceId":  partOrDefault(parts, 0, "ops"),
+		"pageId":   partOrDefault(parts, 1, "page_123"),
+	}
+}
+
+func splitKnownPrefix(target, p1, p2, p3, fallback string) (string, []string) {
+	if target == "" {
+		return fallback, nil
+	}
+	parts := strings.Split(target, ":")
+	if len(parts) >= 2 && (parts[0] == p1 || parts[0] == p2 || parts[0] == p3) {
+		return parts[0], parts[1:]
+	}
+	return fallback, parts
+}
+
+func partOrDefault(parts []string, idx int, fallback string) string {
+	if idx < len(parts) && parts[idx] != "" {
+		return parts[idx]
+	}
+	return fallback
+}
+
+func jobInboundStarter(provider string) (body, extraTestArgs string) {
+	switch provider {
+	case "fused":
+		return buildInboundStarterBody(
+			jobInboundFusedStepBlock,
+			"inbound_event_processed",
+			"{ eventId: ctx.trigger.eventId, key }",
+			"{ threadId: thread.id, key, result }",
+		), ` --mock-fused '{"your-operation":{"status":200,"data":{"ok":true}}}'`
+	case "nango":
+		return buildInboundStarterBody(
+			"",
+			"inbound_event_received",
+			jobInboundNangoContextBlock,
+			"{ threadId: thread.id, key }",
+		), ""
+	default:
+		return buildInboundStarterBody(
+			"",
+			"inbound_event_received",
+			"{ eventId: ctx.trigger.eventId, key }",
+			"{ threadId: thread.id, key }",
+		), ""
+	}
 }
 
 func jobInitStarter(provider string) (body, testArgs string) {
@@ -65,11 +210,14 @@ func jobInitStarter(provider string) (body, testArgs string) {
 	}
 }
 
-func jobWriteInitOutput(name, target, provider, testArgs string, jsonOut bool, out io.Writer) error {
+func jobWriteInitOutput(name, target, provider string, onEvents []string, testArgs string, jsonOut bool, out io.Writer) error {
 	if jsonOut {
 		result := map[string]any{"name": name, "file": target, "created": true}
 		if provider != "" {
 			result["provider"] = provider
+		}
+		if len(onEvents) > 0 {
+			result["on"] = onEvents
 		}
 		return encodeJSON(out, result)
 	}
@@ -77,6 +225,45 @@ func jobWriteInitOutput(name, target, provider, testArgs string, jsonOut bool, o
 	nextStep(out, "dry-run it", "threadify job test "+shellArg(relPath(target))+testArgs)
 	return nil
 }
+
+func buildInboundStarterBody(middleBlock, stepName, contextExpr, returnExpr string) string {
+	return fmt.Sprintf(`    const envelope = (ctx.input ?? {}) as Record<string, any>;
+    const payload = (envelope.payload ?? envelope) as Record<string, any>;
+    const key = String(payload.order_id ?? payload.id ?? ctx.runId);
+
+    const existing = await ctx.findThread({ ref: "order_id", value: key });
+    const thread = existing ?? await ctx.startThread({
+      threadKey: `+"`order:${key}`"+`,
+      label: `+"`Inbound event ${key}`"+`,
+      refs: { order_id: key },
+    });%s
+
+    await ctx.recordStep(%q, {
+      threadId: thread.id,
+      status: "success",
+      context: %s,
+    });
+
+    return %s;`, middleBlock, stepName, contextExpr, returnExpr)
+}
+
+const jobInboundFusedStepBlock = `
+
+    const result = await ctx.step("call_fused", async () => {
+      // Replace with an operation from your connected Fused App.
+      const res = await ctx.fused("your-operation", { key, payload });
+      if (!res.ok) {
+        throw new Error("Fused operation failed with status " + res.status);
+      }
+      return res.data;
+    });`
+
+const jobInboundNangoContextBlock = `{
+        eventId: ctx.trigger.eventId,
+        key,
+        connectionId: envelope.connectionId ?? null,
+        providerConfigKey: envelope.providerConfigKey ?? null,
+      }`
 
 const jobHTTPStarterBody = `    const result = await ctx.step("notify_downstream", async () => {
       const res = await ctx.http("https://api.example.com/webhooks/threadify", {

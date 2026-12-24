@@ -330,3 +330,100 @@ export default job("notify_slack", {
 	graphJSON := run("", "job", "graph", "--rulebook", "orders", "--include-drafts", "--json")
 	require.Contains(t, graphJSON, `"job:notify_slack"`)
 }
+
+func TestJobInitInboundEventsAndEventTestFlag(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "threadify", "jobs")
+	var out, errOut bytes.Buffer
+
+	err := Run(context.Background(), []string{
+		"job", "init", "handle-dispute",
+		"--on", "stripe.charge.disputed,code.push",
+		"--provider", "fused",
+		"--dir", wfDir,
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+
+	wfPath := filepath.Join(wfDir, "handle-dispute.job.ts")
+	raw, err := os.ReadFile(wfPath)
+	require.NoError(t, err)
+	src := string(raw)
+	require.Contains(t, src, `on: ["stripe.charge.disputed","code.push"]`)
+	require.Contains(t, src, `ctx.findThread({ ref: "order_id", value: key })`)
+	require.Contains(t, src, `ctx.fused("your-operation"`)
+	require.Contains(t, out.String(), "--event stripe.charge.disputed")
+	require.Contains(t, out.String(), `"service":"stripe"`)
+	require.Contains(t, out.String(), `"event":"charge.disputed"`)
+	require.Contains(t, out.String(), "--mock-fused")
+	require.JSONEq(t, `{"service":"github","event":"pull_request.opened","deliveryId":"evt_1","payload":{"order_id":"ord_123"}}`, jobEventSampleInput("github.pull_request.opened"))
+	require.JSONEq(t, `{"service":"internal","event":"rule.violated","deliveryId":"evt_1","payload":{"order_id":"ord_123"}}`, jobEventSampleInput("rule.violated"))
+	require.JSONEq(t, `{"service":"internal","event":"code.push","deliveryId":"evt_1","payload":{"provider":"github","repo":"acme/payments","branch":"main"}}`, jobEventSampleInput("code.push:acme/payments:main"))
+	require.JSONEq(t, `{"service":"internal","event":"docs.page_updated","deliveryId":"evt_1","payload":{"provider":"notion","spaceId":"eng","pageId":"rfc-12"}}`, jobEventSampleInput("docs.page_updated:notion:eng:rfc-12"))
+
+	eventsDTS, err := os.ReadFile(filepath.Join(dir, ".threadify", "types", "job-events.d.ts"))
+	require.NoError(t, err)
+	require.Contains(t, string(eventsDTS), `interface JobEvents`)
+
+	// Verify job test --event sends triggerType="event" and rule="<event>".
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/jobs/test" {
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job":              "handle-dispute",
+				"declaredTriggers": []string{"stripe.charge.disputed", "code.push"},
+				"durationMs":       4,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	out.Reset()
+	errOut.Reset()
+	err = Run(context.Background(), []string{
+		"job", "test", wfPath,
+		"--event", "stripe.charge.disputed",
+		"--input", `{"payload":{"order_id":"ord_9"}}`,
+		"--api-url", srv.URL,
+		"--key", "test-key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Equal(t, "event", captured["triggerType"])
+	require.Equal(t, "stripe.charge.disputed", captured["rule"])
+	require.Contains(t, out.String(), "Triggers: stripe.charge.disputed, code.push")
+}
+
+func TestJobDeleteCLI(t *testing.T) {
+	var deletedPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete {
+			deletedPaths = append(deletedPaths, r.URL.Path)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "deleted"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{
+		"job", "delete", "handle-dispute", "--version", "2", "--yes",
+		"--api-url", srv.URL, "--key", "test-key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `Deleted "handle-dispute" v2.`)
+
+	out.Reset()
+	errOut.Reset()
+	err = Run(context.Background(), []string{
+		"job", "delete", "handle-dispute", "--yes", "--json",
+		"--api-url", srv.URL, "--key", "test-key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `"message": "deleted"`)
+	require.Equal(t, []string{"/v1/jobs/handle-dispute/versions/2", "/v1/jobs/handle-dispute"}, deletedPaths)
+}

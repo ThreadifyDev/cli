@@ -1144,6 +1144,11 @@ func ruleBuildSyncPayload(compiled compiledRulebook, filePath string, lock ruleb
 		"origin":      "cli",
 		"gitCommit":   gitCommit,
 	}
+	if gitCommit != nil {
+		if source := ruleGitSource(filePath, *gitCommit); source != nil {
+			payload["provenance"] = map[string]any{"code": []map[string]string{source}}
+		}
+	}
 	if trimmedTeam := strings.TrimSpace(team); trimmedTeam != "" {
 		payload["team"] = trimmedTeam
 	}
@@ -1576,16 +1581,16 @@ func (c client) ruleDeprecate(ctx context.Context, name, message, date string, r
 	return c.ruleSetDeprecation(ctx, endpoint, name, message, date, jsonOut, out)
 }
 
-func ruleConfirmDelete(name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+func confirmResourceDelete(kind, name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
 	if yes {
 		return nil
 	}
 	if jsonOut {
 		return errors.New("add --yes to confirm deletion when using --json")
 	}
-	targetDesc := fmt.Sprintf("rulebook %q", name)
+	targetDesc := fmt.Sprintf("%s %q", kind, name)
 	if version > 0 {
-		targetDesc = fmt.Sprintf("rulebook %q v%d", name, version)
+		targetDesc = fmt.Sprintf("%s %q v%d", kind, name, version)
 	}
 	fmt.Fprintf(out, "Delete %s? [y/N]: ", targetDesc)
 	line, _ := bufio.NewReader(in).ReadString('\n')
@@ -1594,6 +1599,35 @@ func ruleConfirmDelete(name string, version int, yes, jsonOut bool, in io.Reader
 		return errors.New("delete cancelled")
 	}
 	return nil
+}
+
+func (c client) deleteVersionedResource(
+	ctx context.Context,
+	kind, basePath, name string,
+	version int,
+	yes, jsonOut bool,
+	in io.Reader,
+	out io.Writer,
+) error {
+	if err := confirmResourceDelete(kind, name, version, yes, jsonOut, in, out); err != nil {
+		return err
+	}
+	path := basePath + "/" + url.PathEscape(name)
+	if version > 0 {
+		path += fmt.Sprintf("/versions/%d", version)
+	}
+	status, _, data, err := c.requestRaw(ctx, "DELETE", path, "application/json", nil)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("Engine HTTP %d: %s", status, redact(string(data), c.key))
+	}
+	return rulePrintDeleteResult(out, name, version, jsonOut, data)
+}
+
+func ruleConfirmDelete(name string, version int, yes, jsonOut bool, in io.Reader, out io.Writer) error {
+	return confirmResourceDelete("rulebook", name, version, yes, jsonOut, in, out)
 }
 
 func (c client) ruleCheckDeleteStatus(status int, data []byte) error {
