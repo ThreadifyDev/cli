@@ -1,26 +1,37 @@
 ---
 name: connector-guidance
-description: Connect external systems via unified connectors (Fused or Nango) or internal HTTP in Threadify — covering outbound calls from hosted jobs (ctx.connectors, ctx.fused, ctx.nango, ctx.http) and connector-backed inbound webhooks (@threadify/webhooks) that route external events onto threads.
+description: Connect external systems via unified connectors (Fused or Nango) or internal HTTP in Threadify — covering inbound provider event delivery into @threadify/jobs (on) and outbound calls from hosted jobs (ctx.connectors, ctx.fused, ctx.nango, ctx.code, ctx.docs, ctx.http).
 ---
 
 # Connector guidance
 
 | Need | Use |
 | --- | --- |
-| Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` in a hosted job |
-| Call Fused- or Nango-specific provider options directly | `ctx.connectors.fused` / `ctx.fused` or `ctx.connectors.nango` / `ctx.nango` |
-| Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` in a hosted job |
-| Turn provider events from Fused or Nango into thread steps | `@threadify/webhooks` handler |
+| Send outbound requests via connected Fused App services | `ctx.fused(operation, input?, options?)` inside `ctx.step(...)` |
+| Send outbound requests via connected Nango integrations | `ctx.nango(action, input, options)` inside `ctx.step(...)` |
+| Read connected Git repos or Docs (Notion, Confluence, Google Docs) | `ctx.code(action, input)` or `ctx.docs(action, input)` inside `ctx.step(...)` |
+| Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` inside `ctx.step(...)` |
+| Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` inside `ctx.step(...)` |
+| React to inbound provider, connector, or Engine events | `@threadify/jobs` with `on: [...]` |
 
-- **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, retries and idempotency.
+- **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, inbound event triggers, retries and idempotency.
 - **Hosted jobs can't reach private databases or networks.** Use a trigger-only SDK step for that (`job-design` + `sdk-guidance`).
-- **Webhooks never trigger jobs directly.** They record steps; rules decide whether to call `ctx.triggerStep(...)`.
-- Teams connect providers on `/u/connectors/providers/fused` and `/u/connectors/providers/nango`. Credentials never reach job or webhook code.
+- Inbound provider webhook deliveries (Fused, Nango, Code, Docs) trigger live `@threadify/jobs` directly via `on: [...]`. Inside the job, use `ctx.findThread`, `ctx.startThread`, `ctx.recordStep`, `ctx.closeThread`, and `ctx.linkThread` to attach to, link, or update threads, and place any outbound calls (`ctx.fused`, `ctx.nango`, `ctx.http`) inside `ctx.step(...)`.
+- Configure providers in Settings → Engine & AI → Connector providers. Credentials never reach job code.
 - For OpenTelemetry, load `otel-guidance`.
 
 ## Outbound calls via Fused (`ctx.fused`)
 
-`ctx.fused(operation, input?, options?)` calls an operation on the team's Fused App. `threadify job init [name] --provider fused` scaffolds a job and generates operation types (omit the name to refresh types only).
+For both rule-triggered and event-triggered hosted jobs, use `fused_operations`
+with optional `search`, `limit` and `offset` to read the cached App metadata.
+The `events` list contains Fused keys for `on`. Code, Docs, Nango and Engine events have their own keys. Pick an exact `operations[].name` for `ctx.fused`
+and check `inputFields`. A service name alone does not identify an operation.
+If the catalog is empty or inaccessible, use the generated types or ask for the
+operation contract. Never claim that a mock proves an operation exists.
+Load `job-design` for an inbound job example with `ctx.input.payload`, a
+checkpointed Fused call and a `mockFused` dry run.
+
+`ctx.fused(operation, input?, options?)` calls an operation on the connected Fused App. `threadify job init [name] --provider fused` scaffolds a job and generates both `.threadify/types/fused-operations.d.ts` and `.threadify/types/job-events.d.ts` (omit the name to refresh types only).
 
 ```ts
 import { job } from "@threadify/jobs";
@@ -39,7 +50,7 @@ export default job("open_incident", {
         if (!res.ok) throw new Error(`createIssue failed (${res.status})`);
         return { issueKey: String((res.data as { key?: string })?.key ?? "") };
       },
-      // A later webhook can rejoin this thread with { ref: "jira_issue", value: ... }.
+      // A later inbound event job can rejoin this thread with ctx.findThread({ ref: "jira_issue", value: ... }).
       { refs: (res) => ({ jira_issue: res.issueKey }) },
     );
   },
@@ -66,67 +77,30 @@ const res = await ctx.nango("send-message", { channel: "#on-call", text, dedupKe
 - Use `ctx.connectors(...)` for authenticated SaaS/external APIs (credentials stay encrypted in Engine Settings) and `ctx.http(...)` for allowlisted internal VPC or webhook endpoints.
 - Send an `Idempotency-Key` built from a business ID where the target supports one, never a random one.
 
+## Inbound provider events (`@threadify/jobs`)
+
+External provider webhooks feed directly into live hosted jobs declaring `on: [...]`:
+
+- **Fused** streams subscribed `<service>.<event>` deliveries over gRPC or signed HTTP (`POST /v1/webhooks/fused/<team-slug>`), with typed `JobEvents` generated into `.threadify/types/job-events.d.ts` from the App's OpenAPI webhooks.
+- **Nango** needs its webhook signing key saved in Threadify, and `/v1/webhooks/nango/<team-slug>` added to its **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256` and dispatches `nango.auth`, `nango.sync`, `nango.async_action`, and `nango.forward` directly to subscribed jobs. `ctx.input.payload` holds `providerConfigKey`, `connectionId` and, for forwarded events, the provider's `payload`.
+- **Code & Docs connectors** deliver `code.push`, `code.pr_opened`, `code.pr_merged`, `docs.page_updated`, and `docs.page_created`. Append `:<target>` to trigger only on a specific repo/branch or doc space/page (e.g. `"code.push:acme/payments:main"` or `"docs.page_updated:notion:ops:runbook-1"`).
+- **Internal Engine events** deliver `rule.violated`, `step.failed`, `thread.completed`, `thread.timeout`, and `instruction.completed` (also scopeable with `:<rulebook>`, `:<rulebook>:<step>`, or `:<instruction_slug>`).
+
+```sh
+threadify job init okta-sso --on okta.user.activated    # scaffold inbound job & refresh event types
+threadify job test threadify/jobs/okta-sso.job.ts --event okta.user.activated --input '{"payload":{"userId":"u_1"}}'
+threadify job sync threadify/jobs/okta-sso.job.ts      # draft; add --publish only when asked
+```
+
 ## Test jobs
 
-Dry runs simulate every outbound call. Supply responses with `--mock-fused` or `--mock-http`; use `--live-fused` or `--live-http` only when the user asks for live calls. For Nango, `POST /v1/jobs/test` accepts `mockNango` or `liveNango: true`.
+Dry runs simulate every outbound call. Supply responses with `--mock-fused` or `--mock-http` (or `test_job_draft` with `mockFused`/`mockHttp`/`mockNango`); use `--live-fused` or `--live-http` only when the user asks for live calls.
 
 ```sh
 threadify job test threadify/jobs/open_incident.job.ts --input '{"workspaceId":"ws_1","accountId":"acct_1"}' \
   --mock-fused '{"createIssue":{"status":200,"data":{"key":"OPS-42"}}}'
 ```
 
-## Inbound connector webhooks (`@threadify/webhooks`)
+Inspect existing jobs with `jobs`, check Fused operations and events with `fused_operations`, and inspect end-to-end wiring with `get_flow_graph`. Inbound-triggered jobs are managed on `/u/jobs?tab=triggers`.
 
-Handlers are small, synchronous files under `threadify/webhooks/*.webhook.ts`.
-
-### Fused and Nango inbound delivery
-
-- **Fused** streams subscribed events over gRPC or signed HTTP, with typed `event.body` from the App's OpenAPI webhooks.
-- **Nango** needs its webhook signing key saved in Threadify, and `/v1/webhooks/nango/<team-slug>` added to its **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256`. `event.body` holds `providerConfigKey`, `connectionId` and, for forwarded events, the provider's `payload`.
-
-### Authoring and thread resolution
-
-```ts
-import { webhook } from "@threadify/webhooks";
-
-export default webhook("nango-hubspot", {
-  description: "Record HubSpot updates on the account's thread",
-  on: ["nango.forward"],
-  handle(event) {
-    const payload = event.body.payload as Record<string, unknown>;
-    if (event.body.providerConfigKey !== "hubspot") return { skip: "not a HubSpot event" };
-    if (!payload.objectId) return { skip: "no objectId" };
-    return {
-      thread: { ref: "crm_account_id", value: String(payload.objectId), rulebook: "account-sync" },
-      step: "crm_account_updated",
-      context: { connectionId: event.body.connectionId ?? "" },
-    };
-  },
-});
-```
-
-- **`on`:** exact `<service>.<event>` names, no wildcards. Nango sends `nango.auth`, `nango.sync`, `nango.async_action`, and `nango.forward` for every integration's forwarded events.
-- **Return a step, or `{ skip: "why" }`** for an event that isn't relevant. A skip is logged and not retried. Returning nothing, or throwing, fails the delivery.
-- **Missing ID:** an empty `thread.value` throws. Ask the user whether to skip the event or record a `failed` step on its own thread.
-- **Rulebook:** find where the code opens this thread and name the same `rulebook`, even if the dry run joins an existing thread. If the event arrives first without one, no rules check the thread, and code opening the same key with a rulebook is refused.
-- **`context`:** chosen fields only, never the raw payload. Refs can't start with `threadify.` or `linkedThread:`.
-
-| `thread` | Joins | Otherwise |
-| --- | --- | --- |
-| `{ ref, value, rulebook?, label? }` | Latest active thread with that ref | Starts a thread |
-| `{ key, rulebook?, label? }` | Active thread with that key, as SDK `thread(key)` uses | Starts a thread |
-| No `ref` or `key` | Never | Starts a thread per event |
-
-### Test, sync, and pause webhook handlers
-
-Inspect existing `@threadify/webhooks` handlers with `webhooks` (omit `name` to list, pass `name` to read source), check end-to-end input-to-step wiring with `get_flow_graph`, and dry-run candidate TypeScript handlers with `test_webhook_draft` (stateless, read-only thread resolution) before syncing via the CLI:
-
-```sh
-threadify webhook init okta-sso    # scaffold, and refresh event types
-threadify webhook test threadify/webhooks/okta-sso.webhook.ts --event okta.user.activated --payload @sample.json
-threadify webhook sync threadify/webhooks/okta-sso.webhook.ts    # draft; add --publish only when asked
-```
-
-`webhook test` changes nothing and shows which thread the event would join. "No rulebook" there describes the matched thread, not a failed match. Resolve any `Warning` before finishing. Live handlers can be paused on `/u/connectors/webhooks`.
-
-Never claim a job or webhook was tested, synced or published without a command or tool result that confirms it.
+Never claim a job was tested, synced or published without a command or tool result that confirms it.

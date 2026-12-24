@@ -93,6 +93,17 @@ func (at *ArchivedThread) Steps(ctx context.Context, stepName, idempotencyKey, s
 
 func (at *ArchivedThread) ValidationResults(ctx context.Context, valLimit int) ([]map[string]any, error)
 
+type AttachRulebookResponse struct {
+	ThreadID          string                     `json:"threadId"`
+	RulebookID        string                     `json:"rulebookId,omitempty"`
+	RulebookName      string                     `json:"rulebookName"`
+	RulebookVersion   int                        `json:"rulebookVersion"`
+	AlreadyAttached   bool                       `json:"alreadyAttached,omitempty"`
+	Attachment        *ThreadRulebookAttachment  `json:"attachment,omitempty"`
+	AttachedRulebooks []ThreadRulebookAttachment `json:"attachedRulebooks,omitempty"`
+	Message           string                     `json:"message,omitempty"`
+}
+
 type BrowserGrant struct {
 	Token     string `json:"token"`
 	ExpiresAt string `json:"expires_at"`
@@ -656,16 +667,22 @@ type ThreadInstance struct {
 	RulebookName    string
 	RulebookVersion int
 
-	RulebookID  string
-	Role        string
-	AccessLevel string
-	Refs        map[string]string
-	Tags        []string // Tags applied at thread creation (immutable)
+	RulebookID        string
+	Role              string
+	AccessLevel       string
+	Refs              map[string]string
+	Tags              []string // Tags applied at thread creation (immutable)
+	AttachedRulebooks []ThreadRulebookAttachment
 
 	// Has unexported fields.
 }
 
 func (t *ThreadInstance) AddRefs(ctx context.Context, refs map[string]string) error
+
+func (t *ThreadInstance) AttachRulebook(ctx context.Context, rulebook string, reason ...string) (*AttachRulebookResponse, error)
+    AttachRulebook attaches a published rulebook ("name", "name:version",
+    or "name@version") to an active thread mid-flight. Idempotent if already
+    attached at a compatible version.
 
 func (t *ThreadInstance) Can(ctx context.Context, stepName string, opts *CanOptions) (*PermissionGrant, error)
     Can asks whether stepName may run next. The Engine runs the rulebook's
@@ -712,6 +729,19 @@ type ThreadOptions struct {
     ThreadOptions are creation defaults. Existing threads retain their stored
     rulebook version, label, refs and tags. Role is used when creating a
     rulebook thread.
+
+type ThreadRulebookAttachment struct {
+	RulebookID          string `json:"rulebookId,omitempty"`
+	RulebookName        string `json:"rulebookName"`
+	RulebookVersion     int    `json:"rulebookVersion"`
+	IsPrimary           bool   `json:"isPrimary,omitempty"`
+	Stage               string `json:"stage"`
+	AttachedAtStep      string `json:"attachedAtStep,omitempty"`
+	AttachedAtStepIndex int    `json:"attachedAtStepIndex"`
+	AttachedBy          string `json:"attachedBy,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	AttachedAt          string `json:"attachedAt"`
+}
 
 type TriggeredStep struct {
 	Name        string

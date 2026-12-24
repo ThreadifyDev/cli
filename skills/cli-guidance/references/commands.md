@@ -34,26 +34,14 @@ threadify rule delete payments --yes                                    # Delete
 ## Hosted jobs (`@threadify/jobs`)
 
 ```sh
-threadify job init refund_notify [--provider nango|fused] # Scaffold threadify/jobs/refund_notify.job.ts & install types
+threadify job init refund_notify [--on EVENT[:TARGET],...] [--provider nango|fused] # Scaffold threadify/jobs/refund_notify.job.ts & install types
 threadify job pull [name] [--version N]               # Pull jobs into threadify/jobs/
-threadify job test threadify/jobs/refund_notify.job.ts [--input JSON] [--mock-fused mocks.json]
+threadify job test threadify/jobs/refund_notify.job.ts [--event NAME] [--input JSON] [--mock-fused mocks.json]
 threadify job diff threadify/jobs/refund_notify.job.ts [--against N]
 threadify job sync threadify/jobs/refund_notify.job.ts [--team <slug>] [--publish]
 threadify job publish refund_notify --version 1
 threadify job runs [name] [--thread-id ID] [--status STATUS]
 threadify job graph [--rulebook <name>] [--include-drafts]
-```
-
-## Inbound webhooks (`@threadify/webhooks`)
-
-```sh
-threadify webhook init stripe-charges                 # Scaffold threadify/webhooks/stripe-charges.webhook.ts & webhook-events.d.ts
-threadify webhook pull [name] [--version N]           # Pull webhook handlers into threadify/webhooks/
-threadify webhook test threadify/webhooks/stripe-charges.webhook.ts --event stripe.charge.disputed --payload '{"id":"ch_1"}'
-threadify webhook diff threadify/webhooks/stripe-charges.webhook.ts [--against N]
-threadify webhook sync threadify/webhooks/stripe-charges.webhook.ts [--team <slug>] [--publish]
-threadify webhook publish stripe-charges --version 1
-threadify webhook list [--team <slug>]
 ```
 
 ## Code entity profiles (`@threadify/profiles`)
@@ -78,6 +66,7 @@ threadify teams list [--include-deleted] [--json]
 threadify instructions list [--team <slug>] [--json]
 threadify instructions get <slug-or-id> [--team <slug>] [--json]
 threadify instructions create --name "Weekly drift audit" --skill process-audit --prompt "Check thread, rulebook, and code drift" --trigger manual [--rulebook NAME ...]
+threadify instructions create --name "Payments push check" --skill process-audit --prompt "Audit @repo:acme/payments against @doc:notion:ops" --trigger event --event code.push:acme/payments:main
 threadify instructions run <slug-or-id> [--wait] [--json]
 threadify instructions runs [slug-or-id] [--show-output] [--json]
 threadify instructions pause|resume|delete <slug-or-id> [--yes]
@@ -90,7 +79,8 @@ threadify rulebooks get --id RULEBOOK_ID
 threadify rulebooks versions --id RULEBOOK_ID
 threadify threads list --status active
 threadify threads get --id THREAD_ID
-threadify threads resolve --key KEY
+threadify threads resolve --thread-key KEY
+threadify threads attach-rulebook --id THREAD_ID --rulebook eu-gdpr --reason "Billing country is DE"
 threadify threads delete --id THREAD_ID --yes
 threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name "Jane Doe"
 threadify profiles list --type customers

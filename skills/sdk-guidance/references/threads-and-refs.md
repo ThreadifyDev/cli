@@ -1,6 +1,6 @@
 # Threads, refs, and lifecycle
 
-Attach string entity references (`refs` / `addRefs`) so threads are searchable and linked to entity profiles, join or invite across teams with signed invite tokens, and end threads once a workflow is done (ended threads reject new steps—use a new key for a new run).
+Attach string entity references (`refs` / `addRefs`) so threads are searchable and linked to entity profiles, join or invite across teams with signed invite tokens, and end threads once a workflow is done (ended threads reject new steps—always call `complete`/`close`/`cancel` **after** the final step finishes returning, never inside a step callback; use a new key for a new run).
 
 ## JavaScript / TypeScript
 
@@ -13,6 +13,8 @@ const thread = await conn.thread(`order:${order.id}`, {
   tags: ['checkout'],
 });
 await thread.addRefs({ shipment_id: String(shipment.id) });
+// Attach an additional rulebook mid-flight once runtime context (e.g. region) is known:
+await thread.attachRulebook('eu-gdpr', { reason: 'Billing country is DE' });
 
 // Join by same-team thread ID, or invite/join another team with a signed token.
 const sameTeam = await conn.join(threadId);
@@ -40,6 +42,8 @@ thread = await conn.thread(
     },
 )
 await thread.add_refs({"shipment_id": str(shipment.id)})
+# Attach an additional rulebook mid-flight once runtime context (e.g. region) is known:
+await thread.attach_rulebook("eu-gdpr", reason="Billing country is DE")
 
 # Join by same-team thread ID, or invite/join another team with a signed token.
 same_team = await conn.join(thread_id=thread_id)
@@ -65,6 +69,8 @@ if err != nil {
     return err
 }
 _ = thread.AddRefs(ctx, map[string]string{"shipment_id": shipment.ID})
+// Attach an additional rulebook mid-flight once runtime context (e.g. region) is known:
+_, _ = thread.AttachRulebook(ctx, "eu-gdpr", "Billing country is DE")
 
 // Join by same-team thread ID, or invite/join another team with a signed token.
 sameTeam, err := conn.Join(ctx, threadify.WithJoinThreadID(threadID))

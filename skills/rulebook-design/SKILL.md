@@ -43,10 +43,10 @@ export default rulebook(
     }),
     buildRule("Escalate a refund that didn't go through", {
       after: { step: "issue_refund", wait: "15m", status: "*" },
-      check({ thread, violate, triggerStep }) {
+      check({ thread, violate, triggerJob }) {
         if (thread.succeeded("issue_refund")) return;
         violate("The refund failed and nobody has fixed it");
-        triggerStep("page_support", { order: thread.refs.order_id });
+        triggerJob("page_support", { order: thread.refs.order_id });
       },
     }),
   ],
@@ -83,11 +83,11 @@ export default rulebook(
 | Trigger | Runs |
 | --- | --- |
 | `on: "step"` | When the step lands |
-| `before: "step"` | When code calls `can`, before a step runs. The only trigger that can `deny` a step |
+| `before: "step"` | When code calls `can`, before a step runs. The only trigger that can `deny` a step. Note: `before` only fires when instrumented code calls `can("step")`; for ordering rules that must also catch passive/un-gated step reports, add an `on: "step"` violation check (or use `on: "step"` when the app does not gate with `can`) |
 | `after: "10m"`, or `after: { step, wait, status? }` | That long after the thread starts or the step lands, while the thread is active. `status` defaults to `"success"`; `"*"` means any |
 | `on: "$thread.started"` | When the thread is created. Use it to set the first `next` |
 | `on: "$thread.completed"`, `"$thread.cancelled"`, `"$thread.closed"`, `"$thread.*"` | When the thread ends. Check completed threads did the right things, and cancelled ones cleaned up |
-| `on: "$job.completed"`, `"$job.failed"`, `"$job.*"` | When a triggered step or hosted job finishes, with `ctx.job` |
+| `on: "$job.completed"`, `"$job.failed"`, `"$job.*"`, or scoped `"$job.<name>.completed"`, `"$job.<name>.failed"`, `"$job.<name>.*"` | When a triggered step or hosted job finishes (`<name>` supports exact names or `*`/`?` globs), with `ctx.job` |
 
 Step names accept `*` and `?` wildcards, and `on` accepts a list.
 
@@ -112,13 +112,16 @@ Step names accept `*` and `?` wildcards, and `on` accepts a list.
 | `deny(message)` | `before` | Stops the step |
 | `next(steps, { reason?, mode? })` | All but thread end | Suggests the next step. `mode: threadify.STRICT` refuses any other until one succeeds |
 | `closeThread(reason?, { status? })` | `on` a step, `after` | Ends the thread |
-| `triggerStep(name, input?)` | All but `before` | Runs a trigger-only step or hosted job. Load `job-design` first |
+| `attachRulebook(name, { reason? })` | `on` (step, `$thread.started`, `$job.*`), `after` | Attaches a published rulebook (`"name"`, `"name:version"`, or `"name@version"`) mid-flight so its rules govern all subsequent steps and timers while reading prior step history |
+| `triggerJob(name, input?)` | All but `before` | Runs a Threadify-hosted `@threadify/jobs` job. Load `job-design` first |
+| `triggerStep(name, input?)` | All but `before` | Runs a trigger-only step registered in your application service. Load `job-design` / `sdk-guidance` first |
 
 A check that calls neither `violate` nor `deny` passes.
 
 ### Team sharing, composition, and sandbox constraints
 
-- **Sharing with another team:** the owner shares a rulebook with `threadify rule share <name> --teams a,b` (`--private` is the default; `--engine` needs an admin). Other teams can then import it, but sharing never shows them threads, and `triggerStep` calls to the owning team's jobs are skipped on their threads.
+- **Sharing with another team:** the owner shares a rulebook with `threadify rule share <name> --teams a,b` (`--private` is the default; `--engine` needs an admin). Other teams can then import it or attach it mid-flight, but sharing never shows them threads, and `triggerJob` / `triggerStep` calls to the owning team's jobs or app steps are skipped on their threads.
+- **Static imports vs. mid-flight attachment:** use `imports: ["shared_checks"]` when every thread in the process needs those rules from step 1; use `attachRulebook("eu-gdpr", { reason: "Billing country is DE" })` (or `thread.attachRulebook(...)` from an SDK / `ctx.attachRulebook(...)` from a hosted job / `threadify threads attach-rulebook`) when a rulebook only applies once runtime context (such as region, tier, or risk level) is known. Mid-flight attachment is append-only, version-pinned at attach time, idempotent, unions strict `steps` allowlists across attached roots, rejects `beforeStore` drop-hook conflicts (`409 hook_conflict`), backfills prior steps when promoting an ungoverned thread, and records stage attribution on `thread.rulebooks` (`stage: "midflight"`, `attachedAtStep`, `attachedAtStepIndex`).
 - **Changing a shared rulebook:** publish it before live threads depend on it, and test it against an importer with `threadify rule test <shared>.rulebook.ts --rulebook <parent>`. Run `threadify rule deprecate` before unsharing; unsharing blocks new threads, and running ones finish.
 - **Sandbox:** checks are synchronous, with no network, randomness or clock. `Date.now()` and `new Date()` throw, so compare step times. Import only `@threadify/rules`.
 

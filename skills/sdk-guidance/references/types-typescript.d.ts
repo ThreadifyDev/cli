@@ -292,8 +292,38 @@ export type BrowserTokenAction =
   | 'can'
   | 'waitFor'
   | 'addRefs'
+  | 'attachRulebook'
   | 'closeThread'
   | 'threadEnd';
+
+export interface ThreadRulebookAttachment {
+  rulebookId?: string;
+  rulebookName: string;
+  rulebookVersion: number;
+  isPrimary?: boolean;
+  stage: 'start' | 'midflight' | (string & {});
+  attachedAtStep?: string;
+  attachedAtStepIndex: number;
+  attachedBy?: string;
+  reason?: string;
+  attachedAt: string;
+}
+
+export interface AttachRulebookOptions {
+  /** Optional audit reason describing why this rulebook was attached mid-flight */
+  reason?: string;
+}
+
+export interface AttachRulebookResult {
+  threadId: string;
+  rulebookId?: string;
+  rulebookName: string;
+  rulebookVersion: number;
+  alreadyAttached?: boolean;
+  attachment?: ThreadRulebookAttachment;
+  attachedRulebooks?: ThreadRulebookAttachment[];
+  message?: string;
+}
 
 export interface BrowserGrant {
   token: string;
@@ -421,6 +451,7 @@ export class ThreadInstance {
   readonly rulebookVersion?: number | null;
   readonly refs: ThreadRefs;
   readonly tags: string[];
+  readonly attachedRulebooks?: ThreadRulebookAttachment[];
   /** Rulebook ID */
   readonly rulebookId: string | null;
   /** User's business role in this thread */
@@ -450,6 +481,11 @@ export class ThreadInstance {
    * @returns Promise resolving to the updated thread
    */
   addRefs(refs: ThreadRefs): Promise<ThreadInstance>;
+
+  /**
+   * Attach a published rulebook (`"name"`, `"name:version"`, or `"name@version"`) to this active thread mid-flight.
+   */
+  attachRulebook(rulebook: string, options?: AttachRulebookOptions): Promise<AttachRulebookResult>;
 
   /**
    * Link another thread to this one

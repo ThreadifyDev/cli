@@ -57,8 +57,10 @@ async def application_connection():
 Install with `go get github.com/ThreadifyDev/go-sdk` and import it as `threadify`.
 
 ```go
+// For a lazy process-lifetime singleton (sync.Once), always pass context.Background()
+// rather than an individual request's ctx so request cancellation never tears down the shared connection.
 conn, err := threadify.Connect(
-    ctx,
+    context.Background(),
     os.Getenv("THREADIFY_ENGINE_URL"),            // Engine base URL from env
     os.Getenv("THREADIFY_API_KEY"),               // Server-side API key from env
     threadify.WithServiceName("billing-service"), // Shown as actorService on every step

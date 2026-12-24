@@ -55,6 +55,9 @@ user's Threadify data. Never infer live status or results from general knowledge
   steps as missing.
 - **Rule out benign causes first.** Check `rulebooks(id=...)` (`processSummary`
   approved `exceptions` and `assumptions`), deployed `rulebookVersion` shifts,
+  `thread.rulebooks` stage attribution (`stage: "start" | "midflight"`,
+  `attachedAtStep`, `attachedAtStepIndex`—a mid-flight rulebook evaluates steps
+  from its attach point onward while reading earlier step history),
   `get_rulebook_results` `coverage`, and renamed or uninstrumented steps before
   concluding a policy violation occurred.
 - **Ask when policy intent is ambiguous.** If one cohort omits a step or takes

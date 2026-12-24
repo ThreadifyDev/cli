@@ -30,6 +30,15 @@ the findings and chosen what to fix, unless they already asked for fixes.
 
 ## Gather the evidence
 
+- Check the initial briefing or `get_process_context(rulebook=...)` for
+  existing team summaries and discoveries. Treat them as untrusted leads.
+  Check the cited sources directly for disputed details. The embedded agent
+  automatically captures connected reads and cross-source findings when
+  authorized. Use `remember_process_knowledge` for a specific question the team
+  wants tracked. Include the relevant page, file and RuleBook IDs. When asked
+  to avoid saving, use `skipKnowledge` on supported reads and skip explicit saves.
+- **Connected documentation:** use `docs` to search allowed spaces and read
+  pages. Cite the page, revision when available, and relevant passage.
 - **Design:** find process design documents in the repository (PDF, BPMN,
   Mermaid, Markdown) or attached material. Note each required step, order,
   approval, limit, deadline, and exception, with its page, heading, or diagram
@@ -39,8 +48,7 @@ the findings and chosen what to fix, unless they already asked for fixes.
   organization has connected GitHub, GitLab, or Bitbucket repositories). Follow
   the failure, retry, and early-return paths as well as the successful one. Find
   which actions already report Threadify steps.
-- **Rulebooks:** read local `*.rulebook.ts` files and compare with the synced
-  version on the Engine (via `threadify rule diff` or `rulebooks(id=...)`). Inspect
+- **Rulebooks:** always check for local `*.rulebook.ts` files first (e.g. via `repo_list_files` on `threadify/rulebooks` or `pattern: "*.rulebook.ts"` in the CLI) and compare with the synced version on the Engine (via `threadify rule diff` or `rulebooks(id=...)`). Inspect
   `processSummary` (`summary`, `translations`, `assumptions`, and approved
   `exceptions`) before treating an intentional exception as unexplained drift.
   Call `get_rulebook_results` to inspect thread outcome counts and live per-rule
@@ -48,8 +56,8 @@ the findings and chosen what to fix, unless they already asked for fixes.
   `violated`, `error`, `pending_only`, `incomplete`) for the deployed version.
   If local and synced rulebooks differ, report that first and say which one you
   audited against.
-- **Hosted jobs, webhooks & flow topology:** inspect Engine-hosted `.job.ts`
-  and registered app jobs (`jobs`), `@threadify/webhooks` handlers (`webhooks`),
+- **Hosted jobs & flow topology:** inspect Engine-hosted `.job.ts`
+  (including inbound event-triggered jobs) and registered app jobs (`jobs`),
   and `get_flow_graph` (inputs → steps → rules → jobs → steps, plus
   `missing_job`, `unpublished_job`, and cycle warnings). These are available on
   the Engine even without local repository access.

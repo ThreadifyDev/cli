@@ -1,6 +1,6 @@
 ---
 name: cli-guidance
-description: Install, authenticate, and run the Threadify CLI (threadify) to manage rulebooks, entity profiles, hosted jobs, connector-backed inbound webhooks, teams, threads, and the standalone OpenTelemetry bridge (threadify-otel).
+description: Install, authenticate, and run the Threadify CLI (threadify) to manage rulebooks, entity profiles, hosted jobs (including inbound event-triggered jobs), teams, threads, and the standalone OpenTelemetry bridge (threadify-otel).
 ---
 
 # Threadify CLI guidance
@@ -19,8 +19,8 @@ Use the `threadify` CLI to manage Engine resources, backtest and sync TypeScript
 
 Consult [references/commands.md](references/commands.md) for the bundled command reference, or run `threadify help <command>` (`threadify help all` for every flag) instead of inventing flags. Give the smallest copyable command sequence for the requested task.
 
-- `threadify` is a separate client binary from the Threadify Engine server. It manages rulebooks, entity profiles, hosted jobs, connector-backed inbound webhook mappers (`connector-guidance`), teams, threads, and `threadify otel install`. Use a Threadify SDK (`sdk-guidance`) or `threadify-otel` (`otel-guidance`) to record runtime events.
-- Use `threadify teams list` to inspect active team slugs. When syncing a new rulebook, profile, job, or webhook, non-admins sync into their own team; admins default to `Default` or pass `--team <slug>`.
+- `threadify` is a separate client binary from the Threadify Engine server. It manages rulebooks, entity profiles, hosted jobs (rulebook actions and inbound event triggers via `job-design` / `connector-guidance`), teams, threads, and `threadify otel install`. Use a Threadify SDK (`sdk-guidance`) or `threadify-otel` (`otel-guidance`) to record runtime events.
+- Use `threadify teams list` to inspect active team slugs. When syncing a new rulebook, profile, or job, non-admins sync into their own team; admins default to `Default` or pass `--team <slug>`.
 - Sync commands upload a **draft** version by default; pass `--publish` (or run `publish`) only when the user explicitly asks to promote live.
 - Manage cross-team rulebook sharing, deprecation notices, and deletion with `threadify rule share`, `threadify rule deprecate`, and `threadify rule delete`; use `--fail-on deprecated-imports` in CI.
 - Entity profile definitions are authored in TypeScript (`@threadify/profiles`, `threadify profile ...`), not YAML (`threadify profile-types` was removed).
