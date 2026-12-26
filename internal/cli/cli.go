@@ -46,25 +46,20 @@ const help = `Threadify management CLI
   threadify profile sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify profile publish <slug> --version N [--json]
   threadify profile delete <slug> [--version N] [--yes] [--json]
-  threadify job init [name] [--on EVENT[:TARGET],...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job init [name] [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT[:TARGET],...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
   threadify job test <file> [--event NAME] [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
+  threadify job run <name> [--input JSON] [--json]
+  threadify job pause <name> [--json]
+  threadify job resume <name> [--json]
   threadify job delete <name> [--version N] [--yes] [--json]
   threadify job runs [name] [--thread-id ID] [--status STATUS] [--limit 50] [--json]
   threadify job graph [--rulebook <name>] [--include-drafts] [--json]
   threadify teams list [--include-deleted] [--json]
-  threadify instructions list [--team <slug>] [--json]
-  threadify instructions get <slug-or-id> [--team <slug>] [--json]
-  threadify instructions create --name NAME [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ...] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT[:TARGET]] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--disabled] [--team <slug>] [--json]
-  threadify instructions update <slug-or-id> [--name NAME] [--slug SLUG] [--description TEXT] [--skill SKILL] [--prompt TEXT | --prompt-file PATH] [--rulebook NAME ... | --clear-rulebooks] [--filters JSON] [--window-days N] [--ref-key KEY] [--trigger manual|schedule|event] [--cron EXPR] [--timezone TZ] [--event EVENT[:TARGET]] [--max-runtime-sec N] [--max-turns N] [--max-cost-usd USD] [--enabled true|false] [--team <slug>] [--json]
-  threadify instructions run <slug-or-id> [--team <slug>] [--wait] [--json]
-  threadify instructions runs [slug-or-id] [--team <slug>] [--status STATUS] [--limit 20] [--offset 0] [--show-output] [--json]
-  threadify instructions pause <slug-or-id> [--team <slug>] [--json]
-  threadify instructions resume <slug-or-id> [--team <slug>] [--json]
-  threadify instructions delete <slug-or-id> [--team <slug>] [--yes] [--json]
   threadify api-keys list [--json]
   threadify api-keys create [name] [--name NAME] [--ttl TTL | --expires-in DAYS | --expires-at DATE] [--service-account ID_OR_NAME | --new-service-account] [--role ROLE] [--team <slug>] [--json]
   threadify api-keys revoke <id> [--yes] [--json]
@@ -215,15 +210,13 @@ func cliSubcommandAction(rest []string) (string, []string) {
 }
 
 var cliDelegatedRunners = map[string]func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error{
-	"rule":         runRuleCommand,
-	"profile":      runProfileCommand,
-	"job":          runJobCommand,
-	"instructions": runInstructionsCommand,
-	"instruction":  runInstructionsCommand,
-	"api-keys":     runAPIKeysCommand,
-	"api-key":      runAPIKeysCommand,
-	"ai":           runAICommand,
-	"otel":         runOtelCommand,
+	"rule":     runRuleCommand,
+	"profile":  runProfileCommand,
+	"job":      runJobCommand,
+	"api-keys": runAPIKeysCommand,
+	"api-key":  runAPIKeysCommand,
+	"ai":       runAICommand,
+	"otel":     runOtelCommand,
 }
 
 func cliDispatchDelegated(ctx context.Context, group string, rest []string, in io.Reader, out, stderr io.Writer) (bool, error) {

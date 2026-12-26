@@ -22,6 +22,11 @@ type jobDefDTO struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
 	Kind          string          `json:"kind,omitempty"`
+	Mode          string          `json:"mode,omitempty"`
+	Enabled       *bool           `json:"enabled,omitempty"`
+	Tags          []string        `json:"tags,omitempty"`
+	ScheduleCron  string          `json:"scheduleCron,omitempty"`
+	Timezone      string          `json:"timezone,omitempty"`
 	Description   string          `json:"description,omitempty"`
 	LatestVersion int             `json:"latestVersion"`
 	LiveVersion   *int            `json:"liveVersion,omitempty"`
@@ -40,6 +45,7 @@ type jobVersionDTO struct {
 	ID            string   `json:"id"`
 	JobID         string   `json:"jobId"`
 	Name          string   `json:"name"`
+	Mode          string   `json:"mode,omitempty"`
 	Version       int      `json:"version"`
 	Status        string   `json:"status"`
 	Origin        string   `json:"origin,omitempty"`
@@ -156,6 +162,7 @@ type jobRunStepDTO struct {
 
 type jobRunDTO struct {
 	ID              string          `json:"id"`
+	Kind            string          `json:"kind,omitempty"`
 	JobID           string          `json:"jobId"`
 	JobName         string          `json:"jobName"`
 	JobVersion      int             `json:"jobVersion"`
@@ -222,7 +229,7 @@ const jobsListQuery = `query Jobs($search: String, $team: String, $limit: Int, $
   jobs(search: $search, team: $team, limit: $limit, offset: $offset) {
     totalCount
     items {
-      id name kind description latestVersion liveVersion
+      id name kind mode enabled tags scheduleCron timezone description latestVersion liveVersion
       services onlineWorkers workerVersion lastSeenAt inputSchema
       createdBy createdAt updatedAt
       team { id name slug }
@@ -233,13 +240,13 @@ const jobsListQuery = `query Jobs($search: String, $team: String, $limit: Int, $
 const jobDetailQuery = `query Job($name: String!, $version: Int, $status: String) {
   job(name: $name, version: $version, status: $status) {
     job {
-      id name kind description latestVersion liveVersion
+      id name kind mode enabled tags scheduleCron timezone description latestVersion liveVersion
       services onlineWorkers workerVersion lastSeenAt inputSchema
       createdBy createdAt updatedAt
       team { id name slug }
     }
     version {
-      id jobId name version status origin gitCommit source compiled contentHash
+      id jobId name mode version status origin gitCommit source compiled contentHash
       declaredSteps createdBy publishedAt publishedBy createdAt
     }
   }
@@ -409,4 +416,77 @@ func (c client) jobPublish(ctx context.Context, name string, version int) (jobDe
 		return jobDetailDTO{}, err
 	}
 	return resp, nil
+}
+
+func (c client) fetchJobsList(ctx context.Context, search, team string, limit, offset int) (jobListDTO, error) {
+	vars := map[string]any{}
+	if strings.TrimSpace(search) != "" {
+		vars["search"] = strings.TrimSpace(search)
+	}
+	if strings.TrimSpace(team) != "" {
+		vars["team"] = strings.TrimSpace(team)
+	}
+	if limit > 0 {
+		vars["limit"] = limit
+	}
+	if offset > 0 {
+		vars["offset"] = offset
+	}
+	raw, err := c.graphql(ctx, jobsListQuery, vars)
+	if err != nil {
+		return jobListDTO{}, err
+	}
+	var data struct {
+		Jobs jobListDTO `json:"jobs"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return jobListDTO{}, err
+	}
+	return data.Jobs, nil
+}
+
+func (c client) jobRunNow(ctx context.Context, name string, input map[string]any) (jobRunDTO, error) {
+	payload := map[string]any{}
+	if len(input) > 0 {
+		payload["input"] = input
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return jobRunDTO{}, err
+	}
+	path := fmt.Sprintf("/v1/jobs/%s/run", url.PathEscape(strings.TrimSpace(name)))
+	raw, err := c.request(ctx, "POST", path, "application/json", body)
+	if err != nil {
+		return jobRunDTO{}, err
+	}
+	var resp struct {
+		Run jobRunDTO `json:"run"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return jobRunDTO{}, err
+	}
+	return resp.Run, nil
+}
+
+func (c client) jobSetPausedState(ctx context.Context, name, verb string) (jobDefDTO, error) {
+	path := fmt.Sprintf("/v1/jobs/%s/%s", url.PathEscape(strings.TrimSpace(name)), verb)
+	raw, err := c.request(ctx, "POST", path, "application/json", []byte("{}"))
+	if err != nil {
+		return jobDefDTO{}, err
+	}
+	var resp struct {
+		Job jobDefDTO `json:"job"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return jobDefDTO{}, err
+	}
+	return resp.Job, nil
+}
+
+func (c client) jobPause(ctx context.Context, name string) (jobDefDTO, error) {
+	return c.jobSetPausedState(ctx, name, "pause")
+}
+
+func (c client) jobResume(ctx context.Context, name string) (jobDefDTO, error) {
+	return c.jobSetPausedState(ctx, name, "resume")
 }

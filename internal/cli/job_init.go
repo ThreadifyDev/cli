@@ -27,9 +27,22 @@ func parseCSVFlag(raw string) []string {
 	return out
 }
 
+type jobInitOptions struct {
+	provider     string
+	onEvents     []string
+	agent        bool
+	skill        string
+	schedule     string
+	instructions string
+}
+
+func (o jobInitOptions) isAgent() bool {
+	return o.agent || strings.TrimSpace(o.skill) != "" || strings.TrimSpace(o.instructions) != ""
+}
+
 // jobInit creates a local starter <name>.job.ts without requiring an
 // Engine login and never overwrites an existing file.
-func jobInit(name, dir, provider string, onEvents []string, jsonOut bool, out io.Writer) error {
+func jobInit(name, dir string, opts jobInitOptions, jsonOut bool, out io.Writer) error {
 	if !scaffoldName.MatchString(name) {
 		return fmt.Errorf("use a job name starting with a letter or number and containing only letters, numbers, underscores or hyphens")
 	}
@@ -45,7 +58,7 @@ func jobInit(name, dir, provider string, onEvents []string, jsonOut bool, out io
 		return err
 	}
 
-	source, testArgs := buildJobInitSource(name, provider, onEvents)
+	source, testArgs := buildJobInitSource(name, opts)
 	_, writeErr := io.WriteString(file, source)
 	closeErr := file.Close()
 	if writeErr != nil {
@@ -54,32 +67,71 @@ func jobInit(name, dir, provider string, onEvents []string, jsonOut bool, out io
 	if closeErr != nil {
 		return closeErr
 	}
-	return jobWriteInitOutput(name, target, provider, onEvents, testArgs, jsonOut, out)
+	return jobWriteInitOutput(name, target, opts, testArgs, jsonOut, out)
 }
 
-func buildJobInitSource(name, provider string, onEvents []string) (string, string) {
-	if len(onEvents) > 0 {
-		eventsJSON, _ := json.Marshal(onEvents)
-		body, extraTestArgs := jobInboundStarter(provider)
+func buildJobInitSource(name string, opts jobInitOptions) (string, string) {
+	if opts.isAgent() {
+		return buildAgentJobInitSource(name, opts), ""
+	}
+	return buildCodeJobInitSource(name, opts)
+}
+
+func buildAgentJobInitSource(name string, opts jobInitOptions) string {
+	var b strings.Builder
+	b.WriteString("import { job } from \"@threadify/jobs\";\n\n")
+	b.WriteString("// Agent-powered hosted job using ctx.agent inside run(ctx).\n")
+	fmt.Fprintf(&b, "export default job(%q, {\n", name)
+	fmt.Fprintf(&b, "  description: %q,\n", titleFromSlug(name)+" agent job")
+	if sched := strings.TrimSpace(opts.schedule); sched != "" {
+		fmt.Fprintf(&b, "  schedule: %q,\n", sched)
+	}
+	if len(opts.onEvents) > 0 {
+		eventsJSON, _ := json.Marshal(opts.onEvents)
+		fmt.Fprintf(&b, "  on: %s,\n", string(eventsJSON))
+	}
+	b.WriteString("  async run(ctx) {\n")
+	b.WriteString("    return await ctx.agent\n")
+	if skill := strings.TrimSpace(opts.skill); skill != "" {
+		fmt.Fprintf(&b, "      .skill(%q)\n", skill)
+	}
+	prompt := strings.TrimSpace(opts.instructions)
+	if prompt == "" {
+		prompt = "Investigate recent threads and rulebook violations, cite concrete thread IDs, and propose actionable fixes."
+	}
+	fmt.Fprintf(&b, "      .run(%q);\n", prompt)
+	b.WriteString("  },\n")
+	b.WriteString("});\n")
+	return b.String()
+}
+
+func buildCodeJobInitSource(name string, opts jobInitOptions) (string, string) {
+	schedLine := ""
+	if sched := strings.TrimSpace(opts.schedule); sched != "" {
+		schedLine = fmt.Sprintf("  schedule: %q,\n", sched)
+	}
+	if len(opts.onEvents) > 0 {
+		eventsJSON, _ := json.Marshal(opts.onEvents)
+		body, extraTestArgs := jobInboundStarter(opts.provider)
 		source := fmt.Sprintf(`import { job } from "@threadify/jobs";
 
 // Event-triggered hosted job. Runs automatically when any subscribed event arrives
 // (connected provider webhooks, Code/Docs connector events, or Engine activity events).
 export default job(%q, {
   description: "%s inbound event job",
-  on: %s,
+%s  on: %s,
   async run(ctx) {
 %s
   },
 });
-`, name, titleFromSlug(name), string(eventsJSON), body)
-		baseEvent, _ := splitJobInitEventSelector(onEvents[0])
+`, name, titleFromSlug(name), schedLine, string(eventsJSON), body)
+		baseEvent, _ := splitJobInitEventSelector(opts.onEvents[0])
 		testArgs := fmt.Sprintf(" --event %s --input %s%s",
-			shellArg(baseEvent), shellArg(jobEventSampleInput(onEvents[0])), extraTestArgs)
+			shellArg(baseEvent), shellArg(jobEventSampleInput(opts.onEvents[0])), extraTestArgs)
 		return source, testArgs
 	}
 
-	body, testArgs := jobInitStarter(provider)
+	body, testArgs := jobInitStarter(opts.provider)
 	source := fmt.Sprintf(`import { job } from "@threadify/jobs";
 
 // A job is work Threadify runs for you when a rule asks for it, or when a
@@ -90,11 +142,11 @@ export default job(%q, {
 //   ctx.triggerJob(%q, { ...input })
 export default job(%q, {
   description: "%s hosted job",
-  async run(ctx) {
+%s  async run(ctx) {
 %s
   },
 });
-`, name, name, titleFromSlug(name), body)
+`, name, name, titleFromSlug(name), schedLine, body)
 	return source, testArgs
 }
 
@@ -105,7 +157,7 @@ func splitJobInitEventSelector(raw string) (base, target string) {
 	}
 	prefix, _, _ := strings.Cut(strings.ToLower(base), ".")
 	switch prefix {
-	case "rule", "step", "thread", "instruction", "code", "docs":
+	case "rule", "step", "thread", "job", "code", "docs":
 		return strings.ToLower(strings.TrimSpace(base)), strings.TrimSpace(target)
 	default:
 		return strings.TrimSpace(raw), ""
@@ -127,7 +179,7 @@ func jobEventSampleInput(key string) string {
 	case "docs":
 		service, event = "internal", baseKey
 		payload = sampleDocsEventPayload(target)
-	case "rule", "step", "thread", "instruction":
+	case "rule", "step", "thread", "job":
 		service, event = "internal", baseKey
 	}
 	input, _ := json.Marshal(map[string]any{
@@ -210,20 +262,37 @@ func jobInitStarter(provider string) (body, testArgs string) {
 	}
 }
 
-func jobWriteInitOutput(name, target, provider string, onEvents []string, testArgs string, jsonOut bool, out io.Writer) error {
+func jobWriteInitOutput(name, target string, opts jobInitOptions, testArgs string, jsonOut bool, out io.Writer) error {
 	if jsonOut {
-		result := map[string]any{"name": name, "file": target, "created": true}
-		if provider != "" {
-			result["provider"] = provider
-		}
-		if len(onEvents) > 0 {
-			result["on"] = onEvents
-		}
-		return encodeJSON(out, result)
+		return jobWriteInitJSON(name, target, opts, out)
 	}
 	fmt.Fprintf(out, "Created %s\n", relPath(target))
+	if opts.isAgent() {
+		nextStep(out, "sync and publish", "threadify job sync "+shellArg(relPath(target))+" --publish")
+		return nil
+	}
 	nextStep(out, "dry-run it", "threadify job test "+shellArg(relPath(target))+testArgs)
 	return nil
+}
+
+func jobWriteInitJSON(name, target string, opts jobInitOptions, out io.Writer) error {
+	result := map[string]any{"name": name, "file": target, "created": true, "mode": "code"}
+	if opts.isAgent() {
+		result["mode"] = "agent"
+	}
+	if opts.provider != "" {
+		result["provider"] = opts.provider
+	}
+	if len(opts.onEvents) > 0 {
+		result["on"] = opts.onEvents
+	}
+	if strings.TrimSpace(opts.schedule) != "" {
+		result["schedule"] = strings.TrimSpace(opts.schedule)
+	}
+	if strings.TrimSpace(opts.skill) != "" {
+		result["skill"] = strings.TrimSpace(opts.skill)
+	}
+	return encodeJSON(out, result)
 }
 
 func buildInboundStarterBody(middleBlock, stepName, contextExpr, returnExpr string) string {

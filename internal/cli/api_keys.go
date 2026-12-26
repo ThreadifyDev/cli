@@ -531,3 +531,32 @@ func apiKeysRolesCmd(ctx context.Context, args []string, out, stderr io.Writer) 
 	writeTable(out, []string{"ROLE", "NAME", "DESCRIPTION"}, rows)
 	return nil
 }
+
+func collectVisitedFlags(f *flag.FlagSet) map[string]bool {
+	seen := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { seen[fl.Name] = true })
+	return seen
+}
+
+func pickSingleTarget(f *flag.FlagSet, flagVal, label string) (string, error) {
+	if flagVal != "" && f.NArg() > 0 {
+		return "", fmt.Errorf("pass %s either positionally or with a flag, not both", label)
+	}
+	if flagVal != "" {
+		return strings.TrimSpace(flagVal), nil
+	}
+	if f.NArg() > 1 {
+		return "", fmt.Errorf("unexpected argument %q", f.Arg(1))
+	}
+	if f.NArg() == 1 {
+		return strings.TrimSpace(f.Arg(0)), nil
+	}
+	return "", fmt.Errorf("%s is required", label)
+}
+
+func derefStrPtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

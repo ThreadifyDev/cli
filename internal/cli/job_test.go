@@ -427,3 +427,130 @@ func TestJobDeleteCLI(t *testing.T) {
 	require.Contains(t, out.String(), `"message": "deleted"`)
 	require.Equal(t, []string{"/v1/jobs/handle-dispute/versions/2", "/v1/jobs/handle-dispute"}, deletedPaths)
 }
+
+func TestJobInitAgentJobAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "threadify", "jobs")
+	var out, errOut bytes.Buffer
+
+	err := Run(context.Background(), []string{
+		"job", "init", "weekly-audit",
+		"--agent",
+		"--skill", "process-audit",
+		"--schedule", "0 9 * * 1",
+		"--instructions", "Audit failed refunds and propose fixes.",
+		"--on", "rule.violated:refunds",
+		"--dir", wfDir,
+		"--json",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `"mode": "agent"`)
+	require.Contains(t, out.String(), `"skill": "process-audit"`)
+	require.Contains(t, out.String(), `"schedule": "0 9 * * 1"`)
+
+	wfPath := filepath.Join(wfDir, "weekly-audit.job.ts")
+	raw, err := os.ReadFile(wfPath)
+	require.NoError(t, err)
+	src := string(raw)
+	require.Contains(t, src, `schedule: "0 9 * * 1"`)
+	require.Contains(t, src, `on: ["rule.violated:refunds"]`)
+	require.Contains(t, src, `async run(ctx)`)
+	require.Contains(t, src, `.skill("process-audit")`)
+	require.Contains(t, src, `.run("Audit failed refunds and propose fixes.")`)
+
+	compiled, err := compileJobFile(wfPath)
+	require.NoError(t, err)
+	require.Equal(t, "weekly-audit", compiled.Name)
+
+	// Reject combining --provider with --agent.
+	err = Run(context.Background(), []string{
+		"job", "init", "conflict-job", "--agent", "--provider", "fused", "--dir", wfDir,
+	}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--provider")
+}
+
+func TestJobRunPauseResumeListAndNoInstructionsCommand(t *testing.T) {
+	var seenPaths []string
+	var runBody map[string]any
+	enabledTrue := true
+	enabledFalse := false
+	liveV1 := 1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		seenPaths = append(seenPaths, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/jobs/weekly-audit/run":
+			_ = json.NewDecoder(r.Body).Decode(&runBody)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"run": jobRunDTO{ID: "run-agent-1234", Kind: "agent", JobName: "weekly-audit", JobVersion: 1, Status: "queued"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/jobs/weekly-audit/pause":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": jobDefDTO{ID: "j1", Name: "weekly-audit", Mode: "agent", Enabled: &enabledFalse},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/jobs/weekly-audit/resume":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": jobDefDTO{ID: "j1", Name: "weekly-audit", Mode: "agent", Enabled: &enabledTrue},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+			var req struct{ Query string }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			require.Contains(t, req.Query, "mode")
+			require.Contains(t, req.Query, "enabled")
+			require.Contains(t, req.Query, "tags")
+			require.Contains(t, req.Query, "scheduleCron")
+			require.Contains(t, req.Query, "timezone")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"jobs": jobListDTO{
+					TotalCount: 2,
+					Items: []jobDefDTO{
+						{Name: "weekly-audit", Mode: "agent", Enabled: &enabledTrue, Tags: []string{"audit"}, ScheduleCron: "0 9 * * 1", Timezone: "America/New_York", LiveVersion: &liveV1},
+						{Name: "check-knowledge-revisions", Mode: "agent", Enabled: &enabledFalse, Tags: []string{"system", "knowledge-check"}, ScheduleCron: "*/15 * * * *", Timezone: "UTC", LiveVersion: &liveV1},
+					},
+				},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	run := func(args ...string) string {
+		var out, errOut bytes.Buffer
+		full := append(args, "--api-url", srv.URL, "--key", "test-key")
+		require.NoError(t, Run(context.Background(), full, strings.NewReader(""), &out, &errOut), errOut.String())
+		return out.String()
+	}
+
+	listOut := run("job", "list")
+	require.Contains(t, listOut, "weekly-audit")
+	require.Contains(t, listOut, "agent")
+	require.Contains(t, listOut, "active")
+	require.Contains(t, listOut, "paused")
+	require.Contains(t, listOut, "0 9 * * 1 (America/New_York)")
+	require.Contains(t, listOut, "system,knowledge-check")
+
+	runOut := run("job", "run", "weekly-audit", "--input", `{"windowDays":7}`)
+	require.Contains(t, runOut, "Queued run")
+	require.Contains(t, runOut, "weekly-audit")
+	require.Equal(t, map[string]any{"input": map[string]any{"windowDays": float64(7)}}, runBody)
+
+	pauseOut := run("job", "pause", "weekly-audit")
+	require.Contains(t, pauseOut, "Paused weekly-audit (agent, paused)")
+
+	resumeOut := run("job", "resume", "weekly-audit")
+	require.Contains(t, resumeOut, "Resumed weekly-audit (agent, active)")
+
+	require.Contains(t, seenPaths, "POST /v1/jobs/weekly-audit/run")
+	require.Contains(t, seenPaths, "POST /v1/jobs/weekly-audit/pause")
+	require.Contains(t, seenPaths, "POST /v1/jobs/weekly-audit/resume")
+
+	// Legacy instructions command must be completely eliminated.
+	var out, errOut bytes.Buffer
+	err := Run(context.Background(), []string{"instructions", "list"}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+	err = Run(context.Background(), []string{"help", "instructions"}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+}
