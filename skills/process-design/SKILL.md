@@ -45,7 +45,7 @@ drafts.
    Keep deterministic facts and thresholds in plain code; read versioned repo
    JSON caps or PII scrub configs synchronously from cached `repo(...)` handles
    in `before` / `hooks.beforeStore`, and use `hooks.context({ repo, doc })` +
-   `ctx.decide` (in `on` / `after` rules only, never `before`) for judgment
+   `ctx.decide` (in `before`, `on`, or `after` rules; keep `can()` checks fast with deterministic guards or `cache` when latency matters) for judgment
    checks over unstructured text or runbooks. Create the profile definition
    before rulebooks that reference it. If the application code does not yet
    report the agreed steps and `refs`, load `sdk-guidance` (or `otel-guidance`
