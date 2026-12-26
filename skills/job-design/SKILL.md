@@ -46,7 +46,7 @@ against live documentation.
 
 ## Inbound job triggers and ctx.fused
 
-For Jobs → Inbound triggers, use `job(name, { on, async run(ctx) { ... } })`.
+For event-triggered hosted jobs (filtered in the dashboard under **Jobs** via `/u/jobs?kind=event`), use `job(name, { on, async run(ctx) { ... } })`.
 Publishing activates the subscription immediately without requiring a rulebook.
 
 Use exact `on` event names, optionally narrowed with `:<target>` using the same target syntax as `@repo:` and `@doc:` mentions (non-matching deliveries are filtered before enqueuing a run):
@@ -123,8 +123,8 @@ Call `ctx.agent` inside `run(ctx)` to run the headless Threadify Agent (requires
 | `.repo(target, opts?)` | Grant read-only access to an allowlisted repo (`"acme/payments"` or `"gitlab:acme/payments"`, optional `{ provider?, branch?, paths?, load? }`). Repeatable. |
 | `.doc(target, opts?)` | Grant read-only access to an allowlisted doc space/page (`"notion:space-ops"`, optional `{ provider?, spaceName?, pageId?, pageIds?, load? }`). Repeatable. |
 | `.context(...handles)` | Attach reusable `ctx.repo()`, `ctx.doc()`, or `ctx.rulebook()` handles (or arrays thereof) directly to the agent scope. |
-| `.limits(limits)` | Cap `{ maxRuntime?, maxTurns?, maxCostUsd? }` (`10s`–`1h`, `1`–`50`, `0`–`50`; defaults `3m`, `12`, `0.50`). |
-| `.run(instructions, opts?)` | Run and checkpoint the agent turn (`{ name }` sets the checkpoint name; defaults to `"agent"`, `"agent_2"`, ...). Returns `{ kind, summary, outcome?: "action_recommended" | "no_action", skill? }`. |
+| `.limits(limits)` | Cap `{ maxRuntime?, maxTurns?, maxCostUsd? }` (`10s`–`1h`, `1`–`50`, `> 0`–`50`; defaults `3m`, `12`, `0.50`). |
+| `.run(instructions, opts?)` | Run and checkpoint the agent turn (`{ name }` sets the checkpoint name; defaults to `"agent"`, `"agent_2"`, ...). Returns `{ kind, summary, outcome?: "no_action" | "action_recommended" | "decision_needed" | "blocked", skill?, actions?, details?, proposalCount?, proposals? }`. |
 
 Combine `ctx.agent` with `ctx.thread`, `ctx.input`, and checkpointed connector
 calls (`ctx.step` + `ctx.fused` / `ctx.connectors` / `ctx.http`) in one job:
@@ -333,9 +333,11 @@ threadify job graph
 
 A dry run simulates outbound calls by default. Point out that the `--live-*`
 flags call the real systems, and that `--publish` makes the job live. Suggest
-either only when the user asks. Remind the user to configure any secret the job
-reads, and to publish the job before a live rule triggers it: an unknown name is
-skipped, not retried.
+either only when the user asks. Remind the user to connect any required
+connector provider (**Settings → Engine & AI → Connector providers**) and pass
+`privateKeys` on `ctx.step(name, fn, { privateKeys })` for sensitive step
+context, and to publish the job before a live rule triggers it: an unknown name
+is skipped, not retried.
 
 Never claim that a job was tested, synced, or published without a confirming
 command or tool result.

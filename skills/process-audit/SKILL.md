@@ -52,8 +52,8 @@ the findings and chosen what to fix, unless they already asked for fixes.
   `processSummary` (`summary`, `translations`, `assumptions`, and approved
   `exceptions`) before treating an intentional exception as unexplained drift.
   Call `get_rulebook_results` to inspect thread outcome counts and live per-rule
-  `coverage` (`inactive_rulebook`, `unexercised`, `evaluated_ok`, `denied`,
-  `violated`, `error`, `pending_only`, `incomplete`) for the deployed version.
+  `coverage` (`INACTIVE_RULEBOOK`, `UNEXERCISED`, `EVALUATED_OK`, `DENIED`,
+  `VIOLATED`, `ERROR`, `PENDING_ONLY`, `INCOMPLETE`) for the deployed version.
   If local and synced rulebooks differ, report that first and say which one you
   audited against.
 - **Hosted jobs & flow topology:** inspect Engine-hosted `.job.ts`

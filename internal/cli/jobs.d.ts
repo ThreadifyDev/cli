@@ -412,7 +412,7 @@ declare module "@threadify/jobs" {
     readonly context?: DecisionContextInput;
     /** Optional model identifier override. */
     readonly model?: string;
-    /** Cache policy: `false` to disable, `true` for default, or a duration string / milliseconds. */
+    /** Cache policy: omit or `false` to disable, `true` for default (5m), or a duration string / milliseconds (max 24h). */
     readonly cache?: boolean | string | number;
     /** Decision timeout duration string (e.g. `"15s"`) or milliseconds. */
     readonly timeout?: string | number;
@@ -467,7 +467,7 @@ declare module "@threadify/jobs" {
     readonly maxRuntime?: string | number;
     /** Maximum model turns per run (default 12, range 1..50). */
     readonly maxTurns?: number;
-    /** Maximum cost budget in USD per run (default 0.50, range 0..50). */
+    /** Maximum cost budget in USD per run (default 0.50; must be > 0 and <= 50). */
     readonly maxCostUsd?: number;
   }
 

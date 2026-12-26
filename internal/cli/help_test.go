@@ -58,7 +58,13 @@ func TestSubcommandHelpShowsScopedUsage(t *testing.T) {
 	if strings.Contains(allHelp, "profile-types") {
 		t.Fatalf("help all must not mention removed profile-types command, got:\n%s", allHelp)
 	}
-	for _, want := range []string{"threadify profile init", "threadify profile sync", "threadify profiles create", "threadify profiles list", "threadify job init", "threadify job sync", "threadify job graph", "THREADIFY_API_KEY"} {
+	for _, want := range []string{
+		"threadify agent", "--doc PATH", "--auto",
+		"threadify rule summary", "--mock-decisions", "--redecide",
+		"threadify profile init", "threadify profile sync", "threadify profiles create", "threadify profiles list",
+		"threadify job init", "threadify job setup", "threadify job sync", "threadify job graph",
+		"THREADIFY_API_KEY",
+	} {
 		if !strings.Contains(allHelp, want) {
 			t.Fatalf("expected %q in help all, got:\n%s", want, allHelp)
 		}
@@ -81,7 +87,7 @@ func TestSubcommandHelpShowsScopedUsage(t *testing.T) {
 	if err := Run(context.Background(), []string{"help", "job"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatalf("help job failed: %v", err)
 	}
-	if got := out.String(); !strings.Contains(got, "threadify job test") || !strings.Contains(got, "--input JSON") {
+	if got := out.String(); !strings.Contains(got, "threadify job setup") || !strings.Contains(got, "threadify job test") || !strings.Contains(got, "--input JSON") {
 		t.Fatalf("help job should show job commands, got:\n%s", got)
 	}
 

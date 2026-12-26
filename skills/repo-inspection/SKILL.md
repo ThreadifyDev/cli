@@ -21,9 +21,10 @@ branches by default** unless narrowed by a team or job scope.
      connected and allowlisted for the organization.
    - If `connected: false` or `repos` is empty, tell the user clearly that no
      remote repositories are allowlisted yet and that an organization admin can
-     connect Fused under **Settings → Providers → Fused** and allowlist
-     repositories under **Connectors → Code** (in the UI sidebar, offer to
-     open `/u/connectors?tab=code` with `navigate_ui`).
+     connect Fused and allowlist repositories under **Settings → Engine & AI →
+     Connector providers → Fused** (and teams can select their scoped repos,
+     branches, and events under **Connectors → Code**; in the UI sidebar, offer
+     to open `/u/connectors?tab=code` with `navigate_ui`).
    - If multiple allowlisted repositories could match a vague request, ask the
      user which repository to inspect via `ask_question`.
 
@@ -53,8 +54,8 @@ branches by default** unless narrowed by a team or job scope.
    - Use `repo(action="read_file", path=..., startLine=..., endLine=...)` to
      inspect targeted line ranges (each call is capped at 200 lines; paginate
      with `startLine`/`endLine` only as needed).
-   - Use `repo(action="commits", limit=...)` and `repo(action="diff", sha=...,
-     base=...)` when investigating recent changes, regressions, or branch diffs.
+   - Use `repo(action="commits", limit=...)` and `repo(action="diff", base=...,
+     head=...)` (or `ref=...` for a single commit) when investigating recent changes, regressions, or branch diffs.
 
 4. **Frame findings through Threadify's business-workflow lens:**
    - On broad questions (e.g., *"what are the critical parts/paths?"*, *"what
@@ -72,8 +73,10 @@ branches by default** unless narrowed by a team or job scope.
    - Combine `repo` evidence with `rulebooks`, `threads`, or the matching skill
      (`process-audit`, `rulebook-design`, `profile-design`, `job-design`, `otel-guidance`, or
      `sdk-guidance`) when connecting code back to Threadify. For recurring or
-     push-triggered audits, load `job-design` and use
-     `ctx.agent.repo("owner/repo", { branch?, paths? }).run(...)` in a hosted job.
+     push-triggered audits, load `job-design` and create a reusable
+     `ctx.repo("owner/repo", { branch?, paths? })` handle (shared between a fast
+     `ctx.decide` gate and `ctx.agent.context(repo).run(...)`, or via
+     `ctx.agent.repo("owner/repo", { branch?, paths? }).run(...)`) in a hosted job.
    - Cite exact file paths, line ranges, branch names, and commit SHAs when
      reporting findings.
    - The embedded agent automatically summarizes connected file reads when

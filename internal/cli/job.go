@@ -18,6 +18,7 @@ import (
 const jobHelp = `Threadify hosted job commands
 
   threadify job init [name] [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT[:TARGET],...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job setup [--dir .] [--team <slug>] [--provider nango|fused] [--json]
   threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]

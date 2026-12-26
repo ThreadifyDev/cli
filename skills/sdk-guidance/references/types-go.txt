@@ -1,4 +1,4 @@
-// Generated from github.com/ThreadifyDev/go-sdk v0.10.0 by scripts/sync-sdk-types.sh.
+// Generated from github.com/ThreadifyDev/go-sdk v0.11.0 by scripts/sync-sdk-types.sh.
 // Public surface only. Do not edit by hand.
 
 package threadify // import "github.com/ThreadifyDev/go-sdk"

@@ -135,6 +135,8 @@ threadify agent --auto "Add threadify.step_name spans to orders.ts"
 | `--once` | `false` | Runs a single prompt (from positional arguments or piped stdin) and exits. |
 | `--yes`, `-y` | `false` | Applies valid proposed rulebooks and code changes without prompting. |
 | `--auto` | `false` | Runs one clear task non-interactively: implies `--once --yes` and disables `ask_question`. |
+| `--read-only` | `false` | Disables local file-edit, patch, and write tools (for CI checks, git hooks, or read-only audits). |
+| `--max-turns N` | — | Caps the maximum reasoning/tool turns for the CLI agent session. |
 | `--json` | `false` | Emits structured JSON output (only valid with `--once` or `--auto`). |
 
 Interactive slash commands: `/thoughts`, `/thinking`, `/changes` (`/patches`),
@@ -157,6 +159,7 @@ threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tie
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
 threadify rule sync [threadify/rulebooks] [--y] [--fail-on deprecated-imports]
+threadify rule summary refunds [--summary "..." | --file summary.json | --stdin | --remove] # View or update lightweight process summary
 threadify rule share refunds --teams billing,support [--yes]         # Share with specific teams (--private | --engine for admins)
 threadify rule deprecate refunds --message "Use refunds-v2" --date 2027-01-31
 threadify rule deprecate refunds --remove                            # Remove deprecation notice
@@ -211,12 +214,15 @@ Omit `--provider` for the existing HTTP starter. Omit the job name to refresh
 editor types only. `--provider=nango` skips Fused type discovery and preserves
 any existing Fused types. Scaffolding also works offline.
 
-## Coding-agent skill
+## Coding-agent skills
 
-Every binary embeds the portable, outcome-driven `threadify-cli` Agent Skill.
-It teaches an agent to turn business workflows into previewed and persisted
-rulebooks, define entity identity, create profiles, and verify the resulting
-Threadify resources. Install it for a supported coding agent at user scope:
+Every binary embeds the **11 modular canonical Threadify Agent Skills**
+(`cli-guidance`, `sdk-guidance`, `otel-guidance`, `rulebook-design`,
+`profile-design`, `job-design`, `connector-guidance`, `process-design`,
+`process-audit`, `repo-inspection`, `thread-analysis`). They teach coding agents
+to instrument workflows, author and test rulebooks, entity profiles, and hosted
+jobs, audit processes against live threads/code/docs, and verify results.
+Install them for a supported coding agent at user scope:
 
 ```sh
 threadify skills install --agent copilot
@@ -233,18 +239,18 @@ edits are preserved: installation stops if a different copy exists unless
 `--force` is supplied. The command lists each target path and whether it was
 installed, unchanged, or replaced (`--json` for the same as JSON).
 
-The native destinations are:
+The native destinations are (`<skill>` is each of the 11 skill names):
 
 | Agent | User scope | Project scope |
 | --- | --- | --- |
-| GitHub Copilot | `~/.copilot/skills/threadify-cli` | `.github/skills/threadify-cli` |
-| Claude Code | `~/.claude/skills/threadify-cli` | `.claude/skills/threadify-cli` |
-| Cursor | `~/.cursor/skills/threadify-cli` | `.cursor/skills/threadify-cli` |
-| OpenAI Codex | `$CODEX_HOME/skills/threadify-cli` or `~/.codex/skills/threadify-cli` | `.agents/skills/threadify-cli` |
+| GitHub Copilot | `~/.copilot/skills/<skill>` | `.github/skills/<skill>` |
+| Claude Code | `~/.claude/skills/<skill>` | `.claude/skills/<skill>` |
+| Cursor | `~/.cursor/skills/<skill>` | `.cursor/skills/<skill>` |
+| OpenAI Codex | `$CODEX_HOME/skills/<skill>` or `~/.codex/skills/<skill>` | `.agents/skills/<skill>` |
 
 General ChatGPT does not load local skill directories; use the `codex` target
 for OpenAI's coding agent. Release archives also contain the reviewable source
-at `skills/threadify-cli`. The skill contains no credentials and does not
+under `skills/<skill>`. The skills contain no credentials and do not
 configure an Engine by itself.
 
 ## Automation and configuration
@@ -317,6 +323,7 @@ threadify profile diff customers@1 customers@2                       # Compare t
 threadify profile test threadify/profiles/customers.profile.ts --range 30d --limit 5 [--show-sql]
 threadify profile sync threadify/profiles/customers.profile.ts       # Uploads a Draft version by default
 threadify profile publish customers --version 1                      # Promotes a version to Live
+threadify profile delete customers [--version N] --yes               # Delete a profile definition or version
 threadify profile sync threadify/profiles/customers.profile.ts --publish
 threadify profile sync [threadify/profiles] [--yes]                  # Syncs every changed profile in a folder after one preview
 ```
@@ -370,6 +377,7 @@ threadify threads add-refs --id THREAD_ID --refs '{"ticket_id":"T-123"}'
 threadify threads attach-rulebook --id THREAD_ID --rulebook eu-gdpr --reason "Billing country is DE"
 threadify threads close --id THREAD_ID --status completed
 threadify threads verify --id THREAD_ID
+threadify threads delete --id THREAD_ID --yes
 ```
 
 `--rulebook` and `--role` are optional for rulebook-free threads. Finding by ref
@@ -450,7 +458,7 @@ make test
 ```
 
 The CLI bundles TypeScript with embedded `esbuild` and reads the resulting
-JavaScript syntax tree with `tdewolff/parse`. Profiles, jobs and webhooks check
+JavaScript syntax tree with `tdewolff/parse`. Profiles and hosted jobs check
 restricted packages in esbuild's import records, including unused imports and
 dependencies of local helpers. Use `import type` or `export type` for declarations
 that should disappear during compilation.
@@ -494,10 +502,10 @@ python3 .github/scripts/build_cli.py --version 1.2.3 \
   --commit "$(git rev-parse HEAD)" --output /tmp/threadify-cli-release
 ```
 
-To run E2E locally, from an Engine checkout's `threadify-go/tests` directory:
+To run E2E locally, from an Engine checkout's `threadify-go` directory:
 
 ```sh
-THREADIFY_E2E_BINARY=/absolute/path/to/threadify-engine \
+THREADIFY_SMOKE_BINARY=/absolute/path/to/threadify-engine \
 THREADIFY_E2E_CLI_BINARY=/absolute/path/to/threadify \
-  go test ./e2e -run '^TestStandaloneWorkflows$/^management_cli$' -v -count=1
+  go test ./cmd/server -run '^TestStandaloneJobs$/^management_cli$' -v -count=1
 ```

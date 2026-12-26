@@ -13,7 +13,7 @@ export async function refundOrder(orderId: string, customerId: string, amountCen
       refs: { order_id: orderId, customer_id: customerId }, // Creation defaults only (string values)
       tags: ['billing'],
     });
-    ctx.addContext({ amount_cents: amountCents, reason });  // Rule inputs (no secrets/PII)
+    ctx.addContext({ amount_cents: amountCents, reason });  // Rule inputs; pass true as 2nd arg for private/PII fields ($tok:v1:)
     ctx.idempotencyKey(`refund:${orderId}`);                // Optional dedup key for retries
     if (amountCents > 50_000) {
       ctx.failed('Refund over $500 requires manager approval'); // Business rejection -> status="failed"
@@ -67,7 +67,7 @@ async def refund_order(conn: Connection, order_id: str, customer_id: str, amount
             "tags": ["billing"],
         },
     ) as ctx:
-        ctx.add_context({"amount_cents": amount_cents, "reason": reason})  # Rule inputs (no secrets/PII)
+        ctx.add_context({"amount_cents": amount_cents, "reason": reason})  # Rule inputs; pass private=True for private/PII fields ($tok:v1:)
         ctx.idempotency_key(f"refund:{order_id}")                          # Optional dedup key for retries
         if amount_cents > 50_000:
             ctx.failed("Refund over $500 requires manager approval")       # Business rejection -> status="failed"

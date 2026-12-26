@@ -46,7 +46,7 @@ For exact option fields or methods not shown in the capability recipes (subscrip
 - **Keep keys, refs, and context distinct:**
   - **Thread key** (`order:123`): identifies one run (team-scoped; use a signed invite token across teams).
   - **Refs** (`refs` / `addRefs`, string values only): links threads to entity IDs for lookup and entity profiles.
-  - **Context** (`addContext` / `add_context`): facts and inputs rules evaluate. Keep secrets and PII out of context and refs.
+  - **Context** (`addContext` / `add_context`): facts and inputs rules evaluate. Keep raw secrets out of context and refs; when a rule must inspect sensitive/PII context fields, mark them private (`ctx.addContext(data, true)` in JS, `step.AddPrivateContext(data)` / `step.AddContext(data, true)` in Go, `ctx.add_context(data, private=True)` in Python, or `privateKeys` on triggered-step checkpoints) so they are vaulted as `$tok:v1:` tokens before storage.
 - **Outcomes & retries:** normal returns default to `success` (including `false`/`False`); escaping exceptions and Go errors/panics report `error` automatically; call `ctx.failed(reason)` for business rejections. Use a stable idempotency key to deduplicate reports—never repeat a side effect just because reporting failed.
 - **Match instrumentation to every rulebook trigger and lifecycle:**
   - If the rulebook uses a `before: "step"` gate (`deny`), passive `conn.step` / `conn.Step` alone will **not** evaluate it (leaving `before` rules unexercised and backtests incomplete). Always call `thread.can("step")` / `thread.Can(ctx, "step")` before executing the gated action—or, if the codebase only reports passively without pre-flight gating, check ordering on `on: "step"` with `violate(...)` instead.

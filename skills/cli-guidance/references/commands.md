@@ -1,7 +1,7 @@
 # Threadify CLI fallback
 
 Download and verify a `threadify` (`threadify-cli`) release from the official
-CLI repository. It is installed separately from the `threadify` Engine server.
+CLI repository. It is installed separately from the `threadify-engine` server.
 
 ```sh
 threadify config set api-url https://threadify.example.com
@@ -16,9 +16,10 @@ command arguments.
 ## Code rulebooks (`@threadify/rules`)
 
 ```sh
+threadify rule init refunds                           # Scaffold threadify/rulebooks/refunds.rulebook.ts (offline)
 threadify rule setup                                  # Download .threadify/rules.d.ts, rulebook-jobs.d.ts & rulebook-profiles.d.ts
 threadify rule pull [name] [--version N]              # Pull rulebooks into threadify/rulebooks/
-threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --fail-on 'new-violations>0' --strict
+threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d [--mock-decisions mocks.json] [--redecide] --fail-on 'new-violations>0' --strict
 threadify rule test threadify/rulebooks/refunds.rulebook.ts --fail-on deprecated-imports
 threadify rule diff threadify/rulebooks/refunds.rulebook.ts
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts            # Uploads Draft (own team, or Default for admins)
@@ -39,7 +40,7 @@ Manage code, scheduled, event-triggered, and `ctx.agent` jobs with `threadify jo
 threadify job init refund_notify [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT[:TARGET],...] [--provider nango|fused] # Scaffold threadify/jobs/<name>.job.ts & install types
 threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
 threadify job pull [name] [--version N]               # Pull jobs into threadify/jobs/
-threadify job test threadify/jobs/refund_notify.job.ts [--event NAME] [--input JSON] [--mock-fused mocks.json]
+threadify job test threadify/jobs/refund_notify.job.ts [--event NAME] [--input JSON] [--mock-fused mocks.json] [--mock-decisions mocks.json]
 threadify job diff threadify/jobs/refund_notify.job.ts [--against N]
 threadify job sync threadify/jobs/refund_notify.job.ts [--team <slug>] [--publish]
 threadify job publish refund_notify --version 1
@@ -63,6 +64,7 @@ threadify profile sync threadify/profiles/customers.profile.ts               # U
 threadify profile sync threadify/profiles/customers.profile.ts --team growth # Admins: assign new profile definition to a team slug
 threadify profile sync threadify/profiles/customers.profile.ts --publish     # Uploads and promotes Live
 threadify profile publish customers --version 1                              # Promotes an existing Draft version to Live
+threadify profile delete customers [--version N] --yes                       # Delete profile definition or version
 threadify profile sync threadify/profiles --yes                              # Syncs every changed .profile.ts in the folder
 ```
 
@@ -72,7 +74,7 @@ threadify profile sync threadify/profiles --yes                              # S
 threadify teams list [--include-deleted] [--json]
 threadify api-keys list [--json]
 threadify api-keys roles [--json]
-threadify api-keys create "CI key" [--ttl 30d | --expires-in 90 | --expires-at YYYY-MM-DD] [--role ci_deployer --team <slug> | --service-account <id-or-name>] [--json]
+threadify api-keys create "CI key" [--ttl 30d | --expires-in 90 | --expires-at YYYY-MM-DD] [--role ci_deployer --team <slug> | --service-account <id-or-name> | --new-service-account] [--json]
 threadify api-keys revoke <id> [--yes] [--json]
 threadify rulebooks list
 threadify rulebooks get --id RULEBOOK_ID
@@ -80,14 +82,19 @@ threadify rulebooks versions --id RULEBOOK_ID
 threadify threads list --status active
 threadify threads get --id THREAD_ID
 threadify threads resolve --thread-key KEY
+threadify threads find --ref-value VAL [--ref-key KEY]
+threadify threads add-refs --id THREAD_ID --refs '{"order_id":"123"}'
 threadify threads attach-rulebook --id THREAD_ID --rulebook eu-gdpr --reason "Billing country is DE"
+threadify threads close --id THREAD_ID --status completed [--reason "..."]
+threadify threads verify --id THREAD_ID
 threadify threads delete --id THREAD_ID --yes
 threadify profiles create --type-id TYPE_ID --ref-value CUST-001 --name "Jane Doe"
 threadify profiles list --type customers
 threadify profiles get --type customers --ref-value CUST-001
 threadify profiles history --id PROFILE_ID
 threadify skills install --agent all [--project]
-threadify ai
+threadify agent [PROMPT] [--once] [--auto] [--read-only] [--max-turns N] [--doc PATH] [--skill PATH] [--json]
+threadify ai status | set [--enabled] [--base-url URL] [--model ID] [--decision-model ID | --clear-decision-model] | test | reset
 threadify otel install
 threadify-otel init
 threadify-otel init --service payments

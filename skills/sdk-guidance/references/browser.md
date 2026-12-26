@@ -4,7 +4,7 @@ Instrument browser flows with `@threadify/sdk/browser` using short-lived grants 
 
 ## Minting a grant and recording steps
 
-Have your backend authorize the user/order, mint a short-lived grant via the native SDK (`conn.createBrowserToken` / `thread.createBrowserToken` in Node, `conn.create_browser_token` in Python, or `conn.CreateBrowserToken` in Go), and return only `{ token, expires_at }` to the browser:
+Have your backend authorize the user/order, mint a short-lived grant via the native SDK (`conn.createBrowserToken` / `thread.createBrowserToken` / `Threadify.createBrowserToken` in Node, `conn.create_browser_token` / `thread.create_browser_token` / `Threadify.create_browser_token` in Python, or `conn.CreateBrowserToken` / `thread.CreateBrowserToken` / `threadify.CreateBrowserToken` in Go; allowed actions include `startThread`, `recordThreadEvent`, `can`, `waitFor`, `addRefs`, `attachRulebook`, `closeThread`, `threadEnd`), and return only `{ token, expires_at }` to the browser:
 
 ```ts
 // Backend route (Node / TypeScript)

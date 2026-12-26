@@ -13,9 +13,9 @@ user's Threadify data. Never infer live status or results from general knowledge
 1. Load [references/graphql.md](references/graphql.md) for the tool-selection table.
 2. Start with bounded aggregate tools before fetching individual threads:
    - Use `get_rulebook_results` to inspect rulebook thread counts, top violated
-     rules, recent violations, and live per-rule `coverage` (`inactive_rulebook`,
-     `unexercised`, `evaluated_ok`, `denied`, `violated`, `error`, `pending_only`,
-     `incomplete`) on the deployed version.
+     rules, recent violations, and live per-rule `coverage` (`INACTIVE_RULEBOOK`,
+     `UNEXERCISED`, `EVALUATED_OK`, `DENIED`, `VIOLATED`, `ERROR`, `PENDING_ONLY`,
+     `INCOMPLETE`) on the deployed version.
    - Use `compare_thread_cohorts` for full-population SQL comparisons across
      `groupByRef` (such as `channel`), exact `refs`, time windows
      (`compareSince`/`compareUntil`), or rulebook versions (`compareVersion`).

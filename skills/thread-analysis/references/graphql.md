@@ -13,7 +13,7 @@ that answers the question; never create or request a custom GraphQL document.
 | Inspect rulebook results & coverage | `get_rulebook_results` | `name`, optional `version`, `days` |
 | Compare thread cohorts | `compare_thread_cohorts` | Optional `rulebook`, `version`, `groupByRef`, `refs`, `since`/`until`, `compareSince`/`compareUntil`, `compareVersion`, `overdueAfterHours`, `maxGroups` |
 | Discover common/divergent paths | `get_rulebook_paths` | `selectors` (`rulebook`, `refs`, `step`, `tag`, `status`, `since`, `until`, `limit`) and optional `thresholds` |
-| Backtest a draft read-only | `backtest_rulebook_draft` | `source` (or `compiled`), `selectors`, optional `comparisonSelectors`, `overrides`, `againstVersion`, `privateKeys` |
+| Backtest a draft read-only | `backtest_rulebook_draft` | `source` (or `compiled`), `selectors`, optional `comparisonSelectors`, `overrides`, `againstVersion`, `privateKeys`, `mockDecisions`, `redecide` |
 | List recent job runs | `list_job_runs` | Optional `job`, `threadId`, `status`, `search`, `limit`, `offset` |
 | Inspect entity profiles | `entity_profiles` | Omit `type` for types; pass `type` to list; pass `type`, `refKey`, and optional `range` (`7d`, `30d`, `90d`, `all`) for detail |
 

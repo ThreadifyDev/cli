@@ -47,7 +47,7 @@ await thread.attach_rulebook("eu-gdpr", reason="Billing country is DE")
 
 # Join by same-team thread ID, or invite/join another team with a signed token.
 same_team = await conn.join(thread_id=thread_id)
-invite = await thread.invite_party(role="carrier", access_level=Threadify.FOR_PARTICIPANT)
+invite = await thread.invite_party(InviteOptions(role="carrier", access_level=Threadify.FOR_PARTICIPANT))
 partner_thread = await conn.join(token=invite.token)
 
 # Finish the thread: complete() -> "completed", close() -> "cancelled".
@@ -74,7 +74,7 @@ _, _ = thread.AttachRulebook(ctx, "eu-gdpr", "Billing country is DE")
 
 // Join by same-team thread ID, or invite/join another team with a signed token.
 sameTeam, err := conn.Join(ctx, threadify.WithJoinThreadID(threadID))
-invite, err := thread.InviteParty(ctx, &threadify.InviteOptions{Role: "carrier", AccessLevel: threadify.ForParticipant})
+invite, err := thread.InviteParty(ctx, threadify.InviteOptions{Role: "carrier", AccessLevel: threadify.ForParticipant})
 partnerThread, err := conn.Join(ctx, threadify.WithJoinToken(invite.Token))
 _, _, _ = sameTeam, invite, partnerThread
 
