@@ -34,12 +34,15 @@ threadify rule delete payments --yes                                    # Delete
 ## Hosted jobs (`@threadify/jobs`)
 
 ```sh
-threadify job init refund_notify [--on EVENT[:TARGET],...] [--provider nango|fused] # Scaffold threadify/jobs/refund_notify.job.ts & install types
+threadify job init refund_notify [--on EVENT[:TARGET],...] [--provider nango|fused] [--agent] # Scaffold threadify/jobs/refund_notify.job.ts & install types
 threadify job pull [name] [--version N]               # Pull jobs into threadify/jobs/
 threadify job test threadify/jobs/refund_notify.job.ts [--event NAME] [--input JSON] [--mock-fused mocks.json]
 threadify job diff threadify/jobs/refund_notify.job.ts [--against N]
 threadify job sync threadify/jobs/refund_notify.job.ts [--team <slug>] [--publish]
 threadify job publish refund_notify --version 1
+threadify job run refund_notify [--wait] [--json]     # Trigger a live code or agent job immediately
+threadify job pause refund_notify                     # Pause schedules & event triggers for a job
+threadify job resume refund_notify                    # Resume schedules & event triggers for a job
 threadify job runs [name] [--thread-id ID] [--status STATUS]
 threadify job graph [--rulebook <name>] [--include-drafts]
 ```
@@ -63,13 +66,6 @@ threadify profile sync threadify/profiles --yes                              # S
 
 ```sh
 threadify teams list [--include-deleted] [--json]
-threadify instructions list [--team <slug>] [--json]
-threadify instructions get <slug-or-id> [--team <slug>] [--json]
-threadify instructions create --name "Weekly drift audit" --skill process-audit --prompt "Check thread, rulebook, and code drift" --trigger manual [--rulebook NAME ...]
-threadify instructions create --name "Payments push check" --skill process-audit --prompt "Audit @repo:acme/payments against @doc:notion:ops" --trigger event --event code.push:acme/payments:main
-threadify instructions run <slug-or-id> [--wait] [--json]
-threadify instructions runs [slug-or-id] [--show-output] [--json]
-threadify instructions pause|resume|delete <slug-or-id> [--yes]
 threadify api-keys list [--json]
 threadify api-keys roles [--json]
 threadify api-keys create "CI key" [--ttl 30d | --expires-in 90 | --expires-at YYYY-MM-DD] [--role ci_deployer --team <slug> | --service-account <id-or-name>] [--json]

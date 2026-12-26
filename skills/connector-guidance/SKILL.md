@@ -84,7 +84,7 @@ External provider webhooks feed directly into live hosted jobs declaring `on: [.
 - **Fused** streams subscribed `<service>.<event>` deliveries over gRPC or signed HTTP (`POST /v1/webhooks/fused/<team-slug>`), with typed `JobEvents` generated into `.threadify/types/job-events.d.ts` from the App's OpenAPI webhooks.
 - **Nango** needs its webhook signing key saved in Threadify, and `/v1/webhooks/nango/<team-slug>` added to its **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256` and dispatches `nango.auth`, `nango.sync`, `nango.async_action`, and `nango.forward` directly to subscribed jobs. `ctx.input.payload` holds `providerConfigKey`, `connectionId` and, for forwarded events, the provider's `payload`.
 - **Code & Docs connectors** deliver `code.push`, `code.pr_opened`, `code.pr_merged`, `docs.page_updated`, and `docs.page_created`. Append `:<target>` to trigger only on a specific repo/branch or doc space/page (e.g. `"code.push:acme/payments:main"` or `"docs.page_updated:notion:ops:runbook-1"`).
-- **Internal Engine events** deliver `rule.violated`, `step.failed`, `thread.completed`, `thread.timeout`, and `instruction.completed` (also scopeable with `:<rulebook>`, `:<rulebook>:<step>`, or `:<instruction_slug>`).
+- **Internal Engine events** deliver `rule.violated`, `step.failed`, `thread.completed`, `thread.timeout`, `job.completed`, and `job.recovery_exhausted` (also scopeable with `:<rulebook>`, `:<rulebook>:<step>`, or `:<job_name>`).
 
 ```sh
 threadify job init okta-sso --on okta.user.activated    # scaffold inbound job & refresh event types

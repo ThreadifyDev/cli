@@ -385,22 +385,19 @@ threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help all
 ```
 
-### Team instructions
+### Agent jobs & job execution
 
-Manage and run team-scoped instructions (bounded headless investigations executed
-by the Engine's embedded agent):
+Code jobs (`run(ctx)`) and Agent jobs (`agent: { instructions, skill?, limits? }`) are authored and managed through the unified `threadify job` commands:
 
 ```sh
-threadify instructions list [--team <slug>] [--json]
-threadify instructions get <slug-or-id> [--team <slug>] [--json]
-threadify instructions create --name "Weekly drift audit" --skill process-audit \
-  --prompt "Check thread, rulebook, and job drift" --trigger schedule --cron "0 9 * * 1" --timezone UTC
-threadify instructions update <slug-or-id> [--prompt TEXT | --prompt-file PATH] [--enabled true|false]
-threadify instructions run <slug-or-id> [--team <slug>] [--wait] [--json]
-threadify instructions runs [slug-or-id] [--status STATUS] [--limit 20] [--offset 0] [--show-output] [--json]
-threadify instructions pause <slug-or-id> [--team <slug>] [--json]
-threadify instructions resume <slug-or-id> [--team <slug>] [--json]
-threadify instructions delete <slug-or-id> [--team <slug>] [--yes] [--json]
+threadify job init weekly_drift_audit --agent --skill process-audit --schedule "0 9 * * 1" \
+  --instructions "Check thread, rulebook, and code drift"
+threadify job list [--json]
+threadify job sync threadify/jobs/weekly_drift_audit.job.ts [--team <slug>] [--publish]
+threadify job run weekly_drift_audit [--input JSON] [--json]
+threadify job pause weekly_drift_audit [--json]
+threadify job resume weekly_drift_audit [--json]
+threadify job runs [name] [--status STATUS] [--limit 20] [--json]
 ```
 
 ### API keys

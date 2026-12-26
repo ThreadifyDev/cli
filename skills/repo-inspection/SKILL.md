@@ -1,17 +1,17 @@
 ---
 name: repo-inspection
-description: Inspect connected remote Git repositories (GitHub, GitLab, Bitbucket) read-only from Threadify Agent or UI chat without creating an Instruction. Use to list connected repositories, list or select branches, browse directory trees, search code, read files, and review recent commits or diffs.
+description: Inspect connected remote Git repositories (GitHub, GitLab, Bitbucket) read-only from Threadify Agent or UI chat without creating an agent Job. Use to list connected repositories, list or select branches, browse directory trees, search code, read files, and review recent commits or diffs.
 ---
 
 # Connected Repository Inspection
 
 Use this skill when the user wants to inspect, explain, search, or check branches
 and changes in an organization-connected Git repository directly in chat or CLI
-(outside a scheduled or event-driven Instruction).
+(outside a scheduled or event-driven agent Job).
 
 All connected repository access is **strictly read-only** and restricted to the
 organization's allowlisted repositories. Allowlisted repositories permit reading
-**all branches by default** unless a team or Instruction explicitly narrows branch
+**all branches by default** unless a team or Job `scope` explicitly narrows branch
 scope.
 
 ## Workflow
