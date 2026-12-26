@@ -15,10 +15,11 @@ const aiHelp = `Threadify AI gateway commands
 
   threadify ai status [--json]
   threadify ai set [--enabled true|false] [--base-url URL] [--model ID]
+                   [--decision-model ID | --clear-decision-model]
                    [--api-key KEY | --api-key-stdin | --clear-api-key]
                    [--ca-file PATH | --clear-ca]
                    [--cert-file PATH --key-file PATH | --clear-client-tls] [--json]
-  threadify ai test [--base-url URL] [--model ID]
+  threadify ai test [--base-url URL] [--model ID] [--decision-model ID]
                     [--api-key KEY | --api-key-stdin]
                     [--ca-file PATH] [--cert-file PATH --key-file PATH] [--json]
   threadify ai reset [--json]
@@ -41,19 +42,21 @@ func printRawJSON(out io.Writer, raw []byte) error {
 }
 
 type aiCommandFlags struct {
-	cf             clientFlags
-	jsonOut        bool
-	enabledStr     string
-	baseURL        string
-	model          string
-	apiKey         string
-	apiKeyStdin    bool
-	clearAPIKey    bool
-	caFile         string
-	clearCA        bool
-	certFile       string
-	keyFile        string
-	clearClientTLS bool
+	cf                 clientFlags
+	jsonOut            bool
+	enabledStr         string
+	baseURL            string
+	model              string
+	decisionModel      string
+	clearDecisionModel bool
+	apiKey             string
+	apiKeyStdin        bool
+	clearAPIKey        bool
+	caFile             string
+	clearCA            bool
+	certFile           string
+	keyFile            string
+	clearClientTLS     bool
 }
 
 func aiParseFlags(action string, args []string, stderr io.Writer) (aiCommandFlags, bool, error) {
@@ -65,6 +68,8 @@ func aiParseFlags(action string, args []string, stderr io.Writer) (aiCommandFlag
 	f.StringVar(&fl.enabledStr, "enabled", "", "enable or disable AI (true|false)")
 	f.StringVar(&fl.baseURL, "base-url", "", "AI model gateway base URL (e.g. https://ai-gateway.internal/v1)")
 	f.StringVar(&fl.model, "model", "", "model identifier served by the gateway")
+	f.StringVar(&fl.decisionModel, "decision-model", "", "decision model identifier for ctx.decide (POST /decisions)")
+	f.BoolVar(&fl.clearDecisionModel, "clear-decision-model", false, "clear stored decision model override")
 	f.StringVar(&fl.apiKey, "api-key", "", "optional gateway bearer API key")
 	f.BoolVar(&fl.apiKeyStdin, "api-key-stdin", false, "read optional gateway bearer API key from stdin")
 	f.BoolVar(&fl.clearAPIKey, "clear-api-key", false, "remove stored gateway bearer API key")
@@ -165,6 +170,9 @@ func aiBuildSettingsPayload(action string, fl aiCommandFlags, in io.Reader) (map
 	if trimmedModel := strings.TrimSpace(fl.model); trimmedModel != "" {
 		payload["model"] = trimmedModel
 	}
+	if err := aiApplyDecisionModelFlag(payload, fl); err != nil {
+		return nil, err
+	}
 	if err := aiApplyAPIKeyFlag(payload, fl, in); err != nil {
 		return nil, err
 	}
@@ -175,6 +183,21 @@ func aiBuildSettingsPayload(action string, fl aiCommandFlags, in io.Reader) (map
 		return nil, err
 	}
 	return payload, nil
+}
+
+func aiApplyDecisionModelFlag(payload map[string]any, fl aiCommandFlags) error {
+	trimmed := strings.TrimSpace(fl.decisionModel)
+	if trimmed != "" && fl.clearDecisionModel {
+		return fmt.Errorf("choose only one of --decision-model or --clear-decision-model")
+	}
+	if fl.clearDecisionModel {
+		payload["decision_model"] = ""
+		return nil
+	}
+	if trimmed != "" {
+		payload["decision_model"] = trimmed
+	}
+	return nil
 }
 
 func aiApplyGatewayFlags(payload map[string]any, action string, fl aiCommandFlags) {
@@ -296,14 +319,15 @@ func printAISettings(out io.Writer, raw []byte, jsonOut bool) error {
 		return printRawJSON(out, raw)
 	}
 	var s struct {
-		Enabled   bool   `json:"enabled"`
-		Source    string `json:"source"`
-		AgentMode string `json:"agent_mode"`
-		Auth      string `json:"auth"`
-		BaseURL   string `json:"base_url"`
-		Model     string `json:"model"`
-		HasAPIKey bool   `json:"has_api_key"`
-		TLS       struct {
+		Enabled       bool   `json:"enabled"`
+		Source        string `json:"source"`
+		AgentMode     string `json:"agent_mode"`
+		Auth          string `json:"auth"`
+		BaseURL       string `json:"base_url"`
+		Model         string `json:"model"`
+		DecisionModel string `json:"decision_model"`
+		HasAPIKey     bool   `json:"has_api_key"`
+		TLS           struct {
 			HasCACert      bool `json:"has_ca_cert"`
 			MTLSConfigured bool `json:"mtls_configured"`
 		} `json:"tls"`
@@ -323,6 +347,7 @@ func printAISettings(out io.Writer, raw []byte, jsonOut bool) error {
 	writeTable(out, nil, [][]string{
 		{"  Gateway", aiDefaultText(s.BaseURL, "not set")},
 		{"  Model", aiDefaultText(s.Model, "not set")},
+		{"  Decision model", aiDefaultText(s.DecisionModel, "not set")},
 		{"  Auth", s.Auth + ", " + key},
 		{"  Agent mode", orDash(s.AgentMode)},
 		{"  TLS", aiFormatTLS(s.TLS.HasCACert, s.TLS.MTLSConfigured)},

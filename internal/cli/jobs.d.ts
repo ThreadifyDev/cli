@@ -220,10 +220,15 @@ declare module "@threadify/jobs" {
     readonly data: T;
   }
 
+  export type JobRepoLoadMode = "auto" | "diff" | "excerpt" | "summary";
+
+  export type JobDocLoadMode = "auto" | "excerpt" | "summary";
+
   export interface JobAgentRepoOptions {
     readonly provider?: "github" | "gitlab" | "bitbucket" | (string & {});
     readonly branch?: string;
     readonly paths?: readonly string[];
+    readonly load?: JobRepoLoadMode;
   }
 
   export interface JobAgentDocOptions {
@@ -231,6 +236,223 @@ declare module "@threadify/jobs" {
     readonly spaceName?: string;
     readonly pageId?: string;
     readonly pageIds?: readonly string[];
+    readonly load?: JobDocLoadMode;
+  }
+
+  export type JobRepoOptions = JobAgentRepoOptions;
+  export type JobDocOptions = JobAgentDocOptions;
+
+  /** First-class code repository handle created by `ctx.repo(...)`. Pass to `ctx.agent.context(...)`, `ctx.decide({ context })`, or call bound read methods inside `ctx.step(...)`. */
+  export interface JobRepoHandle {
+    readonly __threadifyRef: "repo";
+    readonly provider: string;
+    readonly repo: string;
+    readonly branch: string;
+    readonly paths: readonly string[];
+    readonly load: JobRepoLoadMode;
+    readFile<T = Json>(path: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    diff<T = Json>(opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    search<T = Json>(query: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    commits<T = Json>(opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    tree<T = Json>(path?: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    branches<T = Json>(): Promise<JobCategoryConnectorResponse<T>>;
+    call<T = Json>(action: string, input?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+  }
+
+  /** First-class documentation handle created by `ctx.doc(...)`. Pass to `ctx.agent.context(...)`, `ctx.decide({ context })`, or call bound read methods inside `ctx.step(...)`. */
+  export interface JobDocHandle {
+    readonly __threadifyRef: "doc";
+    readonly provider: string;
+    readonly spaceId: string;
+    readonly spaceName: string;
+    readonly pageId: string;
+    readonly pageIds: readonly string[];
+    readonly load: JobDocLoadMode;
+    read<T = Json>(pageId?: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    pages<T = Json>(opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    search<T = Json>(query: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    revisions<T = Json>(pageId?: string, opts?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+    call<T = Json>(action: string, input?: Record<string, unknown>): Promise<JobCategoryConnectorResponse<T>>;
+  }
+
+  /** First-class rulebook handle created by `ctx.rulebook(name)`. Pass to `ctx.agent.context(...)` or `ctx.decide({ context })`. */
+  export interface JobRulebookHandle {
+    readonly __threadifyRef: "rulebook";
+    readonly name: string;
+  }
+
+  export type JobContextHandle = JobRepoHandle | JobDocHandle | JobRulebookHandle;
+
+  export type DecisionChoiceOption<K extends string = string> =
+    | K
+    | {
+        readonly key: K;
+        readonly label?: string;
+        readonly description?: string;
+      };
+
+  export type ChoiceKey<T> =
+    T extends string
+      ? T
+      : T extends { readonly key: infer K extends string }
+        ? K
+        : string;
+
+  export type YesNoQuestion = {
+    readonly kind: "yes_no";
+    readonly prompt: string;
+    /** Probability threshold for `yes === true` (default 0.5, range [0, 1]). */
+    readonly threshold?: number;
+    /** Optional `[low, high]` band where `uncertain === true` (0 <= low <= high <= 1). */
+    readonly uncertainBand?: readonly [number, number];
+  };
+
+  export type ChoiceQuestion<C extends readonly DecisionChoiceOption[] = readonly DecisionChoiceOption[]> = {
+    readonly kind: "choice";
+    readonly prompt: string;
+    readonly choices: C;
+    /** Minimum winning probability before marking `uncertain: true` (default 0.5, range [0, 1]). */
+    readonly minConfidence?: number;
+    /** Alias for `minConfidence` (range [0, 1]). */
+    readonly threshold?: number;
+    /** Minimum `top1 - top2` probability margin before marking `uncertain: true` (default 0.15, range [0, 1]). */
+    readonly minMargin?: number;
+  };
+
+  export type ScoreQuestion = {
+    readonly kind: "score";
+    readonly prompt: string;
+    readonly min: number;
+    readonly max: number;
+    readonly step?: number;
+    readonly anchors?: Readonly<Record<string, string>>;
+    readonly maxStdDev?: number;
+  };
+
+  export type DecisionQuestion = YesNoQuestion | ChoiceQuestion | ScoreQuestion;
+
+  export type YesNoAnswer = {
+    readonly kind: "yes_no";
+    readonly yes: boolean;
+    readonly p: number;
+    readonly uncertain: boolean;
+  };
+
+  export type ChoiceAnswer<K extends string = string> = {
+    readonly kind: "choice";
+    readonly value: K;
+    readonly confidence: number;
+    readonly probs: { readonly [P in K]: number };
+    readonly margin: number;
+    readonly uncertain: boolean;
+  };
+
+  export type ScoreAnswer = {
+    readonly kind: "score";
+    readonly value: number;
+    readonly expected: number;
+    readonly stdDev: number;
+    readonly distribution: { readonly [bucket: string]: number };
+    readonly uncertain: boolean;
+  };
+
+  export type DecisionAnswer = YesNoAnswer | ChoiceAnswer | ScoreAnswer;
+
+  export type DecisionMeta = {
+    readonly model: string;
+    readonly cached: boolean;
+    readonly unavailable: boolean;
+    readonly questionHash: string;
+    readonly inputHash: string;
+    readonly durationMs: number;
+  };
+
+  export type AnswerForQuestion<Q> =
+    Q extends { readonly kind: "yes_no" }
+      ? YesNoAnswer
+      : Q extends { readonly kind: "choice"; readonly choices: infer C extends readonly DecisionChoiceOption[] }
+        ? ChoiceAnswer<ChoiceKey<C[number]>>
+        : Q extends { readonly kind: "score" }
+          ? ScoreAnswer
+          : DecisionAnswer;
+
+  export type DecisionBatchResult<Q extends Record<string, DecisionQuestion>> = {
+    readonly [K in keyof Q]: AnswerForQuestion<Q[K]>;
+  } & {
+    readonly $meta: DecisionMeta;
+  };
+
+  export type DecisionThreadContextOptions = {
+    readonly steps?: "all" | number | readonly string[];
+    readonly includeDenials?: boolean;
+    readonly includeRefs?: boolean;
+  };
+
+  export type DecisionContextObject = {
+    readonly thread?: boolean | DecisionThreadContextOptions;
+    readonly parent?: boolean;
+    readonly rulebooks?: boolean | readonly (string | JobRulebookHandle)[];
+    readonly repos?: readonly JobRepoHandle[];
+    readonly docs?: readonly JobDocHandle[];
+    readonly knowledge?: boolean;
+  };
+
+  export type DecisionContextItem = JobContextHandle | ThreadSnapshot;
+
+  export type DecisionContextInput = readonly DecisionContextItem[] | DecisionContextObject;
+
+  export type DecisionOnUnavailable = "retry" | "fail" | "uncertain";
+
+  export type DecisionCommonOptions = {
+    /** Optional checkpoint step name recorded in `job_run_steps` (defaults to `"decide"`, `"decide_2"`, ...). */
+    readonly name?: string;
+    /** Structured JSON evidence/data provided to the decision call. */
+    readonly input?: Json;
+    /** Context handles (`[repo, doc, rulebook, ctx.thread]`) or fine-grained context options. */
+    readonly context?: DecisionContextInput;
+    /** Optional model identifier override. */
+    readonly model?: string;
+    /** Cache policy: `false` to disable, `true` for default, or a duration string / milliseconds. */
+    readonly cache?: boolean | string | number;
+    /** Decision timeout duration string (e.g. `"15s"`) or milliseconds. */
+    readonly timeout?: string | number;
+    /** Behavior when the decision model is unavailable (default `"retry"`). */
+    readonly onUnavailable?: DecisionOnUnavailable;
+  };
+
+  export type DecisionBatchSpec<Q extends Record<string, DecisionQuestion>> = DecisionCommonOptions & {
+    readonly questions: Q;
+  };
+
+  export type DecisionYesNoOptions = DecisionCommonOptions & {
+    readonly threshold?: number;
+    readonly uncertainBand?: readonly [number, number];
+  };
+
+  export type DecisionChooseOptions = DecisionCommonOptions & {
+    readonly minConfidence?: number;
+    readonly threshold?: number;
+    readonly minMargin?: number;
+  };
+
+  export type DecisionScoreOptions = DecisionCommonOptions & {
+    readonly min: number;
+    readonly max: number;
+    readonly step?: number;
+    readonly anchors?: Readonly<Record<string, string>>;
+    readonly maxStdDev?: number;
+  };
+
+  /** Callable calibrated decision client exposed at `ctx.decide`, with `.yesNo`, `.choose`, and `.score` shorthands. */
+  export interface JobDecide {
+    <const Q extends Record<string, DecisionQuestion>>(spec: DecisionBatchSpec<Q>): Promise<DecisionBatchResult<Q>>;
+    yesNo(prompt: string, opts?: DecisionYesNoOptions): Promise<YesNoAnswer & { readonly $meta: DecisionMeta }>;
+    choose<const C extends readonly DecisionChoiceOption[]>(
+      prompt: string,
+      choices: C,
+      opts?: DecisionChooseOptions
+    ): Promise<ChoiceAnswer<ChoiceKey<C[number]>> & { readonly $meta: DecisionMeta }>;
+    score(prompt: string, opts: DecisionScoreOptions): Promise<ScoreAnswer & { readonly $meta: DecisionMeta }>;
   }
 
   export type JobSchedule =
@@ -280,6 +502,8 @@ declare module "@threadify/jobs" {
     repo(target: string, opts?: JobAgentRepoOptions): JobAgentBuilder;
     /** Scope read-only documentation access (`"notion:space-ops"` or with `{ spaceName?, pageIds? }`). */
     doc(target: string, opts?: JobAgentDocOptions): JobAgentBuilder;
+    /** Attach one or more `ctx.repo()`, `ctx.doc()`, or `ctx.rulebook()` handles (or arrays thereof). */
+    context(...items: readonly (JobContextHandle | readonly JobContextHandle[])[]): JobAgentBuilder;
     /** Override runtime, turn, and USD cost limits for this agent call. */
     limits(limits: AgentJobLimits): JobAgentBuilder;
     /** Execute and checkpoint the headless agent call in `job_run_steps`. */
@@ -293,6 +517,14 @@ declare module "@threadify/jobs" {
     readonly input: Readonly<Record<string, Json>>;
     readonly trigger: JobTriggerInfo;
     readonly thread: ThreadSnapshot;
+    /** Create a frozen code repository handle for bound `ctx.code` calls, `ctx.agent.context(...)`, and `ctx.decide(...)`. */
+    repo(target: string, opts?: JobRepoOptions): JobRepoHandle;
+    /** Create a frozen documentation handle for bound `ctx.docs` calls, `ctx.agent.context(...)`, and `ctx.decide(...)`. */
+    doc(target: string, opts?: JobDocOptions): JobDocHandle;
+    /** Create a frozen rulebook handle for `ctx.agent.context(...)` and `ctx.decide(...)`. */
+    rulebook(name: string): JobRulebookHandle;
+    /** Calibrated structured decision client (auto-checkpointed via `ctx.step`). */
+    readonly decide: JobDecide;
     /** Immutable fluent builder for checkpointed headless Threadify Agent runs. */
     readonly agent: JobAgentBuilder;
     /** Built-in knowledge freshness check used by the team's scheduled `check-knowledge-revisions` job. */

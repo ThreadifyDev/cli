@@ -2018,7 +2018,7 @@ func draftBacktestSelectors(args map[string]any, rbName, since string) (map[stri
 	return selectors, nil
 }
 
-func (s *repoSandbox) buildBacktestInput(compiled compiledRulebook, selectors map[string]any) map[string]any {
+func (s *repoSandbox) buildBacktestInput(compiled compiledRulebook, selectors map[string]any, args map[string]any) map[string]any {
 	input := map[string]any{
 		"compiled":  compiled.Compiled,
 		"source":    compiled.Source,
@@ -2027,7 +2027,22 @@ func (s *repoSandbox) buildBacktestInput(compiled compiledRulebook, selectors ma
 	if overrides := s.localRulebookOverrides(compiled.Imports); len(overrides) > 0 {
 		input["overrides"] = overrides
 	}
+	if mocks := extractArgMap(args, "mock_decisions", "mockDecisions"); len(mocks) > 0 {
+		input["mockDecisions"] = mocks
+	}
+	if redecide, ok := args["redecide"].(bool); ok && redecide {
+		input["redecide"] = true
+	}
 	return input
+}
+
+func extractArgMap(args map[string]any, keys ...string) map[string]any {
+	for _, k := range keys {
+		if m, ok := args[k].(map[string]any); ok && len(m) > 0 {
+			return m
+		}
+	}
+	return nil
 }
 
 func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string]any) map[string]any {
@@ -2075,7 +2090,7 @@ func (s *repoSandbox) toolTestRulebookDraft(ctx context.Context, args map[string
 		}
 	}
 
-	resp, err := s.client.rulebookTest(ctx, s.buildBacktestInput(compiled, selectors))
+	resp, err := s.client.rulebookTest(ctx, s.buildBacktestInput(compiled, selectors, args))
 	if err != nil {
 		ui.PrintLocalTool("test", rbFile+" (compiled, backtest skipped)", true)
 		return backtestSkippedResult(rbName, rules, compiled.Warnings, redact(err.Error(), s.client.key))

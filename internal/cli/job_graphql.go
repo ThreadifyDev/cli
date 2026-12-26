@@ -134,17 +134,52 @@ type jobTestFusedCallDTO struct {
 	Error          string `json:"error,omitempty"`
 }
 
+type jobTestResolvedSourceDTO struct {
+	Kind        string   `json:"kind"`
+	Target      string   `json:"target"`
+	Provider    string   `json:"provider,omitempty"`
+	Load        string   `json:"load,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	PageIDs     []string `json:"pageIds,omitempty"`
+	Ref         string   `json:"ref,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
+	ContentHash string   `json:"contentHash,omitempty"`
+	ByteSize    int      `json:"byteSize,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	Simulated   bool     `json:"simulated,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+type jobTestDecisionCallDTO struct {
+	StepName        string                     `json:"stepName,omitempty"`
+	Name            string                     `json:"name,omitempty"`
+	QuestionKeys    []string                   `json:"questionKeys,omitempty"`
+	QuestionHash    string                     `json:"questionHash,omitempty"`
+	InputHash       string                     `json:"inputHash,omitempty"`
+	Model           string                     `json:"model,omitempty"`
+	Cached          bool                       `json:"cached,omitempty"`
+	Unavailable     bool                       `json:"unavailable,omitempty"`
+	DryRun          bool                       `json:"dryRun,omitempty"`
+	Mocked          bool                       `json:"mocked,omitempty"`
+	Output          json.RawMessage            `json:"output,omitempty"`
+	ResolvedSources []jobTestResolvedSourceDTO `json:"resolvedSources,omitempty"`
+	Error           string                     `json:"error,omitempty"`
+	DurationMs      int64                      `json:"durationMs"`
+}
+
 type jobTestRespDTO struct {
-	Job              string                `json:"job"`
-	DeclaredTriggers []string              `json:"declaredTriggers,omitempty"`
-	DeclaredSteps    []string              `json:"declaredSteps"`
-	DeclaredFusedOps []string              `json:"declaredFusedOps,omitempty"`
-	Steps            []jobTestStepDTO      `json:"steps"`
-	HTTPCalls        []jobTestHTTPCallDTO  `json:"httpCalls"`
-	FusedCalls       []jobTestFusedCallDTO `json:"fusedCalls"`
-	ExtractedRefs    map[string]string     `json:"extractedRefs,omitempty"`
-	DurationMs       int64                 `json:"durationMs"`
-	Error            string                `json:"error,omitempty"`
+	Job              string                     `json:"job"`
+	DeclaredTriggers []string                   `json:"declaredTriggers,omitempty"`
+	DeclaredSteps    []string                   `json:"declaredSteps"`
+	DeclaredFusedOps []string                   `json:"declaredFusedOps,omitempty"`
+	Steps            []jobTestStepDTO           `json:"steps"`
+	HTTPCalls        []jobTestHTTPCallDTO       `json:"httpCalls"`
+	FusedCalls       []jobTestFusedCallDTO      `json:"fusedCalls"`
+	DecisionCalls    []jobTestDecisionCallDTO   `json:"decisionCalls,omitempty"`
+	ResolvedSources  []jobTestResolvedSourceDTO `json:"resolvedSources,omitempty"`
+	ExtractedRefs    map[string]string          `json:"extractedRefs,omitempty"`
+	DurationMs       int64                      `json:"durationMs"`
+	Error            string                     `json:"error,omitempty"`
 }
 
 type jobRunStepDTO struct {

@@ -153,7 +153,7 @@ threadify rule setup                                  # Refresh editor types (op
 threadify rule pull [name] [--version N]              # Pull rulebook(s) into threadify/rulebooks/ and update lockfile
 threadify rule diff threadify/rulebooks/refunds.rulebook.ts [--against N]
 threadify rule diff refunds@1 refunds@2               # Compare two remote versions
-threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --fail-on 'new-violations>0' --fail-on deprecated-imports --strict
+threadify rule test threadify/rulebooks/refunds.rulebook.ts --since 7d --ref tier=enterprise --mock-decisions mocks.json --fail-on 'new-violations>0' --fail-on deprecated-imports --strict
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts          # Uploads a Draft version by default
 threadify rule sync threadify/rulebooks/refunds.rulebook.ts --publish # Promotes straight to Live (prompts on shared reach)
 threadify rule sync [threadify/rulebooks] [--y] [--fail-on deprecated-imports]
@@ -393,6 +393,7 @@ Manage code, scheduled, event-triggered, and `ctx.agent` jobs with `threadify jo
 threadify job init weekly_drift_audit --agent --skill process-audit --schedule "0 9 * * 1" \
   --instructions "Check thread, rulebook, and code drift"
 threadify job list [--json]
+threadify job test threadify/jobs/weekly_drift_audit.job.ts [--mock-decisions mocks.json] [--json]
 threadify job sync threadify/jobs/weekly_drift_audit.job.ts [--team <slug>] [--publish]
 threadify job run weekly_drift_audit [--input JSON] [--json]
 threadify job pause weekly_drift_audit [--json]

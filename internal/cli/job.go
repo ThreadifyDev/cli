@@ -21,7 +21,7 @@ const jobHelp = `Threadify hosted job commands
   threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
-  threadify job test <file> [--event NAME] [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--json]
+  threadify job test <file> [--event NAME] [--input JSON] [--thread-id ID] [--rulebook NAME] [--rule NAME] [--step NAME] [--mock-http JSON] [--live-http] [--mock-fused <json-file-or-json>] [--live-fused] [--mock-decisions <json-file-or-json>] [--json]
   threadify job sync [file | folder] [--team <slug>] [--publish] [--yes] [--force] [--json]
   threadify job publish <name> --version N [--json]
   threadify job run <name> [--input JSON] [--json]
@@ -71,6 +71,7 @@ type jobCmdFlags struct {
 	liveHTTP      bool
 	mockFused     string
 	liveFused     bool
+	mockDecisions string
 	status        string
 	limit         int
 	offset        int
@@ -165,6 +166,7 @@ func jobRegisterFlags(f *flag.FlagSet, fl *jobCmdFlags) {
 	f.BoolVar(&fl.liveHTTP, "live-http", false, "allow real outbound HTTP during dry-run test")
 	f.StringVar(&fl.mockFused, "mock-fused", "", "mock Fused operation responses JSON file path or JSON map")
 	f.BoolVar(&fl.liveFused, "live-fused", false, "allow real outbound Fused calls during dry-run test")
+	f.StringVar(&fl.mockDecisions, "mock-decisions", "", "mock ctx.decide responses JSON file path or JSON map")
 	f.StringVar(&fl.status, "status", "", "filter runs by status (queued|running|completed|failed)")
 	f.IntVar(&fl.limit, "limit", 50, "maximum items to return")
 	f.IntVar(&fl.offset, "offset", 0, "pagination offset for job list")
@@ -417,17 +419,18 @@ func (c client) jobRunTestAction(ctx context.Context, env jobActionEnv) error {
 	}
 	autoJobSetup(ctx, &c, filepath.Dir(env.pos[0]), env.stderr)
 	return c.runJobTest(ctx, env.pos[0], jobTestOpts{
-		ThreadID:  env.fl.threadID,
-		InputJSON: env.fl.inputJSON,
-		Rulebook:  env.fl.rulebook,
-		Rule:      env.fl.rule,
-		Event:     env.fl.event,
-		StepName:  env.fl.stepName,
-		MockHTTP:  env.fl.mockHTTP,
-		LiveHTTP:  env.fl.liveHTTP,
-		MockFused: env.fl.mockFused,
-		LiveFused: env.fl.liveFused,
-		JSONOut:   env.fl.jsonOut,
+		ThreadID:      env.fl.threadID,
+		InputJSON:     env.fl.inputJSON,
+		Rulebook:      env.fl.rulebook,
+		Rule:          env.fl.rule,
+		Event:         env.fl.event,
+		StepName:      env.fl.stepName,
+		MockHTTP:      env.fl.mockHTTP,
+		LiveHTTP:      env.fl.liveHTTP,
+		MockFused:     env.fl.mockFused,
+		LiveFused:     env.fl.liveFused,
+		MockDecisions: env.fl.mockDecisions,
+		JSONOut:       env.fl.jsonOut,
 	}, env.out)
 }
 
@@ -725,17 +728,18 @@ func jobWriteDiffOutput(spec jobDiffSpec, jsonOut bool, out io.Writer) error {
 }
 
 type jobTestOpts struct {
-	ThreadID  string
-	InputJSON string
-	Rulebook  string
-	Rule      string
-	Event     string
-	StepName  string
-	MockHTTP  string
-	LiveHTTP  bool
-	MockFused string
-	LiveFused bool
-	JSONOut   bool
+	ThreadID      string
+	InputJSON     string
+	Rulebook      string
+	Rule          string
+	Event         string
+	StepName      string
+	MockHTTP      string
+	LiveHTTP      bool
+	MockFused     string
+	LiveFused     bool
+	MockDecisions string
+	JSONOut       bool
 }
 
 func (c client) runJobTest(ctx context.Context, filePath string, opts jobTestOpts, out io.Writer) error {
@@ -751,11 +755,15 @@ func (c client) runJobTest(ctx context.Context, filePath string, opts jobTestOpt
 	if err != nil {
 		return err
 	}
-	mockFusedMap, err := jobParseMockFused(opts.MockFused)
+	mockFusedMap, err := parseJSONFileOrMap(opts.MockFused, "--mock-fused")
 	if err != nil {
 		return err
 	}
-	req := jobBuildTestRequest(compiled, opts, inputMap, mockMap, mockFusedMap)
+	mockDecisionsMap, err := parseJSONFileOrMap(opts.MockDecisions, "--mock-decisions")
+	if err != nil {
+		return err
+	}
+	req := jobBuildTestRequest(compiled, opts, inputMap, mockMap, mockFusedMap, mockDecisionsMap)
 	resp, err := c.jobTest(ctx, req)
 	if err != nil {
 		return err
@@ -778,41 +786,41 @@ func jobParseOptionalJSONMap(raw, flagName string) (map[string]any, error) {
 	return parsed, nil
 }
 
-func jobParseMockFused(raw string) (map[string]any, error) {
+func parseJSONFileOrMap(raw, flagName string) (map[string]any, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "{}" {
 		return nil, nil
 	}
-	fusedBytes, err := jobReadMockFusedBytes(trimmed)
+	data, err := readJSONFileOrInline(trimmed, flagName)
 	if err != nil {
 		return nil, err
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(fusedBytes, &parsed); err != nil {
-		return nil, fmt.Errorf("invalid --mock-fused JSON: %w", err)
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid %s JSON: %w", flagName, err)
 	}
 	return parsed, nil
 }
 
-func jobReadMockFusedBytes(rawMockFused string) ([]byte, error) {
-	if strings.HasPrefix(rawMockFused, "@") {
-		fBytes, err := os.ReadFile(strings.TrimPrefix(rawMockFused, "@"))
+func readJSONFileOrInline(trimmed, flagName string) ([]byte, error) {
+	if strings.HasPrefix(trimmed, "@") {
+		fBytes, err := os.ReadFile(strings.TrimPrefix(trimmed, "@"))
 		if err != nil {
-			return nil, fmt.Errorf("read --mock-fused file: %w", err)
+			return nil, fmt.Errorf("read %s file: %w", flagName, err)
 		}
 		return fBytes, nil
 	}
-	if !strings.HasPrefix(rawMockFused, "{") {
-		fBytes, err := os.ReadFile(rawMockFused)
+	if !strings.HasPrefix(trimmed, "{") {
+		fBytes, err := os.ReadFile(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("read --mock-fused file %q: %w", rawMockFused, err)
+			return nil, fmt.Errorf("read %s file %q: %w", flagName, trimmed, err)
 		}
 		return fBytes, nil
 	}
-	return []byte(rawMockFused), nil
+	return []byte(trimmed), nil
 }
 
-func jobBuildTestRequest(compiled compiledJob, opts jobTestOpts, inputMap, mockMap, mockFusedMap map[string]any) map[string]any {
+func jobBuildTestRequest(compiled compiledJob, opts jobTestOpts, inputMap, mockMap, mockFusedMap, mockDecisionsMap map[string]any) map[string]any {
 	req := map[string]any{
 		"compiled":  compiled.Compiled,
 		"source":    compiled.Source,
@@ -834,16 +842,23 @@ func jobBuildTestRequest(compiled compiledJob, opts jobTestOpts, inputMap, mockM
 	if opts.StepName != "" {
 		req["stepName"] = opts.StepName
 	}
+	jobApplyTestMaps(req, inputMap, mockMap, mockFusedMap, mockDecisionsMap)
+	return req
+}
+
+func jobApplyTestMaps(req, inputMap, mockHTTP, mockFused, mockDecisions map[string]any) {
 	if len(inputMap) > 0 {
 		req["input"] = inputMap
 	}
-	if len(mockMap) > 0 {
-		req["mockHttp"] = mockMap
+	if len(mockHTTP) > 0 {
+		req["mockHttp"] = mockHTTP
 	}
-	if len(mockFusedMap) > 0 {
-		req["mockFused"] = mockFusedMap
+	if len(mockFused) > 0 {
+		req["mockFused"] = mockFused
 	}
-	return req
+	if len(mockDecisions) > 0 {
+		req["mockDecisions"] = mockDecisions
+	}
 }
 
 func jobWriteTestJSON(resp jobTestRespDTO, out io.Writer) error {
@@ -868,6 +883,8 @@ func jobWriteTestSummary(resp jobTestRespDTO, out io.Writer) error {
 	jobPrintTestSteps(resp, out)
 	jobPrintTestHTTPCalls(resp, out)
 	jobPrintTestFusedCalls(resp, out)
+	jobPrintTestDecisionCalls(resp, out)
+	jobPrintTestResolvedSources(resp, out)
 	jobPrintTestExtractedRefs(resp, out)
 	if resp.Error != "" {
 		return errors.New(resp.Error)
@@ -883,6 +900,72 @@ func jobTestCallMode(mocked, simulated bool) string {
 		return "simulated"
 	}
 	return "live"
+}
+
+func jobDecisionCallMode(call jobTestDecisionCallDTO) string {
+	switch {
+	case call.Mocked:
+		return "mocked"
+	case call.Unavailable:
+		return "unavailable"
+	case call.Cached:
+		return "cached"
+	case call.DryRun:
+		return "simulated"
+	}
+	return "live"
+}
+
+func jobPrintTestDecisionCalls(resp jobTestRespDTO, out io.Writer) {
+	if len(resp.DecisionCalls) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "  Decision calls")
+	rows := make([][]string, 0, len(resp.DecisionCalls))
+	for _, call := range resp.DecisionCalls {
+		label := firstNonEmpty(call.Name, "decide")
+		keys := "-"
+		if len(call.QuestionKeys) > 0 {
+			keys = strings.Join(call.QuestionKeys, ",")
+		}
+		detail := ""
+		if call.StepName != "" {
+			detail = "in " + call.StepName
+		}
+		if call.Error != "" {
+			detail = strings.TrimSpace(detail + " error: " + call.Error)
+		}
+		rows = append(rows, []string{"    " + label, keys, jobDecisionCallMode(call), detail})
+	}
+	writeTable(out, nil, rows)
+}
+
+func jobResolvedSourceStatus(src jobTestResolvedSourceDTO) string {
+	switch {
+	case src.Error != "":
+		return "error: " + src.Error
+	case src.Simulated:
+		return "simulated"
+	case src.Truncated:
+		return "truncated"
+	}
+	return "resolved"
+}
+
+func jobPrintTestResolvedSources(resp jobTestRespDTO, out io.Writer) {
+	if len(resp.ResolvedSources) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "  Resolved sources")
+	rows := make([][]string, 0, len(resp.ResolvedSources))
+	for _, src := range resp.ResolvedSources {
+		rows = append(rows, []string{
+			"    " + strings.TrimSpace(src.Kind+" "+src.Target),
+			orDash(src.Load),
+			jobResolvedSourceStatus(src),
+		})
+	}
+	writeTable(out, nil, rows)
 }
 
 func jobPrintTestSteps(resp jobTestRespDTO, out io.Writer) {

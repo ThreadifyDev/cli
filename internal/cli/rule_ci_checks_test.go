@@ -133,3 +133,58 @@ export default rulebook("app", [], { imports: ["org_policy@1", "shared_unpinned"
 	require.Contains(t, overrides, "shared_unpinned")
 	require.NotContains(t, overrides, "org_policy", "pinned import org_policy@1 must not be clobbered by local working tree")
 }
+
+func TestRuleTestDecisionMockAndRedecideFlags(t *testing.T) {
+	var receivedInput map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		if strings.Contains(req.Query, "rulesSdk") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"rulesSdk": map[string]string{"etag": "e1", "types": `declare module "@threadify/rules" { export function rulebook(n: string, r: any[], o?: any): any; export function buildRule(n: string, o: any): any; }`},
+			}})
+			return
+		}
+		receivedInput, _ = req.Variables["input"].(map[string]any)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"rulebookTest": backtestRespDTO{
+			Rulebook: "refunds", ResolvedRulebook: "refunds",
+			ThreadsMatched: 3, ThreadsEvaluated: 3, WouldPass: 3,
+			Candidate: backtestSideSummaryDTO{Matched: 3, Evaluated: 3},
+		}}})
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(root, "cli.yaml"))
+	t.Setenv("THREADIFY_API_URL", srv.URL)
+	t.Setenv("THREADIFY_API_KEY", "tfy_test_key")
+
+	rbFile := writeTempRulebook(t, "threadify/rulebooks", "refunds", `import { rulebook, buildRule } from "@threadify/rules";
+export default rulebook("refunds", [
+  buildRule("fraud-gate", { before: "issue_refund", check() {} }),
+]);`)
+	mockFile := filepath.Join(root, "mock-decisions.json")
+	require.NoError(t, os.WriteFile(mockFile, []byte(`{"fraud-gate":{"suspicious":false}}`), 0o644))
+
+	out, err := invoke(t, "", "rule", "test", rbFile, "--mock-decisions", mockFile, "--redecide")
+	require.NoError(t, err)
+	require.Contains(t, out, "3 of 3 threads would pass")
+	require.Equal(t, true, receivedInput["redecide"])
+	mocks, ok := receivedInput["mockDecisions"].(map[string]any)
+	require.True(t, ok, "expected mockDecisions map in GraphQL input: %+v", receivedInput)
+	require.Equal(t, map[string]any{"suspicious": false}, mocks["fraud-gate"])
+
+	// Inline JSON also works without --redecide.
+	receivedInput = nil
+	_, err = invoke(t, "", "rule", "test", rbFile, "--mock-decisions", `{"suspicious":true}`)
+	require.NoError(t, err)
+	_, hasRedecide := receivedInput["redecide"]
+	require.False(t, hasRedecide)
+	require.Equal(t, map[string]any{"suspicious": true}, receivedInput["mockDecisions"])
+}

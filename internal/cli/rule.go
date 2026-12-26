@@ -203,6 +203,7 @@ const ruleHelp = `Threadify rulebook commands
   threadify rule test <file> [--rulebook NAME] [--ref key=value ...] [--step NAME]
                       [--tag TAG] [--status STATUS] [--since 7d] [--until ISO]
                       [--limit 100] [--against N] [--min-threads N] [--strict]
+                      [--mock-decisions <json-file-or-json>] [--redecide]
                       [--fail-on 'new-violations>0' | deprecated-imports] [--json]
   threadify rule sync [file | folder] [--team <slug>] [--publish] [--y] [--force]
                       [--fail-on deprecated-imports] [--json]
@@ -251,6 +252,8 @@ type ruleCommandFlags struct {
 	limitSet       bool
 	minThreads     int
 	strict         bool
+	mockDecisions  string
+	redecide       bool
 	failOn         []string
 	pos            []string
 }
@@ -313,6 +316,8 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 	limit := f.Int("limit", 100, "maximum threads to evaluate (1-500)")
 	minThreads := f.Int("min-threads", 0, "require at least N evaluated threads")
 	strict := f.Bool("strict", false, "strict CI mode: fail on empty selection, incomplete evidence, or replay errors")
+	mockDecisions := f.String("mock-decisions", "", "mock ctx.decide responses JSON file path or JSON map")
+	redecide := f.Bool("redecide", false, "invoke the live decision model (capped per backtest) for unrecorded decisions")
 	var failOns stringSliceFlag
 	f.Var(&failOns, "fail-on", "exit nonzero when threshold is exceeded (repeatable, e.g. 'new-violations>0', 'deprecated-imports')")
 	f.Usage = func() { fmt.Fprint(stderr, ruleHelp) }
@@ -368,6 +373,8 @@ func ruleParseFlags(action string, args []string, stderr io.Writer) (ruleCommand
 		limitSet:       limitSet,
 		minThreads:     *minThreads,
 		strict:         *strict,
+		mockDecisions:  *mockDecisions,
+		redecide:       *redecide,
 		failOn:         failOns,
 		pos:            f.Args(),
 	}, false, nil
@@ -419,20 +426,22 @@ func (c client) ruleRunTestAction(ctx context.Context, opts ruleCommandFlags, ou
 	autoRuleSetup(ctx, &c, filepath.Dir(opts.pos[0]), stderr)
 	warnUnknownTriggeredJobs(ctx, &c, opts.pos[0], opts.jsonOut, stderr)
 	return c.ruleTest(ctx, opts.pos[0], ruleTestOpts{
-		Rulebook:   opts.rulebook,
-		Refs:       opts.refs,
-		Step:       opts.step,
-		Tag:        opts.tag,
-		Status:     opts.status,
-		Since:      opts.since,
-		Until:      opts.until,
-		Limit:      opts.limit,
-		LimitSet:   opts.limitSet,
-		Against:    opts.against,
-		MinThreads: opts.minThreads,
-		Strict:     opts.strict,
-		FailOn:     opts.failOn,
-		JSONOut:    opts.jsonOut,
+		Rulebook:      opts.rulebook,
+		Refs:          opts.refs,
+		Step:          opts.step,
+		Tag:           opts.tag,
+		Status:        opts.status,
+		Since:         opts.since,
+		Until:         opts.until,
+		Limit:         opts.limit,
+		LimitSet:      opts.limitSet,
+		Against:       opts.against,
+		MinThreads:    opts.minThreads,
+		Strict:        opts.strict,
+		MockDecisions: opts.mockDecisions,
+		Redecide:      opts.redecide,
+		FailOn:        opts.failOn,
+		JSONOut:       opts.jsonOut,
 	}, out)
 }
 
@@ -788,20 +797,22 @@ func (c client) ruleDiff(ctx context.Context, pos []string, against int, jsonOut
 }
 
 type ruleTestOpts struct {
-	Rulebook   string
-	Refs       []string
-	Step       string
-	Tag        string
-	Status     string
-	Since      string
-	Until      string
-	Limit      int
-	LimitSet   bool
-	Against    int
-	MinThreads int
-	Strict     bool
-	FailOn     []string
-	JSONOut    bool
+	Rulebook      string
+	Refs          []string
+	Step          string
+	Tag           string
+	Status        string
+	Since         string
+	Until         string
+	Limit         int
+	LimitSet      bool
+	Against       int
+	MinThreads    int
+	Strict        bool
+	MockDecisions string
+	Redecide      bool
+	FailOn        []string
+	JSONOut       bool
 }
 
 type ruleRefFilter struct {
@@ -1029,6 +1040,35 @@ func ruleCheckTestConditions(opts ruleTestOpts, resp backtestRespDTO) error {
 	return nil
 }
 
+func ruleBuildBacktestInput(compiled compiledRulebook, opts ruleTestOpts, overrides map[string]map[string]string) (map[string]any, error) {
+	selectors, err := ruleBuildTestSelectors(opts)
+	if err != nil {
+		return nil, err
+	}
+	mockDecisions, err := parseJSONFileOrMap(opts.MockDecisions, "--mock-decisions")
+	if err != nil {
+		return nil, err
+	}
+	input := map[string]any{
+		"compiled":  compiled.Compiled,
+		"source":    compiled.Source,
+		"selectors": selectors,
+	}
+	if opts.Against > 0 {
+		input["againstVersion"] = opts.Against
+	}
+	if len(overrides) > 0 {
+		input["overrides"] = ruleFormatOverridesList(overrides)
+	}
+	if len(mockDecisions) > 0 {
+		input["mockDecisions"] = mockDecisions
+	}
+	if opts.Redecide {
+		input["redecide"] = true
+	}
+	return input, nil
+}
+
 func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts, out io.Writer) error {
 	if err := validateTestOptsUpfront(opts); err != nil {
 		return err
@@ -1045,20 +1085,9 @@ func (c client) ruleTest(ctx context.Context, filePath string, opts ruleTestOpts
 		return err
 	}
 
-	selectors, err := ruleBuildTestSelectors(opts)
+	input, err := ruleBuildBacktestInput(compiled, opts, overrides)
 	if err != nil {
 		return err
-	}
-	input := map[string]any{
-		"compiled":  compiled.Compiled,
-		"source":    compiled.Source,
-		"selectors": selectors,
-	}
-	if opts.Against > 0 {
-		input["againstVersion"] = opts.Against
-	}
-	if len(overrides) > 0 {
-		input["overrides"] = ruleFormatOverridesList(overrides)
 	}
 
 	resp, err := c.rulebookTest(ctx, input)

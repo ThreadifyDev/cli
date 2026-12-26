@@ -17,6 +17,10 @@ import (
 
 func TestJobInitAndOfflineSetup(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("THREADIFY_CLI_CONFIG", filepath.Join(tmp, "cli.yaml"))
+	t.Setenv("THREADIFY_API_URL", "")
+	t.Setenv("THREADIFY_ENGINE_URL", "")
+	t.Setenv("THREADIFY_API_KEY", "")
 	wd, err := os.Getwd()
 	require.NoError(t, err)
 	require.NoError(t, os.Chdir(tmp))
@@ -28,6 +32,10 @@ func TestJobInitAndOfflineSetup(t *testing.T) {
 	dtsBytes, err := os.ReadFile(filepath.Join(tmp, ".threadify", "jobs.d.ts"))
 	require.NoError(t, err)
 	require.Contains(t, string(dtsBytes), `declare module "@threadify/jobs"`)
+	require.Contains(t, string(dtsBytes), `readonly decide: JobDecide;`)
+	require.Contains(t, string(dtsBytes), `JobRepoHandle`)
+	require.Contains(t, string(dtsBytes), `JobDocHandle`)
+	require.Contains(t, string(dtsBytes), `DecisionQuestion`)
 
 	// Init creates starter and compiles cleanly
 	out.Reset()
@@ -584,4 +592,90 @@ func TestJobRunPauseResumeListAndNoInstructionsCommand(t *testing.T) {
 		err = Run(context.Background(), bad, strings.NewReader(""), &out, &errOut)
 		require.Error(t, err)
 	}
+}
+
+func TestJobTestMockDecisionsAndResolvedSources(t *testing.T) {
+	tmp := t.TempDir()
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(tmp))
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+
+	var receivedMockDecisions map[string]any
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/jobs/sdk":
+			w.Header().Set("ETag", `"wf-decide-v1"`)
+			_, _ = w.Write([]byte(embeddedJobsDTS))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/jobs/test":
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			receivedMockDecisions, _ = body["mockDecisions"].(map[string]any)
+			_ = json.NewEncoder(w).Encode(jobTestRespDTO{
+				Job:           "triage-refund",
+				DeclaredSteps: []string{"route_case"},
+				Steps: []jobTestStepDTO{{
+					Seq: 1, StepName: "route_case", IdempotencyKey: "wf:dry:1:route_case", Context: map[string]any{"escalate": true},
+				}},
+				DecisionCalls: []jobTestDecisionCallDTO{{
+					StepName:     "route_case",
+					Name:         "fraud_triage",
+					QuestionKeys: []string{"suspicious", "route"},
+					Model:        "threadify-decision",
+					Mocked:       true,
+					DurationMs:   3,
+				}},
+				ResolvedSources: []jobTestResolvedSourceDTO{{
+					Kind:      "repo",
+					Target:    "acme/payments",
+					Load:      "diff",
+					Simulated: true,
+				}},
+				DurationMs: 5,
+			})
+		}
+	}))
+	defer eng.Close()
+
+	wfFile := filepath.Join(tmp, "triage.job.ts")
+	require.NoError(t, os.WriteFile(wfFile, []byte(`import { job } from "@threadify/jobs";
+export default job("triage-refund", {
+  async run(ctx) {
+    await ctx.step("route_case", async () => {
+      const verdict = await ctx.decide({
+        name: "fraud_triage",
+        context: [ctx.repo("acme/payments", { load: "diff" })],
+        questions: {
+          suspicious: { kind: "yes_no", prompt: "Suspicious refund?" },
+          route: { kind: "choice", prompt: "Route", choices: ["auto", "review"] },
+        },
+      });
+      return { escalate: verdict.suspicious.yes };
+    });
+  },
+});
+`), 0644))
+
+	mockFile := filepath.Join(tmp, "decisions.json")
+	require.NoError(t, os.WriteFile(mockFile, []byte(`{"fraud_triage":{"suspicious":true,"route":"review"}}`), 0644))
+
+	var out, errOut bytes.Buffer
+	err = Run(context.Background(), []string{
+		"job", "test", wfFile,
+		"--mock-decisions", mockFile,
+		"--api-url", eng.URL,
+		"--key", "tk_test_key",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.NotNil(t, receivedMockDecisions["fraud_triage"])
+	require.Contains(t, out.String(), "Decision calls")
+	require.Contains(t, out.String(), "fraud_triage")
+	require.Contains(t, out.String(), "suspicious,route")
+	require.Contains(t, out.String(), "mocked")
+	require.Contains(t, out.String(), "in route_case")
+	require.Contains(t, out.String(), "Resolved sources")
+	require.Contains(t, out.String(), "repo acme/payments")
+	require.Contains(t, out.String(), "diff")
+	require.Contains(t, out.String(), "simulated")
 }

@@ -50,13 +50,14 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 			return
 		}
 		settings := map[string]any{
-			"enabled":     true,
-			"source":      "ui",
-			"agent_mode":  "local",
-			"auth":        "custom",
-			"base_url":    "https://gw.internal.test/v1",
-			"model":       "org/model",
-			"has_api_key": true,
+			"enabled":        true,
+			"source":         "ui",
+			"agent_mode":     "local",
+			"auth":           "custom",
+			"base_url":       "https://gw.internal.test/v1",
+			"model":          "org/model",
+			"decision_model": "org/decision",
+			"has_api_key":    true,
 			"tls": map[string]any{
 				"has_ca_cert":     true,
 				"mtls_configured": true,
@@ -77,6 +78,7 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 		"--key", "engine-admin-key",
 		"--base-url", "https://gw.internal.test/v1",
 		"--model", "org/model",
+		"--decision-model", "org/decision",
 		"--api-key-stdin",
 		"--ca-file", caPath,
 		"--cert-file", certPath,
@@ -88,11 +90,34 @@ func TestAICommandsSetTestAndResetWithMTLSFiles(t *testing.T) {
 	if lastMethod != http.MethodPut || lastPath != "/v1/engine/settings/ai" {
 		t.Fatalf("unexpected request %s %s", lastMethod, lastPath)
 	}
-	if lastBody["auth"] != "custom" || lastBody["api_key"] != "gateway-secret" || lastBody["ca_cert_pem"] != "CA-PEM" || lastBody["client_cert_pem"] != "CLIENT-CERT-PEM" || lastBody["client_key_pem"] != "CLIENT-KEY-PEM" {
+	if lastBody["auth"] != "custom" || lastBody["decision_model"] != "org/decision" || lastBody["api_key"] != "gateway-secret" || lastBody["ca_cert_pem"] != "CA-PEM" || lastBody["client_cert_pem"] != "CLIENT-CERT-PEM" || lastBody["client_key_pem"] != "CLIENT-KEY-PEM" {
 		t.Fatalf("unexpected payload: %+v", lastBody)
+	}
+	if !regexp.MustCompile(`Decision model\s+org/decision`).MatchString(out.String()) {
+		t.Fatalf("expected Decision model row in output: %s", out.String())
 	}
 	if !regexp.MustCompile(`TLS\s+custom CA, mTLS`).MatchString(out.String()) {
 		t.Fatalf("unexpected output: %s", out.String())
+	}
+
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"ai", "set", "--api-url", server.URL, "--key", "engine-admin-key", "--clear-decision-model",
+	}, strings.NewReader(""), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ai set --clear-decision-model failed: %v", err)
+	}
+	if val, ok := lastBody["decision_model"]; !ok || val != "" {
+		t.Fatalf("expected explicit empty decision_model on clear, got %+v", lastBody)
+	}
+
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"ai", "set", "--api-url", server.URL, "--key", "engine-admin-key",
+		"--decision-model", "org/decision", "--clear-decision-model",
+	}, strings.NewReader(""), &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--clear-decision-model") {
+		t.Fatalf("expected mutual-exclusion error, got %v", err)
 	}
 
 	out.Reset()
