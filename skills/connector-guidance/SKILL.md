@@ -9,7 +9,7 @@ description: Connect external systems via unified connectors (Fused or Nango) or
 | --- | --- |
 | Send outbound requests via connected Fused App services | `ctx.fused(operation, input?, options?)` inside `ctx.step(...)` |
 | Send outbound requests via connected Nango integrations | `ctx.nango(action, input, options)` inside `ctx.step(...)` |
-| Read connected Git repos or Docs (Notion, Confluence, Google Docs) | `ctx.code(action, input)` or `ctx.docs(action, input)` inside `ctx.step(...)` |
+| Read connected Git repos or Docs (Notion, Confluence, Google Docs) | Reusable `ctx.repo(...)` / `ctx.doc(...)` handles (bound read methods inside `ctx.step(...)`, or pass to `ctx.decide` / `ctx.agent.context(...)`), or `ctx.code` / `ctx.docs` inside `ctx.step(...)` |
 | Call an authenticated external operation (auto-routed to Fused or Nango) | `ctx.connectors` inside `ctx.step(...)` |
 | Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` inside `ctx.step(...)` |
 | React to inbound provider, connector, or Engine events | `@threadify/jobs` with `on: [...]` |
@@ -77,13 +77,21 @@ const res = await ctx.nango("send-message", { channel: "#on-call", text, dedupKe
 - Use `ctx.connectors(...)` for authenticated SaaS/external APIs (credentials stay encrypted in Engine Settings) and `ctx.http(...)` for allowlisted internal VPC or webhook endpoints.
 - Send an `Idempotency-Key` built from a business ID where the target supports one, never a random one.
 
+## Code and Docs handles (`ctx.repo` and `ctx.doc`)
+
+Create reusable, allowlisted handles once in a hosted job and share them across bound reads, `ctx.decide`, and `ctx.agent.context(...)`:
+
+- `const repo = ctx.repo("acme/payments", { provider?, branch?, paths?, load? })` — call bound read methods (`repo.readFile(path)`, `repo.diff()`, `repo.search(q)`, `repo.commits()`, `repo.tree(path?)`, `repo.branches()`, `repo.call(action, input?)`) inside `ctx.step(...)`, or pass `repo` to `ctx.decide({ context: [repo] })` and `ctx.agent.context(repo)`.
+- `const doc = ctx.doc("notion:space-ops", { provider?, spaceName?, pageId?, pageIds?, load? })` — call bound read methods (`doc.read(pageId?)`, `doc.pages()`, `doc.search(q)`, `doc.revisions(pageId?)`, `doc.call(action, input?)`) inside `ctx.step(...)`, or pass `doc` to `ctx.decide({ context: [doc] })` and `ctx.agent.context(doc)`.
+- Raw `ctx.code(action, input)` and `ctx.docs(action, input)` inside `ctx.step(...)` remain available for write actions (e.g. `create_pull_request`, `create_or_update_doc`).
+
 ## Inbound provider events (`@threadify/jobs`)
 
 External provider webhooks feed directly into live hosted jobs declaring `on: [...]`:
 
 - **Fused** streams subscribed `<service>.<event>` deliveries over gRPC or signed HTTP (`POST /v1/webhooks/fused/<team-slug>`), with typed `JobEvents` generated into `.threadify/types/job-events.d.ts` from the App's OpenAPI webhooks.
 - **Nango** needs its webhook signing key saved in Threadify, and `/v1/webhooks/nango/<team-slug>` added to its **Webhook URLs**. Threadify verifies `X-Nango-Hmac-Sha256` and dispatches `nango.auth`, `nango.sync`, `nango.async_action`, and `nango.forward` directly to subscribed jobs. `ctx.input.payload` holds `providerConfigKey`, `connectionId` and, for forwarded events, the provider's `payload`.
-- **Code & Docs connectors** deliver `code.push`, `code.pr_opened`, `code.pr_merged`, `docs.page_updated`, and `docs.page_created`. Append `:<target>` to trigger only on a specific repo/branch or doc space/page (e.g. `"code.push:acme/payments:main"` or `"docs.page_updated:notion:ops:runbook-1"`).
+- **Code & Docs connectors** deliver `code.push`, `code.pr_opened`, `code.pr_merged`, `docs.page_updated`, and `docs.page_created`. Append `:<target>` to trigger only on a specific repo/branch or doc space/page (e.g. `"code.push:acme/payments:main"` or `"docs.page_updated:notion:ops:runbook-1"`). Incoming `code.push` and `docs.page_updated` webhooks also refresh team-scoped cached `rulebook_source_snapshots` backing synchronous `repo(...)`/`doc(...)` handles in rulebooks.
 - **Internal Engine events** deliver `rule.violated`, `step.failed`, `thread.completed`, `thread.timeout`, `job.completed`, and `job.recovery_exhausted` (also scopeable with `:<rulebook>`, `:<rulebook>:<step>`, or `:<job_name>`).
 
 ```sh
@@ -94,7 +102,7 @@ threadify job sync threadify/jobs/okta-sso.job.ts      # draft; add --publish on
 
 ## Test jobs
 
-Dry runs simulate every outbound call. Supply responses with `--mock-fused` or `--mock-http` (or `test_job_draft` with `mockFused`/`mockHttp`/`mockNango`); use `--live-fused` or `--live-http` only when the user asks for live calls.
+Dry runs simulate every outbound call. Supply responses with `--mock-fused` or `--mock-http` (or `test_job_draft` with `mockFused`/`mockHttp`/`mockNango`/`mockDecisions`); use `--live-fused` or `--live-http` only when the user asks for live calls.
 
 ```sh
 threadify job test threadify/jobs/open_incident.job.ts --input '{"workspaceId":"ws_1","accountId":"acct_1"}' \

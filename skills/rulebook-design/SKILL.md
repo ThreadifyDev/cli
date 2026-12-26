@@ -1,6 +1,6 @@
 ---
 name: rulebook-design
-description: Write, create, revise, review, or explain a Threadify TypeScript code rulebook (@threadify/rules) using observed workflow evidence and the user's intent.
+description: Write, create, revise, review, or explain a Threadify TypeScript code rulebook (@threadify/rules) — including cached repo/doc handles, hooks.context, hooks.beforeStore, and ctx.decide — using observed workflow evidence and the user's intent.
 ---
 
 # Threadify rulebook design
@@ -55,11 +55,17 @@ export default rulebook(
     maxDuration: "24h", // 100ms–7d; records a violation and closes the thread
     steps: { allow: threadify.DECLARED, ignore: ["llm.*"], onUnknown: threadify.DENY },
     hooks: {
-      beforeStore({ step, set, drop, tokenize }) {
+      beforeStore({ step, repo, set, drop, tokenize }) {
         if (typeof step.context.currency === "string") step.context.currency = step.context.currency.toUpperCase();
         set("region", "eu");
         drop("card_cvv", "*_secret");
         tokenize("customer_email", "ssn");
+      },
+      context({ repo, doc }) {
+        return {
+          limits: repo("acme/payments", { branch: "main", paths: ["config/refund-limits.json"] }),
+          policy: doc("notion:space-ops:refund-policy"),
+        };
       },
     },
     summary: {
@@ -105,6 +111,8 @@ Step names accept `*` and `?` wildcards, and `on` accepts a list.
 - **Who did it:** `step.actor` is the API key's ID and `step.service` is the service name. For human approvers, read a user ID from `step.context`.
 - **Context values may be strings,** and `"false"` is truthy. Use `Number(...)`, `String(...)`, and `v === true || v === "true"`.
 - **`profiles`** (`before` only): `profiles.<slug>.<field>.within("7d")` or `.allTime()` reads a published step count for an entity this thread references.
+- **`repo` / `doc` / `context`** (all triggers + hooks): `ctx.repo("owner/repo", { provider?, branch?, paths?, ref?, load? })` and `ctx.doc("provider:spaceId:pageId", { provider?, spaceName?, pageId?, pageIds?, revision?, load? })` return frozen synchronous handles backed strictly by team-scoped Engine-cached snapshots (`rulebook_source_snapshots`, pre-warmed on sync/publish and refreshed on `code.push` / `docs.page_updated`; zero live HTTP during checks). Use `.json(path?)`, `.text(path?)`, `.file(path?)`, `.commitSha()`, `.summary()`, `.available()` on repos and `.content()`, `.title()`, `.revision()` (cached snapshot revision, vs `.pinnedRevision` for the configured pin), `.json()`, `.summary()`, `.text()`, `.available()` on docs. Declare shared handles once in `hooks.context({ repo, doc })` (inherited from imports, overridable by the root rulebook) and read them via `ctx.context.<key>` in `before`, `on`, and `after` checks. `hooks.beforeStore({ step, repo, doc, set, drop, tokenize })` can read cached repo/doc config (e.g. JSON scrub rules) during input scrubbing.
+- **`decide`** (`on` and `after` only; disallowed in `before`, `hooks.beforeStore`, and `hooks.context`): calibrated synchronous judgment calls (`decide({ name?, input?, context?, questions, model?, cache?, timeout?, onUnavailable? })` for 1–64 keyed questions, or shorthands `decide.yesNo(prompt, { threshold?, uncertainBand?, ... })`, `decide.choose(prompt, choices, { minConfidence?, threshold?, minMargin?, ... })` where `choices` takes keys or `{ key, label?, description? }`, and `decide.score(prompt, { min, max, step?, anchors?, maxStdDev?, ... })`). Returns calibrated probabilities and uncertainty (`yes`/`p`/`uncertain`, `value`/`confidence`/`probs`/`margin`/`uncertain`, `value`/`expected`/`stdDev`/`distribution`/`uncertain`, plus `$meta: { model, cached, unavailable, questionHash, inputHash, durationMs }`). Pass governed context via `context: [ctx.context.policy, thread]`. Capped at `MaxRuleDecisions = 4` calls per rule and `10s` timeout, with `onUnavailable: "error" | "uncertain"` (default `"error"`); every call is recorded immutably to `thread_rule_decisions` for 0ms deterministic backtest replay.
 
 | Action | Allowed in | Effect |
 | --- | --- | --- |
@@ -113,6 +121,7 @@ Step names accept `*` and `?` wildcards, and `on` accepts a list.
 | `next(steps, { reason?, mode? })` | All but thread end | Suggests the next step. `mode: threadify.STRICT` refuses any other until one succeeds |
 | `closeThread(reason?, { status? })` | `on` a step, `after` | Ends the thread |
 | `attachRulebook(name, { reason? })` | `on` (step, `$thread.started`, `$job.*`), `after` | Attaches a published rulebook (`"name"`, `"name:version"`, or `"name@version"`) mid-flight so its rules govern all subsequent steps and timers while reading prior step history |
+| `decide(...)` / `decide.yesNo` / `.choose` / `.score` | `on`, `after` (never `before` or hooks) | Runs calibrated judgment (up to 4 calls/rule, `onUnavailable: "error" \| "uncertain"`) against governed thread + cached source context and records to `thread_rule_decisions` for 0ms replay |
 | `triggerJob(name, input?)` | All but `before` | Runs a Threadify-hosted `@threadify/jobs` job. Load `job-design` first |
 | `triggerStep(name, input?)` | All but `before` | Runs a trigger-only step registered in your application service. Load `job-design` / `sdk-guidance` first |
 
@@ -138,4 +147,5 @@ threadify rule summary <name>     # read or update the lightweight process summa
 - Keep `summary` concise (what was requested, how requirements mapped to rules, open assumptions, and any approved exceptions)—never paste raw document dumps. For an existing synced rulebook, agents can also call the `set_rulebook_summary` MCP tool (or pipe JSON into `threadify rule summary <name> --stdin`).
 
 - For a new rulebook with no threads yet, test with `--rulebook "*"` or `--step <step_name>`. If no threads match, it wasn't tested, so say so.
+- **Deterministic backtest replay for `ctx.decide`:** `backtest_rulebook_draft` replays recorded `thread_rule_decisions` at 0ms whenever `(questionHash, inputHash)` matches—including recalibrating threshold edits (e.g. `0.85 -> 0.70`) with zero live model calls. For new or rewritten questions with no recorded evidence, pass `mockDecisions` (keyed by decision `name`, rule name, `"decide"`, or question key) to simulate answers deterministically, or `redecide: true` to run the live model (capped at 25 calls per backtest); unrecorded and unmocked calls report `missingEvidence: ["rule_decision"]`.
 - Never claim a rulebook was compiled, tested, synced or published without a command or tool result that confirms it.

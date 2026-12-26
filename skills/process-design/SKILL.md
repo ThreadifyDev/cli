@@ -42,10 +42,15 @@ drafts.
    policy rules to real `ref` keys, step names, and OTel spans.
 2. Follow `profile-design` and `rulebook-design` for exact `@threadify/profiles`
    and `@threadify/rules` imports, typed `refs`, metrics, and rule predicates.
-   Create the profile definition before rulebooks that reference it. If the
-   application code does not yet report the agreed steps and `refs`, load
-   `sdk-guidance` (or `otel-guidance` for existing OpenTelemetry spans) to
-   instrument business boundaries directly without inventing a custom SDK wrapper.
+   Keep deterministic facts and thresholds in plain code; read versioned repo
+   JSON caps or PII scrub configs synchronously from cached `repo(...)` handles
+   in `before` / `hooks.beforeStore`, and use `hooks.context({ repo, doc })` +
+   `ctx.decide` (in `on` / `after` rules only, never `before`) for judgment
+   checks over unstructured text or runbooks. Create the profile definition
+   before rulebooks that reference it. If the application code does not yet
+   report the agreed steps and `refs`, load `sdk-guidance` (or `otel-guidance`
+   for existing OpenTelemetry spans) to instrument business boundaries directly
+   without inventing a custom SDK wrapper.
 3. Include a concise `summary` option in `rulebook(name, rules, { summary })`
    capturing what the user/docs asked for, how each key requirement translated
    into rules/steps (`translations`), and any open `assumptions` (never paste

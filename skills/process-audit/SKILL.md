@@ -160,7 +160,11 @@ code, documents, or thread context.
   and `comparisonSelectors` for a baseline/comparison period or control cohort)
   or `test_rulebook_draft` in the CLI, checking `matched`, `evaluated`,
   `incomplete`, `errored`, `newViolations`, `resolvedViolations`, and example
-  thread IDs before proposing (`propose_rulebook` / `preview_draft`).
+  thread IDs before proposing (`propose_rulebook` / `preview_draft`). For rules
+  using `ctx.decide`, `backtest_rulebook_draft` replays recorded
+  `thread_rule_decisions` at 0ms by default; pass `mockDecisions` to simulate
+  new/changed questions deterministically or `redecide: true` (capped at 25 live
+  calls) when live evaluation is required.
 - **Missing instrumentation:** load `sdk-guidance` or `otel-guidance`, then use
   `propose_code_change` in the CLI. In the browser, show the code in chat.
 - **Application bug or failed recovery:** describe the change and where it
@@ -172,8 +176,11 @@ code, documents, or thread context.
   `processSummary` via `set_rulebook_summary`.
 - **Automated drift monitoring:** to run this audit on a schedule or on
   `code.push` / `docs.page_updated` / `rule.violated`, load `job-design` and
-  draft a job calling `ctx.agent.skill("process-audit").rulebooks(...).repo(...).doc(...).run(...)`
-  (save as a draft with `create_job_draft` when asked).
+  draft a two-stage job: bind reusable `ctx.repo(...)`, `ctx.doc(...)`, and
+  `ctx.rulebook(...)` handles, gate with a fast calibrated `ctx.decide` check,
+  and escalate to `ctx.agent.skill("process-audit").context(repo, doc, rb).run(...)`
+  only when drift is likely or uncertain (save as a draft with `create_job_draft`
+  when asked).
 
 Never write a rule that makes current behavior pass just because the code does it.
 Confirm that the behavior is intended first.
