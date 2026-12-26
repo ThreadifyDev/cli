@@ -17,7 +17,7 @@ import (
 
 const jobHelp = `Threadify hosted job commands
 
-  threadify job init [name] [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT,...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
+  threadify job init [name] [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT[:TARGET],...] [--provider nango|fused] [--dir threadify/jobs] [--team <slug>] [--json]
   threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
   threadify job pull [name] [--version N] [--dir threadify/jobs] [--force] [--json]
   threadify job diff [file | name@v1 name@v2] [--against N] [--json]
@@ -38,10 +38,10 @@ shows which jobs changed and the versions that would be created, then asks
 once. --yes (or --y) skips the prompt.
 job init <name> scaffolds a starter .job.ts (Code or Agent) and refreshes local
 @threadify/jobs editor types (including connected Fused operations and inbound
-event schemas). Pass --agent (with optional --skill, --schedule, --instructions,
-or --on) to scaffold an AI Agent job; pass --on stripe.charge.disputed to
-scaffold an event-triggered job; pass --provider nango or --provider fused to
-include a connector call. Without a name, init only refreshes types.
+event schemas). Pass --agent (or --skill / --instructions) for an AI Agent job,
+--schedule for a 5-field cron schedule (Code or Agent), --on for an inbound
+event trigger, or --provider nango|fused for a connector starter. Without a
+name, init only refreshes types.
 `
 
 type jobCmdFlags struct {
@@ -60,7 +60,6 @@ type jobCmdFlags struct {
 	against       int
 	publish       bool
 	yes           bool
-	yesShort      bool
 	force         bool
 	team          string
 	threadID      string
@@ -77,6 +76,14 @@ type jobCmdFlags struct {
 	offset        int
 	includeDrafts bool
 	seen          map[string]bool
+}
+
+type jobActionEnv struct {
+	fl     jobCmdFlags
+	pos    []string
+	in     io.Reader
+	out    io.Writer
+	stderr io.Writer
 }
 
 // runJobCommand executes `threadify job <action> ...`.
@@ -104,24 +111,22 @@ func runJobCommand(ctx context.Context, action string, args []string, in io.Read
 	if err != nil {
 		return err
 	}
-	return c.jobDispatchConnected(ctx, action, fl, pos, in, out, stderr)
+	return jobConnectedHandlers[action](c, ctx, jobActionEnv{fl: fl, pos: pos, in: in, out: out, stderr: stderr})
 }
 
-type jobActionHandler func(client, context.Context, jobCmdFlags, []string, io.Reader, io.Writer, io.Writer) error
-
-var jobConnectedHandlers = map[string]jobActionHandler{
-	"list":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunListAction(ctx, fl, pos, out) },
-	"pull":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, stderr io.Writer) error { return c.jobRunPullAction(ctx, fl, pos, out, stderr) },
-	"diff":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, stderr io.Writer) error { return c.jobRunDiffAction(ctx, fl, pos, out, stderr) },
-	"test":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, stderr io.Writer) error { return c.jobRunTestAction(ctx, fl, pos, out, stderr) },
-	"sync":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, in io.Reader, out, stderr io.Writer) error { return c.jobRunSyncAction(ctx, fl, pos, in, out, stderr) },
-	"publish": func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunPublishAction(ctx, fl, pos, out) },
-	"run":     func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunNowAction(ctx, fl, pos, out) },
-	"pause":   func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunPauseAction(ctx, fl, pos, out) },
-	"resume":  func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunResumeAction(ctx, fl, pos, out) },
-	"delete":  func(c client, ctx context.Context, fl jobCmdFlags, pos []string, in io.Reader, out, _ io.Writer) error { return c.jobRunDeleteAction(ctx, fl, pos, in, out) },
-	"runs":    func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunRunsAction(ctx, fl, pos, out) },
-	"graph":   func(c client, ctx context.Context, fl jobCmdFlags, pos []string, _ io.Reader, out, _ io.Writer) error { return c.jobRunGraphAction(ctx, fl, pos, out) },
+var jobConnectedHandlers = map[string]func(client, context.Context, jobActionEnv) error{
+	"list":    client.jobRunListAction,
+	"pull":    client.jobRunPullAction,
+	"diff":    client.jobRunDiffAction,
+	"test":    client.jobRunTestAction,
+	"sync":    client.jobRunSyncAction,
+	"publish": client.jobRunPublishAction,
+	"run":     client.jobRunNowAction,
+	"pause":   client.jobRunPauseAction,
+	"resume":  client.jobRunResumeAction,
+	"delete":  client.jobRunDeleteAction,
+	"runs":    client.jobRunRunsAction,
+	"graph":   client.jobRunGraphAction,
 }
 
 func jobIsKnownAction(action string) bool {
@@ -148,7 +153,7 @@ func jobRegisterFlags(f *flag.FlagSet, fl *jobCmdFlags) {
 	f.IntVar(&fl.against, "against", 0, "compare against specific version")
 	f.BoolVar(&fl.publish, "publish", false, "publish synced job straight to live")
 	f.BoolVar(&fl.yes, "yes", false, "confirm prompts without asking")
-	f.BoolVar(&fl.yesShort, "y", false, "same as --yes")
+	f.BoolVar(&fl.yes, "y", false, "same as --yes")
 	f.BoolVar(&fl.force, "force", false, "override local or remote conflicts")
 	f.StringVar(&fl.team, "team", "", "team slug for job list, sync, or init")
 	f.StringVar(&fl.threadID, "thread-id", "", "thread ID for test dry-run or runs filter")
@@ -171,7 +176,7 @@ func jobParseFlags(action string, args []string, stderr io.Writer) (jobCmdFlags,
 	f.SetOutput(stderr)
 	fl := jobCmdFlags{cf: clientFlags{timeout: 60 * time.Second}}
 	jobRegisterFlags(f, &fl)
-	f.Usage = func() { fmt.Fprint(stderr, jobHelp) }
+	f.Usage = func() { _ = writeWrappedHelp(stderr, jobHelp) }
 
 	reordered, err := reorderRuleFlags(f, args)
 	if err != nil {
@@ -193,44 +198,47 @@ func jobParseFlags(action string, args []string, stderr io.Writer) (jobCmdFlags,
 	return fl, f.Args(), false, nil
 }
 
+var jobSingleActionFlags = []struct {
+	flag   string
+	action string
+}{
+	{"on", "init"},
+	{"agent", "init"},
+	{"skill", "init"},
+	{"schedule", "init"},
+	{"instructions", "init"},
+	{"provider", "init"},
+	{"event", "test"},
+}
+
+var jobTeamActions = map[string]bool{
+	"sync":  true,
+	"init":  true,
+	"setup": true,
+	"list":  true,
+}
+
 func jobValidateFlags(action string, fl jobCmdFlags) error {
-	if err := jobValidateInitOnlyFlags(action, fl); err != nil {
+	for _, spec := range jobSingleActionFlags {
+		if fl.seen[spec.flag] && action != spec.action {
+			return fmt.Errorf("--%s is only supported by `threadify job %s`", spec.flag, spec.action)
+		}
+	}
+	if err := jobValidateProviderFlag(fl); err != nil {
 		return err
 	}
-	if fl.seen["event"] && action != "test" {
-		return fmt.Errorf("--event is only supported by `threadify job test`")
-	}
-	if err := jobValidateProviderFlag(action, fl); err != nil {
-		return err
-	}
-	if fl.seen["team"] && !jobSupportsTeamFlag(action) {
+	if fl.seen["team"] && !jobTeamActions[action] {
 		return fmt.Errorf("--team is only supported by `threadify job list`, `threadify job sync`, and `threadify job init`")
 	}
 	return nil
 }
 
-func jobSupportsTeamFlag(action string) bool {
-	return action == "sync" || action == "init" || action == "setup" || action == "list"
-}
-
-func jobValidateInitOnlyFlags(action string, fl jobCmdFlags) error {
-	for _, name := range []string{"on", "agent", "skill", "schedule", "instructions"} {
-		if fl.seen[name] && action != "init" {
-			return fmt.Errorf("--%s is only supported by `threadify job init`", name)
-		}
-	}
-	if fl.seen["provider"] && (fl.agent || fl.seen["skill"] || fl.seen["instructions"]) {
-		return fmt.Errorf("--provider cannot be combined with Agent job flags (--agent, --skill, --instructions)")
-	}
-	return nil
-}
-
-func jobValidateProviderFlag(action string, fl jobCmdFlags) error {
+func jobValidateProviderFlag(fl jobCmdFlags) error {
 	if !fl.seen["provider"] {
 		return nil
 	}
-	if action != "init" {
-		return fmt.Errorf("--provider is only supported by `threadify job init`")
+	if fl.agent || fl.seen["skill"] || fl.seen["instructions"] {
+		return fmt.Errorf("--provider cannot be combined with Agent job flags (--agent, --skill, --instructions)")
 	}
 	if fl.provider != "nango" && fl.provider != "fused" {
 		return fmt.Errorf("unsupported job provider %q; use --provider nango or --provider fused", fl.provider)
@@ -274,34 +282,26 @@ func jobRunSetupAction(ctx context.Context, fl jobCmdFlags, out io.Writer) error
 	return c.jobSetup(ctx, targetDir, jobEditorOptions{team: fl.team, provider: fl.provider}, fl.jsonOut, out)
 }
 
-func (c client) jobDispatchConnected(ctx context.Context, action string, fl jobCmdFlags, pos []string, in io.Reader, out, stderr io.Writer) error {
-	handler, ok := jobConnectedHandlers[action]
-	if !ok {
-		return fmt.Errorf("unknown job subcommand %q; run `threadify job help`", action)
-	}
-	return handler(c, ctx, fl, pos, in, out, stderr)
-}
-
-func (c client) jobRunListAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) > 0 {
+func (c client) jobRunListAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) > 0 {
 		return fmt.Errorf("job list does not take positional arguments; use --search TEXT")
 	}
-	res, err := c.fetchJobsList(ctx, fl.search, fl.team, fl.limit, fl.offset)
+	res, err := c.fetchJobsList(ctx, env.fl.search, env.fl.team, env.fl.limit, env.fl.offset)
 	if err != nil {
 		return err
 	}
-	if fl.jsonOut {
-		return encodeJSON(out, res)
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, res)
 	}
 	if len(res.Items) == 0 {
-		fmt.Fprintln(out, "No jobs found.")
+		fmt.Fprintln(env.out, "No jobs found.")
 		return nil
 	}
 	rows := make([][]string, 0, len(res.Items))
 	for _, it := range res.Items {
 		rows = append(rows, jobListRow(it))
 	}
-	writeTable(out, []string{"NAME", "MODE", "STATUS", "LIVE", "SCHEDULE", "TAGS"}, rows)
+	writeTable(env.out, []string{"NAME", "MODE", "STATUS", "LIVE", "SCHEDULE", "TAGS"}, rows)
 	return nil
 }
 
@@ -309,10 +309,7 @@ func jobDisplayMode(it jobDefDTO) string {
 	if it.Kind == "app" {
 		return "app"
 	}
-	if strings.TrimSpace(it.Mode) != "" {
-		return strings.TrimSpace(it.Mode)
-	}
-	return "code"
+	return firstNonEmpty(it.Mode, "code")
 }
 
 func jobDisplayEnabled(enabled *bool) string {
@@ -348,149 +345,180 @@ func jobListRow(it jobDefDTO) []string {
 	return []string{it.Name, jobDisplayMode(it), jobDisplayEnabled(it.Enabled), live, jobDisplaySchedule(it.ScheduleCron, it.Timezone), tags}
 }
 
-func (c client) jobRunNowAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) != 1 {
+func (c client) jobRunNowAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) != 1 {
 		return fmt.Errorf("usage: threadify job run <name> [--input JSON] [--json]")
 	}
-	inputMap, err := jobParseOptionalJSONMap(fl.inputJSON, "--input")
+	inputMap, err := jobParseOptionalJSONMap(env.fl.inputJSON, "--input")
 	if err != nil {
 		return err
 	}
-	run, err := c.jobRunNow(ctx, pos[0], inputMap)
+	run, err := c.jobRunNow(ctx, env.pos[0], inputMap)
 	if err != nil {
 		return err
 	}
-	if fl.jsonOut {
-		return encodeJSON(out, map[string]any{"run": run})
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, map[string]any{"run": run})
 	}
-	name := fallbackStr(run.JobName, pos[0])
-	fmt.Fprintf(out, "Queued run %s for %s (v%d, %s)\n", shortID(run.ID), name, run.JobVersion, fallbackStr(run.Status, "queued"))
-	nextStep(out, "check run status", "threadify job runs "+shellArg(name))
+	name := firstNonEmpty(run.JobName, env.pos[0])
+	fmt.Fprintf(env.out, "Queued run %s for %s (v%d, %s)\n", shortID(run.ID), name, run.JobVersion, firstNonEmpty(run.Status, "queued"))
+	nextStep(env.out, "check run status", "threadify job runs "+shellArg(name))
 	return nil
 }
 
-func (c client) jobRunPauseAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) != 1 {
-		return fmt.Errorf("usage: threadify job pause <name> [--json]")
+func (c client) jobRunSetPausedAction(ctx context.Context, env jobActionEnv, verb, pastTense, state string) error {
+	if len(env.pos) != 1 {
+		return fmt.Errorf("usage: threadify job %s <name> [--json]", verb)
 	}
-	updated, err := c.jobPause(ctx, pos[0])
+	updated, err := c.jobSetPausedState(ctx, env.pos[0], verb)
 	if err != nil {
 		return err
 	}
-	if fl.jsonOut {
-		return encodeJSON(out, map[string]any{"job": updated})
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, map[string]any{"job": updated})
 	}
-	fmt.Fprintf(out, "Paused %s (%s, paused)\n", fallbackStr(updated.Name, pos[0]), jobDisplayMode(updated))
+	fmt.Fprintf(env.out, "%s %s (%s, %s)\n", pastTense, firstNonEmpty(updated.Name, env.pos[0]), jobDisplayMode(updated), state)
 	return nil
 }
 
-func (c client) jobRunResumeAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) != 1 {
-		return fmt.Errorf("usage: threadify job resume <name> [--json]")
-	}
-	updated, err := c.jobResume(ctx, pos[0])
-	if err != nil {
-		return err
-	}
-	if fl.jsonOut {
-		return encodeJSON(out, map[string]any{"job": updated})
-	}
-	fmt.Fprintf(out, "Resumed %s (%s, active)\n", fallbackStr(updated.Name, pos[0]), jobDisplayMode(updated))
-	return nil
+func (c client) jobRunPauseAction(ctx context.Context, env jobActionEnv) error {
+	return c.jobRunSetPausedAction(ctx, env, "pause", "Paused", "paused")
 }
 
-func (c client) jobRunPullAction(ctx context.Context, fl jobCmdFlags, pos []string, out, stderr io.Writer) error {
-	targetDir := defaultDir(fl.dir, defaultJobsDir)
+func (c client) jobRunResumeAction(ctx context.Context, env jobActionEnv) error {
+	return c.jobRunSetPausedAction(ctx, env, "resume", "Resumed", "active")
+}
+
+func (c client) jobRunPullAction(ctx context.Context, env jobActionEnv) error {
+	targetDir := defaultDir(env.fl.dir, defaultJobsDir)
 	name := ""
-	if len(pos) > 0 {
-		name = pos[0]
+	if len(env.pos) > 0 {
+		name = env.pos[0]
 	}
-	if len(pos) > 1 {
+	if len(env.pos) > 1 {
 		return fmt.Errorf("job pull accepts at most one job name")
 	}
-	autoJobSetup(ctx, &c, targetDir, stderr)
-	return c.jobPull(ctx, name, fl.version, targetDir, fl.force, fl.jsonOut, out)
+	autoJobSetup(ctx, &c, targetDir, env.stderr)
+	return c.jobPull(ctx, name, env.fl.version, targetDir, env.fl.force, env.fl.jsonOut, env.out)
 }
 
-func (c client) jobRunDiffAction(ctx context.Context, fl jobCmdFlags, pos []string, out, stderr io.Writer) error {
-	if len(pos) == 1 {
-		autoJobSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-	} else if len(pos) == 2 {
-		autoJobSetup(ctx, &c, ".", stderr)
+func (c client) jobRunDiffAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) == 1 {
+		autoJobSetup(ctx, &c, filepath.Dir(env.pos[0]), env.stderr)
+	} else if len(env.pos) == 2 {
+		autoJobSetup(ctx, &c, ".", env.stderr)
 	}
-	return c.jobDiff(ctx, pos, fl.against, fl.jsonOut, out)
+	return c.jobDiff(ctx, env.pos, env.fl.against, env.fl.jsonOut, env.out)
 }
 
-func (c client) jobRunTestAction(ctx context.Context, fl jobCmdFlags, pos []string, out, stderr io.Writer) error {
-	if len(pos) != 1 {
+func (c client) jobRunTestAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) != 1 {
 		return fmt.Errorf("job test requires a .job.ts file path")
 	}
-	autoJobSetup(ctx, &c, filepath.Dir(pos[0]), stderr)
-	return c.runJobTest(ctx, pos[0], jobTestOpts{
-		ThreadID:  fl.threadID,
-		InputJSON: fl.inputJSON,
-		Rulebook:  fl.rulebook,
-		Rule:      fl.rule,
-		Event:     fl.event,
-		StepName:  fl.stepName,
-		MockHTTP:  fl.mockHTTP,
-		LiveHTTP:  fl.liveHTTP,
-		MockFused: fl.mockFused,
-		LiveFused: fl.liveFused,
-		JSONOut:   fl.jsonOut,
-	}, out)
+	autoJobSetup(ctx, &c, filepath.Dir(env.pos[0]), env.stderr)
+	return c.runJobTest(ctx, env.pos[0], jobTestOpts{
+		ThreadID:  env.fl.threadID,
+		InputJSON: env.fl.inputJSON,
+		Rulebook:  env.fl.rulebook,
+		Rule:      env.fl.rule,
+		Event:     env.fl.event,
+		StepName:  env.fl.stepName,
+		MockHTTP:  env.fl.mockHTTP,
+		LiveHTTP:  env.fl.liveHTTP,
+		MockFused: env.fl.mockFused,
+		LiveFused: env.fl.liveFused,
+		JSONOut:   env.fl.jsonOut,
+	}, env.out)
 }
 
-func (c client) jobRunSyncAction(ctx context.Context, fl jobCmdFlags, pos []string, in io.Reader, out, stderr io.Writer) error {
-	if len(pos) > 1 {
+func (c client) jobRunSyncAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) > 1 {
 		return fmt.Errorf("job sync takes one .job.ts file or a folder of jobs")
 	}
 	target := defaultJobsDir
-	if len(pos) == 1 {
-		target = pos[0]
+	if len(env.pos) == 1 {
+		target = env.pos[0]
 	}
-	confirmed := fl.yes || fl.yesShort
 	if isDir(target) {
-		autoJobSetup(ctx, &c, target, stderr)
-		return c.jobSyncFolder(ctx, target, fl.publish, confirmed, fl.force, fl.jsonOut, fl.team, in, out)
+		autoJobSetup(ctx, &c, target, env.stderr)
+		return c.jobSyncFolder(ctx, target, env.fl.publish, env.fl.yes, env.fl.force, env.fl.jsonOut, env.fl.team, env.in, env.out)
 	}
-	autoJobSetup(ctx, &c, filepath.Dir(target), stderr)
-	return c.jobSync(ctx, target, fl.publish, fl.force, fl.jsonOut, fl.team, out)
+	autoJobSetup(ctx, &c, filepath.Dir(target), env.stderr)
+	return c.jobSync(ctx, target, env.fl.publish, env.fl.force, env.fl.jsonOut, env.fl.team, env.out)
 }
 
-func (c client) jobRunPublishAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) != 1 {
+func (c client) jobRunPublishAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) != 1 {
 		return fmt.Errorf("job publish requires a job name, for example: threadify job publish notify-slack --version 2")
 	}
-	if fl.version <= 0 {
+	if env.fl.version <= 0 {
 		return fmt.Errorf("job publish requires --version N (positive integer)")
 	}
-	return c.jobPublishCmd(ctx, pos[0], fl.version, fl.jsonOut, out)
+	resp, err := c.jobPublish(ctx, env.pos[0], env.fl.version)
+	if err != nil {
+		return err
+	}
+	if lock, lockErr := readJobLock(jobLockPath); lockErr == nil {
+		if entry, ok := lock.Jobs[resp.Job.Name]; ok && entry.BaseVersion < resp.Job.LatestVersion {
+			entry.BaseVersion = resp.Job.LatestVersion
+			lock.Jobs[resp.Job.Name] = entry
+			_ = writeJobLock(jobLockPath, lock)
+		}
+	}
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, resp)
+	}
+	fmt.Fprintf(env.out, "Published %s v%d (%s)\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
+	return nil
 }
 
-func (c client) jobRunDeleteAction(ctx context.Context, fl jobCmdFlags, pos []string, in io.Reader, out io.Writer) error {
-	if len(pos) != 1 || fl.version < 0 {
+func (c client) jobRunDeleteAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) != 1 || env.fl.version < 0 {
 		return fmt.Errorf("usage: threadify job delete <name> [--version N] [--yes] [--json]")
 	}
-	return c.deleteVersionedResource(ctx, "job", "/v1/jobs", pos[0], fl.version, fl.yes || fl.yesShort, fl.jsonOut, in, out)
+	return c.deleteVersionedResource(ctx, "job", "/v1/jobs", env.pos[0], env.fl.version, env.fl.yes, env.fl.jsonOut, env.in, env.out)
 }
 
-func (c client) jobRunRunsAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	name := ""
-	if len(pos) > 0 {
-		name = pos[0]
-	}
-	if len(pos) > 1 {
+func (c client) jobRunRunsAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) > 1 {
 		return fmt.Errorf("job runs accepts at most one job name")
 	}
-	return c.jobRunsCmd(ctx, name, fl.threadID, fl.status, fl.limit, fl.jsonOut, out)
+	name := ""
+	if len(env.pos) == 1 {
+		name = env.pos[0]
+	}
+	runs, err := c.fetchJobRuns(ctx, name, env.fl.threadID, env.fl.status, env.fl.limit)
+	if err != nil {
+		return err
+	}
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, map[string]any{"runs": runs})
+	}
+	if len(runs) == 0 {
+		fmt.Fprintln(env.out, "No job runs found.")
+		return nil
+	}
+	rows := make([][]string, 0, len(runs))
+	for _, r := range runs {
+		rows = append(rows, jobRunRow(r))
+	}
+	writeTable(env.out, []string{"RUN", "JOB", "VER", "STATUS", "THREAD", "STEPS", "WHEN"}, rows)
+	jobPrintRunErrors(runs, env.out)
+	return nil
 }
 
-func (c client) jobRunGraphAction(ctx context.Context, fl jobCmdFlags, pos []string, out io.Writer) error {
-	if len(pos) > 0 {
+func (c client) jobRunGraphAction(ctx context.Context, env jobActionEnv) error {
+	if len(env.pos) > 0 {
 		return fmt.Errorf("job graph does not take positional arguments; use --rulebook NAME")
 	}
-	return c.jobGraphCmd(ctx, fl.rulebook, fl.includeDrafts, fl.jsonOut, out)
+	graph, err := c.fetchJobFlowGraph(ctx, env.fl.rulebook, env.fl.includeDrafts)
+	if err != nil {
+		return err
+	}
+	if env.fl.jsonOut {
+		return encodeJSON(env.out, graph)
+	}
+	return printJobFlowGraph(env.out, graph)
 }
 
 type jobPulledItem struct {
@@ -534,11 +562,11 @@ func (c client) jobPullNames(ctx context.Context, name string) ([]string, error)
 }
 
 func (c client) jobPullOne(ctx context.Context, name string, version int, dir string, force bool, lock *jobLockFile) (jobPulledItem, error) {
-	detail, err := c.fetchJobVersion(ctx, name, version, "")
+	detail, err := c.fetchJobVersion(ctx, name, version)
 	if err != nil {
 		return jobPulledItem{}, err
 	}
-	resolvedName := fallbackStr(detail.Job.Name, name)
+	resolvedName := firstNonEmpty(detail.Job.Name, name)
 	source := detail.Version.Source
 	if !strings.HasSuffix(source, "\n") {
 		source += "\n"
@@ -634,11 +662,11 @@ func (c client) jobDiffRemoteVersions(ctx context.Context, leftRef, rightRef str
 	if n1 != n2 {
 		return jobDiffSpec{}, fmt.Errorf("diff requires two versions of the same job (%q vs %q)", n1, n2)
 	}
-	d1, err := c.fetchJobVersion(ctx, n1, v1, "")
+	d1, err := c.fetchJobVersion(ctx, n1, v1)
 	if err != nil {
 		return jobDiffSpec{}, err
 	}
-	d2, err := c.fetchJobVersion(ctx, n2, v2, "")
+	d2, err := c.fetchJobVersion(ctx, n2, v2)
 	if err != nil {
 		return jobDiffSpec{}, err
 	}
@@ -664,7 +692,7 @@ func (c client) jobDiffLocalAgainstRemote(ctx context.Context, filePath string, 
 		rightLabel:  filePath + " (local)",
 		rightSource: compiled.Source,
 	}
-	remote, err := c.fetchJobVersion(ctx, compiled.Name, against, "")
+	remote, err := c.fetchJobVersion(ctx, compiled.Name, against)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not found") {
 			spec.leftLabel = compiled.Name + " (not yet on Engine)"
@@ -864,11 +892,7 @@ func jobPrintTestSteps(resp jobTestRespDTO, out io.Writer) {
 	fmt.Fprintln(out, "  Steps it would record")
 	rows := make([][]string, 0, len(resp.Steps))
 	for _, st := range resp.Steps {
-		ctxMap := make(map[string]any, len(st.Context))
-		for k, v := range st.Context {
-			ctxMap[k] = v
-		}
-		rows = append(rows, []string{fmt.Sprintf("    %d", st.Seq), st.StepName, refsText(ctxMap)})
+		rows = append(rows, []string{fmt.Sprintf("    %d", st.Seq), st.StepName, refsText(st.Context)})
 	}
 	writeTable(out, nil, rows)
 }
@@ -1016,51 +1040,10 @@ func (c client) jobWriteSyncOutput(resp jobSyncRespDTO, jsonOut bool, out io.Wri
 	return nil
 }
 
-func (c client) jobPublishCmd(ctx context.Context, name string, version int, jsonOut bool, out io.Writer) error {
-	resp, err := c.jobPublish(ctx, name, version)
-	if err != nil {
-		return err
-	}
-	lock, lockErr := readJobLock(jobLockPath)
-	if lockErr == nil {
-		if entry, ok := lock.Jobs[resp.Job.Name]; ok && entry.BaseVersion < resp.Job.LatestVersion {
-			entry.BaseVersion = resp.Job.LatestVersion
-			lock.Jobs[resp.Job.Name] = entry
-			_ = writeJobLock(jobLockPath, lock)
-		}
-	}
-	if jsonOut {
-		return encodeJSON(out, resp)
-	}
-	fmt.Fprintf(out, "Published %s v%d (%s)\n", resp.Job.Name, resp.Version.Version, resp.Version.Status)
-	return nil
-}
-
-func (c client) jobRunsCmd(ctx context.Context, name, threadID, status string, limit int, jsonOut bool, out io.Writer) error {
-	runs, err := c.fetchJobRuns(ctx, name, threadID, status, limit)
-	if err != nil {
-		return err
-	}
-	if jsonOut {
-		return encodeJSON(out, map[string]any{"runs": runs})
-	}
-	if len(runs) == 0 {
-		fmt.Fprintln(out, "No job runs found.")
-		return nil
-	}
-	rows := make([][]string, 0, len(runs))
-	for _, r := range runs {
-		rows = append(rows, jobRunRow(r))
-	}
-	writeTable(out, []string{"RUN", "JOB", "VER", "STATUS", "THREAD", "STEPS", "WHEN"}, rows)
-	jobPrintRunErrors(runs, out)
-	return nil
-}
-
 func jobRunRow(r jobRunDTO) []string {
 	thread := shortID(r.TriggerThreadID)
-	if r.TargetThreadID != nil && *r.TargetThreadID != "" && *r.TargetThreadID != r.TriggerThreadID {
-		thread += " → " + shortID(*r.TargetThreadID)
+	if target := derefStrPtr(r.TargetThreadID); target != "" && target != r.TriggerThreadID {
+		thread += " → " + shortID(target)
 	}
 	status := r.Status
 	if r.AttemptCount > 1 && r.Status != "completed" {
@@ -1075,17 +1058,6 @@ func jobPrintRunErrors(runs []jobRunDTO, out io.Writer) {
 			fmt.Fprintf(out, "\n%s\n", wrapProse(fmt.Sprintf("%s last error: %s", shortID(r.ID), strings.TrimPrefix(r.Error, fmt.Sprintf("job %q failed: ", r.JobName))), helpWidth()))
 		}
 	}
-}
-
-func (c client) jobGraphCmd(ctx context.Context, rulebook string, includeDrafts, jsonOut bool, out io.Writer) error {
-	graph, err := c.fetchJobFlowGraph(ctx, rulebook, includeDrafts)
-	if err != nil {
-		return err
-	}
-	if jsonOut {
-		return encodeJSON(out, graph)
-	}
-	return printJobFlowGraph(out, graph)
 }
 
 func printJobFlowGraph(out io.Writer, g jobFlowGraphDTO) error {
@@ -1217,7 +1189,7 @@ func printJobSubtree(out io.Writer, indent, edgeLabel string, wf flowGraphNodeDT
 	if wf.Status != "" {
 		statusTag = fmt.Sprintf(" v%d (%s)", wf.Version, wf.Status)
 	}
-	fmt.Fprintf(out, "%s└─ (%s) -> [job] %s%s\n", indent, fallbackStr(edgeLabel, "triggerStep"), wf.Label, statusTag)
+	fmt.Fprintf(out, "%s└─ (%s) -> [job] %s%s\n", indent, firstNonEmpty(edgeLabel, "triggerStep"), wf.Label, statusTag)
 	for _, we := range edgesFrom[wf.ID] {
 		target, ok := nodeByID[we.To]
 		if !ok {
@@ -1227,16 +1199,9 @@ func printJobSubtree(out io.Writer, indent, edgeLabel string, wf flowGraphNodeDT
 			fmt.Fprintf(out, "%s    └─ [records step] %s\n", indent, target.Label)
 			for _, se := range edgesFrom[target.ID] {
 				if downstream, ok := nodeByID[se.To]; ok {
-					fmt.Fprintf(out, "%s        └─ (%s) -> [%s] %s\n", indent, fallbackStr(se.Label, se.Kind), downstream.Kind, downstream.Label)
+					fmt.Fprintf(out, "%s        └─ (%s) -> [%s] %s\n", indent, firstNonEmpty(se.Label, se.Kind), downstream.Kind, downstream.Label)
 				}
 			}
 		}
 	}
-}
-
-func fallbackStr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -248,4 +249,26 @@ func formatHTTPError(he *httpError) error {
 		return fmt.Errorf("insufficient permissions: %s", msg)
 	}
 	return fmt.Errorf("Engine HTTP %d: %s", he.Status, msg)
+}
+
+func collectVisitedFlags(f *flag.FlagSet) map[string]bool {
+	seen := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { seen[fl.Name] = true })
+	return seen
+}
+
+func derefStrPtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

@@ -462,12 +462,34 @@ func TestJobInitAgentJobAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "weekly-audit", compiled.Name)
 
-	// Reject combining --provider with --agent.
+	// Reject combining --provider with --agent or --skill, and reject init-only/team flags on wrong actions.
 	err = Run(context.Background(), []string{
 		"job", "init", "conflict-job", "--agent", "--provider", "fused", "--dir", wfDir,
 	}, strings.NewReader(""), &out, &errOut)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "--provider")
+
+	err = Run(context.Background(), []string{
+		"job", "init", "conflict-skill", "--skill", "process-audit", "--provider", "nango", "--dir", wfDir,
+	}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--provider")
+
+	err = Run(context.Background(), []string{"job", "list", "--agent"}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "threadify job init")
+
+	err = Run(context.Background(), []string{"job", "pause", "weekly-audit", "--team", "ops"}, strings.NewReader(""), &out, &errOut)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--team")
+
+	// --skill without --agent still scaffolds an agent job.
+	out.Reset()
+	err = Run(context.Background(), []string{
+		"job", "init", "implicit-agent", "--skill", "thread-analysis", "--dir", wfDir, "--json",
+	}, strings.NewReader(""), &out, &errOut)
+	require.NoError(t, err, errOut.String())
+	require.Contains(t, out.String(), `"mode": "agent"`)
 }
 
 func TestJobRunPauseResumeListAndNoInstructionsCommand(t *testing.T) {
@@ -547,10 +569,19 @@ func TestJobRunPauseResumeListAndNoInstructionsCommand(t *testing.T) {
 	require.Contains(t, seenPaths, "POST /v1/jobs/weekly-audit/pause")
 	require.Contains(t, seenPaths, "POST /v1/jobs/weekly-audit/resume")
 
-	// Legacy instructions command must be completely eliminated.
+	// Verify --json output for list/run/pause/resume and invalid --input handling.
+	require.Contains(t, run("job", "list", "--json"), `"totalCount": 2`)
+	require.Contains(t, run("job", "run", "weekly-audit", "--json"), `"id": "run-agent-1234"`)
+	require.Contains(t, run("job", "pause", "weekly-audit", "--json"), `"enabled": false`)
+	require.Contains(t, run("job", "resume", "weekly-audit", "--json"), `"enabled": true`)
+
 	var out, errOut bytes.Buffer
-	err := Run(context.Background(), []string{"instructions", "list"}, strings.NewReader(""), &out, &errOut)
+	err := Run(context.Background(), []string{"job", "run", "weekly-audit", "--input", "not-json", "--api-url", srv.URL, "--key", "test-key"}, strings.NewReader(""), &out, &errOut)
 	require.Error(t, err)
-	err = Run(context.Background(), []string{"help", "instructions"}, strings.NewReader(""), &out, &errOut)
-	require.Error(t, err)
+
+	// Removed instructions / instruction commands must be rejected.
+	for _, bad := range [][]string{{"instructions", "list"}, {"help", "instructions"}, {"instruction", "list"}, {"help", "instruction"}} {
+		err = Run(context.Background(), bad, strings.NewReader(""), &out, &errOut)
+		require.Error(t, err)
+	}
 }

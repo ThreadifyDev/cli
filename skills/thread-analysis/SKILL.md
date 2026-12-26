@@ -79,7 +79,9 @@ for the rule that would have caught it.
    `processSummary`), `get_rulebook_results` (coverage and deployed version),
    `get_rulebook_violations`, and `list_job_runs`. If a rule caught the problem
    and a reaction job failed or nobody acted, inspect the failed job run or
-   suggest a reaction and load `job-design` instead of adding a duplicate rule.
+   suggest a reaction (or a `ctx.agent.skill("thread-analysis")` job on
+   `rule.violated`, `thread.timeout`, or `job.recovery_exhausted`) and load
+   `job-design` instead of adding a duplicate rule.
 3. **Confirm the intended behavior.** Ask what should have happened and by when
    if policy intent is ambiguous. One bad thread or one diverging cohort does
    not define the process.

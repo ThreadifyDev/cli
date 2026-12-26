@@ -426,11 +426,11 @@ func printAPIKeysTable(out io.Writer, keys []apiKeyInfoDTO, saNames map[string]s
 	rows := make([][]string, 0, len(keys))
 	for _, k := range keys {
 		acct := "-"
-		if k.ServiceAccountID != nil && *k.ServiceAccountID != "" {
-			if n, ok := saNames[*k.ServiceAccountID]; ok {
+		if saID := derefStrPtr(k.ServiceAccountID); saID != "" {
+			if n, ok := saNames[saID]; ok {
 				acct = n
 			} else {
-				acct = shortID(*k.ServiceAccountID)
+				acct = shortID(saID)
 			}
 		}
 		exp := formatAPIKeyRowExpiry(k)
@@ -440,22 +440,23 @@ func printAPIKeysTable(out io.Writer, keys []apiKeyInfoDTO, saNames map[string]s
 }
 
 func formatAPIKeyRowExpiry(k apiKeyInfoDTO) string {
-	if k.RevokedAt != nil && *k.RevokedAt != "" {
+	if derefStrPtr(k.RevokedAt) != "" {
 		return "revoked"
 	}
-	if k.ExpiresAt == nil || *k.ExpiresAt == "" {
-		return "never"
+	if exp := derefStrPtr(k.ExpiresAt); exp != "" {
+		return whenText(exp)
 	}
-	return whenText(*k.ExpiresAt)
+	return "never"
 }
 
 func formatAPIKeyExpiry(exp *string) string {
-	if exp == nil || strings.TrimSpace(*exp) == "" {
+	raw := strings.TrimSpace(derefStrPtr(exp))
+	if raw == "" {
 		return "Never"
 	}
-	t, err := time.Parse(time.RFC3339Nano, *exp)
+	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return *exp
+		return raw
 	}
 	return t.Local().Format("2006-01-02 15:04 MST")
 }
@@ -532,12 +533,6 @@ func apiKeysRolesCmd(ctx context.Context, args []string, out, stderr io.Writer) 
 	return nil
 }
 
-func collectVisitedFlags(f *flag.FlagSet) map[string]bool {
-	seen := map[string]bool{}
-	f.Visit(func(fl *flag.Flag) { seen[fl.Name] = true })
-	return seen
-}
-
 func pickSingleTarget(f *flag.FlagSet, flagVal, label string) (string, error) {
 	if flagVal != "" && f.NArg() > 0 {
 		return "", fmt.Errorf("pass %s either positionally or with a flag, not both", label)
@@ -552,11 +547,4 @@ func pickSingleTarget(f *flag.FlagSet, flagVal, label string) (string, error) {
 		return strings.TrimSpace(f.Arg(0)), nil
 	}
 	return "", fmt.Errorf("%s is required", label)
-}
-
-func derefStrPtr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }

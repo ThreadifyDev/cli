@@ -385,9 +385,9 @@ threadify graphql --file query.graphql --variables '{"id":"THREAD_ID"}'
 threadify help all
 ```
 
-### Agent jobs & job execution
+### Jobs
 
-Code jobs (`run(ctx)`) and Agent jobs (`agent: { instructions, skill?, limits? }`) are authored and managed through the unified `threadify job` commands:
+Manage code, scheduled, event-triggered, and `ctx.agent` jobs with `threadify job`:
 
 ```sh
 threadify job init weekly_drift_audit --agent --skill process-audit --schedule "0 9 * * 1" \

@@ -14,7 +14,7 @@ description: Connect external systems via unified connectors (Fused or Nango) or
 | Call an allowlisted internal VPC / HTTP endpoint | `ctx.http` inside `ctx.step(...)` |
 | React to inbound provider, connector, or Engine events | `@threadify/jobs` with `on: [...]` |
 
-- **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, inbound event triggers, retries and idempotency.
+- **Outbound calls go inside `ctx.step(...)`**, so retries replay the saved result instead of repeating the call. Load `job-design` for rulebook wiring, schedules, inbound triggers, `ctx.agent` jobs, retries, and idempotency.
 - **Hosted jobs can't reach private databases or networks.** Use a trigger-only SDK step for that (`job-design` + `sdk-guidance`).
 - Inbound provider webhook deliveries (Fused, Nango, Code, Docs) trigger live `@threadify/jobs` directly via `on: [...]`. Inside the job, use `ctx.findThread`, `ctx.startThread`, `ctx.recordStep`, `ctx.closeThread`, and `ctx.linkThread` to attach to, link, or update threads, and place any outbound calls (`ctx.fused`, `ctx.nango`, `ctx.http`) inside `ctx.step(...)`.
 - Configure providers in Settings → Engine & AI → Connector providers. Credentials never reach job code.
@@ -101,6 +101,6 @@ threadify job test threadify/jobs/open_incident.job.ts --input '{"workspaceId":"
   --mock-fused '{"createIssue":{"status":200,"data":{"key":"OPS-42"}}}'
 ```
 
-Inspect existing jobs with `jobs`, check Fused operations and events with `fused_operations`, and inspect end-to-end wiring with `get_flow_graph`. Inbound-triggered jobs are managed on `/u/jobs?tab=triggers`.
+Inspect existing jobs with `jobs`, check Fused operations and events with `fused_operations`, and inspect end-to-end wiring with `get_flow_graph`. Manage hosted jobs under **Jobs** (`/u/jobs`).
 
 Never claim a job was tested, synced or published without a command or tool result that confirms it.

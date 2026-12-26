@@ -237,7 +237,7 @@ func cliDispatchTeams(ctx context.Context, rest []string, out, stderr io.Writer)
 	if len(rest) == 0 {
 		return runTeamsCommand(ctx, "help", nil, out, stderr)
 	}
-	if strings.HasPrefix(rest[0], "-") && rest[0] != "--help" && rest[0] != "-h" && rest[0] != "-help" {
+	if strings.HasPrefix(rest[0], "-") && !isHelpAction(rest[0]) {
 		return runTeamsCommand(ctx, "list", rest, out, stderr)
 	}
 	return runTeamsCommand(ctx, rest[0], rest[1:], out, stderr)
@@ -253,7 +253,7 @@ func cliIsSingleActionGroup(group string) bool {
 }
 
 func cliIsHelpArg(arg string) bool {
-	return arg == "--help" || arg == "-h" || arg == "help"
+	return arg != "" && isHelpAction(arg)
 }
 
 func cliExtractAction(group string, rest []string, out io.Writer) (string, []string, bool, error) {

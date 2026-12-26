@@ -1,18 +1,16 @@
 ---
 name: repo-inspection
-description: Inspect connected remote Git repositories (GitHub, GitLab, Bitbucket) read-only from Threadify Agent or UI chat without creating an agent Job. Use to list connected repositories, list or select branches, browse directory trees, search code, read files, and review recent commits or diffs.
+description: Inspect connected remote Git repositories (GitHub, GitLab, Bitbucket) read-only from chat or CLI. Use to list repositories, browse branches and trees, search code, read files, and review commits or diffs.
 ---
 
 # Connected Repository Inspection
 
-Use this skill when the user wants to inspect, explain, search, or check branches
-and changes in an organization-connected Git repository directly in chat or CLI
-(outside a scheduled or event-driven agent Job).
+Use this skill to inspect, search, or check branches and changes in a connected
+Git repository directly in chat or CLI.
 
-All connected repository access is **strictly read-only** and restricted to the
-organization's allowlisted repositories. Allowlisted repositories permit reading
-**all branches by default** unless a team or Job `scope` explicitly narrows branch
-scope.
+All connected repository access is **read-only** and limited to the
+organization's allowlisted repositories. Allowlisted repositories expose **all
+branches by default** unless narrowed by a team or job scope.
 
 ## Workflow
 
@@ -24,8 +22,8 @@ scope.
    - If `connected: false` or `repos` is empty, tell the user clearly that no
      remote repositories are allowlisted yet and that an organization admin can
      connect Fused under **Settings → Providers → Fused** and allowlist
-     repositories under **Instructions → Code** (in the UI sidebar, offer to
-     open `/u/instructions?tab=code` with `navigate_ui`).
+     repositories under **Connectors → Code** (in the UI sidebar, offer to
+     open `/u/connectors?tab=code` with `navigate_ui`).
    - If multiple allowlisted repositories could match a vague request, ask the
      user which repository to inspect via `ask_question`.
 
@@ -72,8 +70,10 @@ scope.
      (if any) where Threadify rulebooks, threads, jobs, webhooks, or profiles
      would genuinely help.
    - Combine `repo` evidence with `rulebooks`, `threads`, or the matching skill
-     (`process-audit`, `rulebook-design`, `profile-design`, `otel-guidance`, or
-     `sdk-guidance`) when connecting code back to Threadify.
+     (`process-audit`, `rulebook-design`, `profile-design`, `job-design`, `otel-guidance`, or
+     `sdk-guidance`) when connecting code back to Threadify. For recurring or
+     push-triggered audits, load `job-design` and use
+     `ctx.agent.repo("owner/repo", { branch?, paths? }).run(...)` in a hosted job.
    - Cite exact file paths, line ranges, branch names, and commit SHAs when
      reporting findings.
    - The embedded agent automatically summarizes connected file reads when

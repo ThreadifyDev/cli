@@ -225,26 +225,21 @@ type jobFlowGraphDTO struct {
 
 const jobsSdkQuery = `query JobsSdk { jobsSdk { etag types } }`
 
+const jobDefFields = `id name kind mode enabled tags scheduleCron timezone description latestVersion liveVersion
+      services onlineWorkers workerVersion lastSeenAt inputSchema
+      createdBy createdAt updatedAt
+      team { id name slug }`
+
 const jobsListQuery = `query Jobs($search: String, $team: String, $limit: Int, $offset: Int) {
   jobs(search: $search, team: $team, limit: $limit, offset: $offset) {
     totalCount
-    items {
-      id name kind mode enabled tags scheduleCron timezone description latestVersion liveVersion
-      services onlineWorkers workerVersion lastSeenAt inputSchema
-      createdBy createdAt updatedAt
-      team { id name slug }
-    }
+    items { ` + jobDefFields + ` }
   }
 }`
 
 const jobDetailQuery = `query Job($name: String!, $version: Int, $status: String) {
   job(name: $name, version: $version, status: $status) {
-    job {
-      id name kind mode enabled tags scheduleCron timezone description latestVersion liveVersion
-      services onlineWorkers workerVersion lastSeenAt inputSchema
-      createdBy createdAt updatedAt
-      team { id name slug }
-    }
+    job { ` + jobDefFields + ` }
     version {
       id jobId name mode version status origin gitCommit source compiled contentHash
       declaredSteps createdBy publishedAt publishedBy createdAt
@@ -300,32 +295,23 @@ func (c client) jobNames(ctx context.Context) ([]string, error) {
 	const page = 200
 	var names []string
 	for offset := 0; ; offset += page {
-		raw, err := c.graphql(ctx, jobsListQuery, map[string]any{"limit": page, "offset": offset})
+		list, err := c.fetchJobsList(ctx, "", "", page, offset)
 		if err != nil {
 			return nil, err
 		}
-		var data struct {
-			Jobs jobListDTO `json:"jobs"`
-		}
-		if err := json.Unmarshal(raw, &data); err != nil {
-			return nil, err
-		}
-		for _, it := range data.Jobs.Items {
+		for _, it := range list.Items {
 			names = append(names, it.Name)
 		}
-		if len(data.Jobs.Items) < page || len(names) >= data.Jobs.TotalCount {
+		if len(list.Items) < page || len(names) >= list.TotalCount {
 			return names, nil
 		}
 	}
 }
 
-func (c client) fetchJobVersion(ctx context.Context, name string, version int, status string) (jobDetailDTO, error) {
+func (c client) fetchJobVersion(ctx context.Context, name string, version int) (jobDetailDTO, error) {
 	vars := map[string]any{"name": name}
 	if version > 0 {
 		vars["version"] = version
-	}
-	if status != "" {
-		vars["status"] = status
 	}
 	raw, err := c.graphql(ctx, jobDetailQuery, vars)
 	if err != nil {
@@ -342,14 +328,14 @@ func (c client) fetchJobVersion(ctx context.Context, name string, version int, s
 
 func (c client) fetchJobRuns(ctx context.Context, name, threadID, status string, limit int) ([]jobRunDTO, error) {
 	vars := map[string]any{}
-	if strings.TrimSpace(name) != "" {
-		vars["job"] = strings.TrimSpace(name)
+	if s := strings.TrimSpace(name); s != "" {
+		vars["job"] = s
 	}
-	if strings.TrimSpace(threadID) != "" {
-		vars["threadId"] = strings.TrimSpace(threadID)
+	if s := strings.TrimSpace(threadID); s != "" {
+		vars["threadId"] = s
 	}
-	if strings.TrimSpace(status) != "" {
-		vars["status"] = strings.TrimSpace(status)
+	if s := strings.TrimSpace(status); s != "" {
+		vars["status"] = s
 	}
 	if limit > 0 {
 		vars["limit"] = limit
@@ -420,11 +406,11 @@ func (c client) jobPublish(ctx context.Context, name string, version int) (jobDe
 
 func (c client) fetchJobsList(ctx context.Context, search, team string, limit, offset int) (jobListDTO, error) {
 	vars := map[string]any{}
-	if strings.TrimSpace(search) != "" {
-		vars["search"] = strings.TrimSpace(search)
+	if s := strings.TrimSpace(search); s != "" {
+		vars["search"] = s
 	}
-	if strings.TrimSpace(team) != "" {
-		vars["team"] = strings.TrimSpace(team)
+	if s := strings.TrimSpace(team); s != "" {
+		vars["team"] = s
 	}
 	if limit > 0 {
 		vars["limit"] = limit
@@ -481,12 +467,4 @@ func (c client) jobSetPausedState(ctx context.Context, name, verb string) (jobDe
 		return jobDefDTO{}, err
 	}
 	return resp.Job, nil
-}
-
-func (c client) jobPause(ctx context.Context, name string) (jobDefDTO, error) {
-	return c.jobSetPausedState(ctx, name, "pause")
-}
-
-func (c client) jobResume(ctx context.Context, name string) (jobDefDTO, error) {
-	return c.jobSetPausedState(ctx, name, "resume")
 }

@@ -1293,15 +1293,6 @@ func isToolResultOK(item map[string]any, payload any) bool {
 	return !hasBoolFlag(data, "ok", false) && !hasFailureStatus(data)
 }
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
 func lastToolBoundary(items []map[string]any) int {
 	boundary := -1
 	for i, item := range items {

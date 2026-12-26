@@ -24,17 +24,11 @@ func (c client) listJobTypeSummaries(ctx context.Context) ([]jobTypeSummary, err
 	const page = 200
 	var out []jobTypeSummary
 	for offset := 0; ; offset += page {
-		raw, err := c.graphql(ctx, jobsListQuery, map[string]any{"limit": page, "offset": offset})
+		list, err := c.fetchJobsList(ctx, "", "", page, offset)
 		if err != nil {
 			return nil, err
 		}
-		var data struct {
-			Jobs jobListDTO `json:"jobs"`
-		}
-		if err := json.Unmarshal(raw, &data); err != nil {
-			return nil, err
-		}
-		for _, it := range data.Jobs.Items {
+		for _, it := range list.Items {
 			name := strings.TrimSpace(it.Name)
 			if name == "" {
 				continue
@@ -46,7 +40,7 @@ func (c client) listJobTypeSummaries(ctx context.Context) ([]jobTypeSummary, err
 				InputSchema: it.InputSchema,
 			})
 		}
-		if len(data.Jobs.Items) < page || len(out) >= data.Jobs.TotalCount {
+		if len(list.Items) < page || len(out) >= list.TotalCount {
 			return out, nil
 		}
 	}

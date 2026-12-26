@@ -106,7 +106,7 @@ func (c client) jobPlanSingleFile(ctx context.Context, file, status string, onEn
 		item.Action, item.ToVersion = syncNew, 1
 		return item, nil
 	}
-	latest, err := c.fetchJobVersion(ctx, compiled.Name, 0, "")
+	latest, err := c.fetchJobVersion(ctx, compiled.Name, 0)
 	if err != nil {
 		return jobFolderSyncItem{}, fmt.Errorf("load %s from the Engine: %w", compiled.Name, err)
 	}

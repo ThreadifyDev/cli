@@ -33,16 +33,20 @@ threadify rule delete payments --yes                                    # Delete
 
 ## Hosted jobs (`@threadify/jobs`)
 
+Manage code, scheduled, event-triggered, and `ctx.agent` jobs with `threadify job`:
+
 ```sh
-threadify job init refund_notify [--on EVENT[:TARGET],...] [--provider nango|fused] [--agent] # Scaffold threadify/jobs/refund_notify.job.ts & install types
+threadify job init refund_notify [--agent] [--skill SKILL] [--schedule CRON] [--instructions TEXT] [--on EVENT[:TARGET],...] [--provider nango|fused] # Scaffold threadify/jobs/<name>.job.ts & install types
+threadify job list [--search TEXT] [--team <slug>] [--limit 50] [--offset 0] [--json]
 threadify job pull [name] [--version N]               # Pull jobs into threadify/jobs/
 threadify job test threadify/jobs/refund_notify.job.ts [--event NAME] [--input JSON] [--mock-fused mocks.json]
 threadify job diff threadify/jobs/refund_notify.job.ts [--against N]
 threadify job sync threadify/jobs/refund_notify.job.ts [--team <slug>] [--publish]
 threadify job publish refund_notify --version 1
-threadify job run refund_notify [--wait] [--json]     # Trigger a live code or agent job immediately
-threadify job pause refund_notify                     # Pause schedules & event triggers for a job
-threadify job resume refund_notify                    # Resume schedules & event triggers for a job
+threadify job run refund_notify [--input JSON] [--json] # Run a live job now
+threadify job pause refund_notify [--json]            # Pause scheduled & event triggers
+threadify job resume refund_notify [--json]           # Resume scheduled & event triggers
+threadify job delete refund_notify [--version N] --yes # Delete a job or version
 threadify job runs [name] [--thread-id ID] [--status STATUS]
 threadify job graph [--rulebook <name>] [--include-drafts]
 ```

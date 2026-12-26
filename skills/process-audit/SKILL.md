@@ -170,6 +170,10 @@ code, documents, or thread context.
 - **Outdated document or approved exception:** give the corrected wording for
   its owner to apply, or record an explicitly approved exception in
   `processSummary` via `set_rulebook_summary`.
+- **Automated drift monitoring:** to run this audit on a schedule or on
+  `code.push` / `docs.page_updated` / `rule.violated`, load `job-design` and
+  draft a job calling `ctx.agent.skill("process-audit").rulebooks(...).repo(...).doc(...).run(...)`
+  (save as a draft with `create_job_draft` when asked).
 
 Never write a rule that makes current behavior pass just because the code does it.
 Confirm that the behavior is intended first.

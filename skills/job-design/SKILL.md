@@ -1,28 +1,33 @@
 ---
 name: job-design
-description: Design and test hosted @threadify/jobs, inbound event triggers (on), Fused operations (ctx.fused inside ctx.step), rulebook triggerJob (hosted) and triggerStep (app) actions, trigger-only SDK steps and safe retries.
+description: Design and test hosted @threadify/jobs (code, scheduled, event-triggered, and ctx.agent jobs), ctx.checkKnowledge, inbound triggers (on), cron schedules, Fused operations (ctx.fused inside ctx.step), rulebook triggerJob and triggerStep actions, trigger-only SDK steps, and safe retries.
 ---
 
 # Job design
 
-Choose how the job starts and what it does. A live hosted job can listen directly
-to a provider or Engine event via `on`. For corrective work conditional on a rule,
-keep the condition in the rulebook and dispatch it explicitly:
-- `ctx.triggerJob(name, input?)` runs a **Threadify-hosted `@threadify/jobs` job**.
-- `ctx.triggerStep(name, input?)` runs a **trigger-only step registered in your application service**.
+All hosted automations in Threadify—code, scheduled, event-driven, and
+agent-powered—use `@threadify/jobs`:
+`job(name, { on?, schedule?, tags?, enabled?, timeout?, retries?, async run(ctx) { ... } })`.
+
+A live hosted job can run on a cron `schedule`, subscribe to events with `on`
+(or both), run manually via CLI/API, or be dispatched from a rulebook. Keep
+rule conditions in the rulebook and dispatch work explicitly:
+- `ctx.triggerJob(name, input?)` runs a **hosted `@threadify/jobs` job**.
+- `ctx.triggerStep(name, input?)` runs a **trigger-only step in your application service**.
 Ordinary application work stays in the service as regular steps.
 
 ## Choose where it runs
 
 | Situation | Use |
 | --- | --- |
-| The application is already doing this work now | Regular step. Not a job |
-| It needs the service's own code, database, or private network | Trigger-only SDK step |
-| It must work while the application is down, or only calls other systems | Hosted job |
-| Code only needs to react, and losing a reaction is acceptable | Subscribe in the application |
+| The app is already doing this work now | Regular step |
+| Needs the app's own code, database, or private network | Trigger-only SDK step |
+| Must run while the app is down, on a schedule, on inbound events, or calling external APIs | Hosted `@threadify/jobs` job (`run(ctx)`) |
+| Needs AI reasoning over threads, rulebooks, repos, or docs (optionally paired with connector calls) | Hosted job using `ctx.agent...run(...)` inside `run(ctx)` |
+| Only needs a best-effort reaction in app code | Subscribe in the application |
 
 A common pairing is a trigger-only step that attempts the fix, and a hosted job
-that alerts someone if the fix fails.
+that alerts someone or runs a `ctx.agent` investigation if the fix fails.
 
 Ask the user when the action itself is unclear: what should happen, who
 should be told, and whether a person must approve it. Never invent a remedy that
@@ -101,9 +106,75 @@ Use `test_job_draft` with the source above and these arguments.
 }
 ```
 
-Check `declaredTriggers`, `fusedCalls`, step results and errors. A mock checks
-the draft's behavior. It cannot verify provider access or the live subscription.
+Check `declaredTriggers`, `fusedCalls`, `agentCalls`, step results and errors. A mock checks
+the draft's behavior. It cannot verify provider access, live AI output, or the live subscription.
 For a rule-triggered hosted job, `ctx.input` instead holds the object passed to `triggerJob`.
+
+## Agent and hybrid jobs (ctx.agent)
+
+Call `ctx.agent` inside `run(ctx)` to run the headless Threadify Agent (requires
+`--with-agent`; there is no top-level `agent:` option):
+
+| Method | Purpose |
+| --- | --- |
+| `.skill(name)` | Preload an embedded skill (e.g. `"process-audit"`, `"thread-analysis"`, `"rulebook-design"`, `"job-design"`). |
+| `.rulebooks(...names)` | Pin rulebooks for context (strings or arrays). |
+| `.repo(target, opts?)` | Grant read-only access to an allowlisted repo (`"acme/payments"` or `"gitlab:acme/payments"`, optional `{ provider?, branch?, paths? }`). Repeatable. |
+| `.doc(target, opts?)` | Grant read-only access to an allowlisted doc space/page (`"notion:space-ops"`, optional `{ provider?, spaceName?, pageId?, pageIds? }`). Repeatable. |
+| `.limits(limits)` | Cap `{ maxRuntime?, maxTurns?, maxCostUsd? }` (`10s`–`1h`, `1`–`50`, `0`–`50`; defaults `3m`, `12`, `0.50`). |
+| `.run(instructions, opts?)` | Run and checkpoint the agent turn (`{ name }` sets the checkpoint name; defaults to `"agent"`, `"agent_2"`, ...). Returns `{ kind, summary, outcome?: "action_recommended" | "no_action", skill? }`. |
+
+Combine `ctx.agent` with `ctx.thread`, `ctx.input`, and checkpointed connector
+calls (`ctx.step` + `ctx.fused` / `ctx.connectors` / `ctx.http`) in one job:
+
+```ts
+import { job } from "@threadify/jobs";
+
+export default job("docs_drift_watch", {
+  description: "Audit updated ops docs against checkout rulebooks and alert on drift",
+  on: ["docs.page_updated:notion:space-ops"],
+  schedule: { cron: "0 9 * * 1", timezone: "America/New_York" },
+  async run(ctx) {
+    const audit = await ctx.agent
+      .skill("process-audit")
+      .rulebooks("checkout", "refunds")
+      .repo("acme/payments", { branch: "main", paths: ["src/billing"] })
+      .doc("notion:space-ops", { spaceName: "Ops Runbooks", pageIds: ["page-refunds"] })
+      .limits({ maxRuntime: "3m", maxTurns: 12, maxCostUsd: 0.5 })
+      .run(
+        "Compare the updated Ops Runbooks policy against the checkout/refunds rulebooks and billing code. " +
+        "Emit a threadify-proposal block only when an actionable rulebook or doc update is needed.",
+        { name: "audit_drift" },
+      );
+
+    if (audit.outcome === "action_recommended") {
+      await ctx.step("notify_ops", async () => {
+        const res = await ctx.fused("slack_post_message", {
+          channel: "#ops-drift",
+          text: `Docs drift detected: ${audit.summary}`,
+        });
+        if (!res.ok) throw new Error(`slack_post_message failed (${res.status})`);
+        return { notified: true };
+      });
+    }
+
+    return audit;
+  },
+});
+```
+
+- **Checkpointed on retry:** Each `.run(...)` result is checkpointed like `ctx.step`. If a later step fails and retries, completed agent calls replay their saved output without calling the model again.
+- **Declared scope:** Pass literal strings/arrays to `.repo()`, `.doc()`, `.rulebooks()`, `.skill()`, and `.limits()` so Threadify enforces read-only scope and links the job in `get_process_context`.
+- **Approvals:** Only actionable `threadify-proposal` blocks create items in **Approvals** (`/v1/proposals`); `no_action` runs stay in run history.
+- **Dry runs:** `test_job_draft` and `threadify job test` simulate `ctx.agent` without calling the AI gateway (`POST /v1/jobs/test` also accepts `mockAgent`), reporting calls in `agentCalls`.
+
+## Schedules, pausing, and system jobs
+
+Any hosted job supports:
+
+- **`schedule`:** 5-field cron in UTC (`"0 9 * * 1"`) or `{ cron: "0 9 * * 1", timezone: "America/New_York" }`. Combinable with `on`, manual runs, and `ctx.triggerJob`.
+- **`enabled`:** Defaults to `true`. `threadify job pause <name>` / `resume <name>` (or `POST /v1/jobs/:name/pause`) toggles scheduled and event triggers.
+- **`tags`:** Optional labels. Every team starts with three editable, pausable `["system"]` jobs: `investigate-inconsistent-steps` (weekly `process-audit`), `investigate-failed-recovery` (`job.recovery_exhausted`, `thread-analysis`), and `check-knowledge-revisions` (every 15m, calls `await ctx.checkKnowledge()` to check connector revisions without calling the AI gateway).
 
 ## Connect it to the rule
 
@@ -203,26 +274,17 @@ are covered in `connector-guidance`. Always place outbound connector calls insid
 
 ## Deliver it
 
-1. For rule-driven work, save the triggering rule in `threadify/rulebooks/<name>.rulebook.ts`.
-2. Save a trigger-only step in the application service and register it at
-   startup, or save a hosted job in `threadify/jobs/<name>.job.ts`
-   (`threadify job init <name> [--on <event,...>] [--provider=fused|nango]` scaffolds the file and
-   installs `.threadify/jobs.d.ts`, `.threadify/types/fused-operations.d.ts`, and
-   `.threadify/types/job-events.d.ts`). In browser chat, when the user explicitly
-   asks to save a draft, call `create_job_draft` (compiles and saves strictly as
-   an unpublished draft for human review; never publishes live).
-3. Inspect existing hosted/app jobs and rule-to-job wiring with `jobs` (omit
-   `name` to list, pass `name` to read source), `fused_operations` (to verify
-   outbound `ctx.fused` operation names/fields and inbound `on` event names), and
-   `get_flow_graph` (which surfaces missing jobs, unpublished drafts, and
-   feedback cycles), and dry-run candidate TypeScript drafts via `test_job_draft`
-   (strictly mocked, never live external calls) before syncing. Or test and sync
-   via the CLI (see `cli-guidance` for full flags):
+1. Save rulebook triggers in `threadify/rulebooks/<name>.rulebook.ts`.
+2. Register trigger-only steps in your app at startup, or save hosted jobs in `threadify/jobs/<name>.job.ts` (scaffold with `threadify job init`, which also installs `.threadify/jobs.d.ts`, `fused-operations.d.ts`, and `job-events.d.ts`). In chat or via MCP, use `create_job_draft` when the user explicitly asks to save an unpublished draft.
+3. Inspect existing jobs and wiring with `jobs`, `fused_operations`, and `get_flow_graph`. Dry-run drafts with `test_job_draft` (strictly mocked) or the CLI (`cli-guidance`):
 
 ```sh
+threadify job init weekly_audit --agent --skill process-audit --schedule "0 9 * * 1"
 threadify job test threadify/jobs/<name>.job.ts [--event <event>] --input '<json>' [--mock-fused mocks.json]
 threadify job diff threadify/jobs/<name>.job.ts
 threadify job sync threadify/jobs/<name>.job.ts            # uploads Draft (safe default)
+threadify job run <name> [--input '<json>']               # run a live job now
+threadify job pause <name> && threadify job resume <name> # toggle schedule & event triggers
 threadify job graph
 ```
 
